@@ -18,7 +18,6 @@ namespace TxTools.FenceBuilder
         public double MeshFrameWidth = 40.0;        // 外框方管截面宽
         public double MeshFrameThickness = 40.0;    // 外框方管截面厚
         public double GroundClearance = 150.0;      // 网片下沿离地间隙 - 默认 150
-        public bool EnableMeshTexture = true;
         // 默认黄色（收编 FormUiKit.Theme.Fence* 色系）
         public Color MeshColor = FormUiKit.Theme.FenceMesh;
         public Color FrameColor = FormUiKit.Theme.FenceFrame;
@@ -53,5 +52,7 @@ namespace TxTools.FenceBuilder
 
         /// <summary>将生成的资源直接挂在当前建模资源下(而非 PhysicalRoot)。当前无建模资源时退化到 PhysicalRoot</summary>
         public bool CreateUnderActiveModeling = true;
+
+        internal FenceParameters Copy() => (FenceParameters)MemberwiseClone();
     }
 }

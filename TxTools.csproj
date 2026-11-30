@@ -385,10 +385,19 @@
     <Compile Include="AutoFance\FenceBuilderForm.cs">
       <SubType>Form</SubType>
     </Compile>
+    <Compile Include="AutoFance\FenceBuilderForm.Drawing.cs">
+      <DependentUpon>FenceBuilderForm.cs</DependentUpon>
+    </Compile>
+    <Compile Include="AutoFance\FenceDesign.cs" />
     <Compile Include="AutoFance\FenceDxfReader.cs" />
     <Compile Include="AutoFance\FenceGeometryBuilder.cs" />
     <Compile Include="AutoFance\FenceLayoutPlanner.cs" />
     <Compile Include="AutoFance\FenceParameters.cs" />
+    <Compile Include="AutoFance\FencePreferences.cs" />
+    <Compile Include="AutoFance\FenceSettingsForm.cs">
+      <SubType>Form</SubType>
+    </Compile>
+    <Compile Include="AutoFance\FenceViewport.cs" />
     <Compile Include="AutoPath\AutoPathPlannerCommand.cs" />
     <Compile Include="AutoPath\AutoPathPlannerForm.cs">
       <SubType>Form</SubType>
@@ -1623,7 +1632,6 @@
     <EmbeddedResource Include="WeldSpotAllocator.png" />
   </ItemGroup>
   <ItemGroup>
-    <EmbeddedResource Include="AutoFance\mesh_pattern.png" />
   </ItemGroup>
   <ItemGroup>
     <EmbeddedResource Include="image\AutoRecorder.png" />

@@ -47,7 +47,7 @@ namespace TxTools.FenceBuilder
     /// </summary>
     public static class FenceLayoutPlanner
     {
-        public static FenceLayout Plan(BaseSegmentChain chain, FenceParameters p, Action<string> log)
+        public static FenceLayout Plan(BaseSegmentChain chain, FenceParameters p, Action<string> log, bool fillShortRemainder = false)
         {
             FenceLayout layout = new FenceLayout
             {
@@ -65,6 +65,8 @@ namespace TxTools.FenceBuilder
             }
 
             double stride = p.MeshNominalWidth + p.PostWidth + 2.0 * p.PostGap;
+            double minPanelWidth = fillShortRemainder ? MinimumDrawnPanelWidth(p) : 10.0;
+            double minSpan = minPanelWidth + p.PostWidth + 2 * p.PostGap;
             List<List<PostPlacement>> perSegPosts = new List<List<PostPlacement>>();
 
             for (int si = 0; si < chain.Segments.Count; si++)
@@ -118,10 +120,12 @@ namespace TxTools.FenceBuilder
                 {
                     double remain = segLen - cursor;
                     double panelStride = Math.Min(stride, remain);
+                    if (fillShortRemainder && remain - panelStride < minSpan)
+                        panelStride = remain;
                     double panelWidth = panelStride - p.PostWidth - 2.0 * p.PostGap;
-                    bool truncated = (panelStride < stride - 0.5);
+                    bool truncated = panelStride < stride - 0.5 || fillShortRemainder && panelStride > stride + 0.5;
 
-                    if (panelWidth < 10.0)
+                    if (panelWidth < minPanelWidth && (!fillShortRemainder || minPanelWidth - panelWidth > 1e-6))
                     {
                         log?.Invoke("[Planner] 段 #" + si + " 末段残余过小(" + panelWidth.ToString("F1") + "mm),不放网片");
                         break;
@@ -203,7 +207,7 @@ namespace TxTools.FenceBuilder
                 perSegPosts.Add(posts);
             }
 
-            // 拐角合并
+            // 拐角合并。绘制路径的闭环将首末节点视为同一节点。
             double mergeTol = Math.Max(p.PostWidth, p.PostThickness) * 0.5;
             for (int si = 0; si < perSegPosts.Count; si++)
             {
@@ -218,22 +222,7 @@ namespace TxTools.FenceBuilder
                         var next = perSegPosts[si + 1];
                         if (next.Count > 0 && Distance2D(post.CenterXY, next[0].CenterXY) < mergeTol)
                         {
-                            TxVector mid = new TxVector(
-                                (post.CenterXY.X + next[0].CenterXY.X) * 0.5,
-                                (post.CenterXY.Y + next[0].CenterXY.Y) * 0.5,
-                                post.CenterXY.Z);
-                            TxVector avgDir = NormalizeXY(new TxVector(
-                                post.DirAlong.X + next[0].DirAlong.X,
-                                post.DirAlong.Y + next[0].DirAlong.Y, 0));
-                            TxVector avgNrm = new TxVector(-avgDir.Y, avgDir.X, 0);
-
-                            layout.Posts.Add(new PostPlacement
-                            {
-                                CenterXY = mid,
-                                DirAlong = avgDir, DirNormal = avgNrm,
-                                Note = "拐角#" + si + "-" + (si + 1),
-                                SegmentIndex = -1
-                            });
+                            layout.Posts.Add(MergeCorner(post, next[0], si, si + 1));
                             perSegPosts[si + 1].RemoveAt(0);
                             continue;
                         }
@@ -242,8 +231,64 @@ namespace TxTools.FenceBuilder
                 }
             }
 
+            if (chain.IsClosed && p.ShareCornerPost && perSegPosts.Count >= 3 &&
+                perSegPosts[0].Count > 0 && perSegPosts[perSegPosts.Count - 1].Count > 0)
+            {
+                int lastIndex = layout.Posts.Count - 1;
+                PostPlacement first = layout.Posts[0];
+                PostPlacement last = layout.Posts[lastIndex];
+                if (Distance2D(first.CenterXY, last.CenterXY) < mergeTol)
+                {
+                    layout.Posts[0] = MergeCorner(last, first, perSegPosts.Count - 1, 0);
+                    layout.Posts.RemoveAt(lastIndex);
+                }
+            }
+
             log?.Invoke("[Planner] 完成: 立柱=" + layout.Posts.Count + " 网片=" + layout.Panels.Count);
             return layout;
+        }
+
+        internal static double MinimumDrawnPanelWidth(FenceParameters parameters) =>
+            Math.Max(10, 2 * Math.Max(parameters.MeshFrameWidth, parameters.MeshFrameThickness) + 2);
+
+        internal static FenceLayout PlanDrawing(IReadOnlyList<BaseSegmentChain> chains, double groundZ,
+            FenceParameters parameters, Action<string> log)
+        {
+            var drawing = new FenceLayout { GroundZ = groundZ };
+            int segmentOffset = 0;
+            foreach (BaseSegmentChain chain in chains)
+            {
+                FenceLayout path = Plan(chain, parameters, log, fillShortRemainder: true);
+                foreach (PostPlacement post in path.Posts)
+                {
+                    if (post.SegmentIndex >= 0) post.SegmentIndex += segmentOffset;
+                    drawing.Posts.Add(post);
+                }
+                foreach (MeshPanelPlacement panel in path.Panels)
+                {
+                    panel.SegmentIndex += segmentOffset;
+                    drawing.Panels.Add(panel);
+                }
+                segmentOffset += chain.Segments.Count;
+            }
+            return drawing;
+        }
+
+        private static PostPlacement MergeCorner(PostPlacement end, PostPlacement start, int endSegment, int startSegment)
+        {
+            double dot = end.DirAlong.X * start.DirAlong.X + end.DirAlong.Y * start.DirAlong.Y;
+            // 直角共柱的截面与两侧围栏平行，斜角仍沿夹角平分线布置。
+            TxVector direction = Math.Abs(dot) <= 1e-6 ? end.DirAlong : NormalizeXY(new TxVector(
+                end.DirAlong.X + start.DirAlong.X, end.DirAlong.Y + start.DirAlong.Y, 0));
+            return new PostPlacement
+            {
+                CenterXY = new TxVector((end.CenterXY.X + start.CenterXY.X) * 0.5,
+                    (end.CenterXY.Y + start.CenterXY.Y) * 0.5, end.CenterXY.Z),
+                DirAlong = direction,
+                DirNormal = new TxVector(-direction.Y, direction.X, 0),
+                Note = "拐角#" + endSegment + "-" + startSegment,
+                SegmentIndex = -1
+            };
         }
 
         private static TxVector AddXY(TxVector p, TxVector dir, double dist)

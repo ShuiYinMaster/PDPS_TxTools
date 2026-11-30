@@ -2158,39 +2158,24 @@ namespace TxTools.ExportGun
         }
 
         // ════════════════════════════════════════════════════════════
-        //  CGR 模糊匹配（新增）
-        //  由 ExportGunForm 在导出前调用，判断工具同级目录下的 CGR
-        //  是否与工具名匹配。高相似度自动使用，低相似度交由用户确认。
+        //  CGR 候选文件查找
         // ════════════════════════════════════════════════════════════
-        public class CgrMatch
-        {
-            public string Path;            // 绝对路径
-            public string CandidateName;   // 不含扩展名的文件名
-            public double Similarity;      // 0..1，越大越相似
-        }
-
         public class CgrLookupResult
         {
             public string ToolName;                  // 解析到的工具名（可能为空）
             // 仅在 PS 主线程内使用；供缺少 CGR 时从当前工具几何直接生成。
             public ITxObject ToolObject;
             public string SameDir;                   // 同级目录（可能为 null）
-            public List<CgrMatch> Candidates;        // 相似度降序排列
+            public readonly List<string> CandidatePaths = new List<string>();
             public string Reason;                    // 诊断信息（查不到时的说明）
         }
 
-        /// <summary>从一个操作解析其工具 CGR 的同级目录 + 候选文件（按相似度降序）。</summary>
+        /// <summary>从一个操作解析其工具的同级目录及 CGR 候选文件，按文件名排序。</summary>
         /// <remarks>必须在 PS 主线程调用（InvokeOnPs）。</remarks>
         public static CgrLookupResult LookupCgrForOperation(OperationInfo op, Action<string> log = null)
         {
             if (log == null) log = Nop;
-            var result = new CgrLookupResult
-            {
-                Candidates = new List<CgrMatch>(),
-                ToolName = null,
-                SameDir = null,
-                Reason = null
-            };
+            var result = new CgrLookupResult();
 
             if (op == null || op.PsObject == null) { result.Reason = "操作为空或 PsObject 为空"; return result; }
 
@@ -2239,18 +2224,22 @@ namespace TxTools.ExportGun
             { result.Reason = string.IsNullOrEmpty(sameDir) ? "无法解析工具同级目录" : ("同级目录不存在：" + sameDir); return result; }
 
             // 4) 收集 .cgr 候选（仅扫描当前目录）
-            string[] files = null;
-            try { files = Directory.GetFiles(sameDir, "*.cgr", SearchOption.TopDirectoryOnly); } catch { }
-            if (files == null || files.Length == 0)
-            { result.Reason = "同级目录下未发现 CGR 文件：" + sameDir; return result; }
-
-            foreach (var f in files)
+            try
             {
-                string stem = Path.GetFileNameWithoutExtension(f);
-                double sim = SimilarityRatio(stem, result.ToolName);
-                result.Candidates.Add(new CgrMatch { Path = f, CandidateName = stem, Similarity = sim });
+                foreach (string file in Directory.GetFiles(sameDir, "*.cgr", SearchOption.TopDirectoryOnly))
+                {
+                    if (string.Equals(Path.GetExtension(file), ".cgr", StringComparison.OrdinalIgnoreCase))
+                        result.CandidatePaths.Add(file);
+                }
             }
-            result.Candidates.Sort(delegate (CgrMatch a, CgrMatch b) { return b.Similarity.CompareTo(a.Similarity); });
+            catch (Exception ex)
+            {
+                result.Reason = "无法读取 CGR 同级目录：" + sameDir + "。" + ex.Message;
+                return result;
+            }
+            if (result.CandidatePaths.Count == 0)
+                result.Reason = "同级目录下未发现 CGR 文件：" + sameDir;
+            result.CandidatePaths.Sort(StringComparer.OrdinalIgnoreCase);
             return result;
         }
 
@@ -2316,70 +2305,6 @@ namespace TxTools.ExportGun
                 catch { }
             }
             return null;
-        }
-
-        /// <summary>基于归一化 Levenshtein 距离的相似度：0 (完全不同) ~ 1 (完全相同)。</summary>
-        public static double SimilarityRatio(string a, string b)
-        {
-            if (string.IsNullOrEmpty(a) && string.IsNullOrEmpty(b)) return 1.0;
-            if (string.IsNullOrEmpty(a) || string.IsNullOrEmpty(b)) return 0.0;
-            string na = NormalizeForMatch(a);
-            string nb = NormalizeForMatch(b);
-            if (na.Length == 0 && nb.Length == 0) return 1.0;
-            if (na.Length == 0 || nb.Length == 0) return 0.0;
-            if (string.Equals(na, nb, StringComparison.Ordinal)) return 1.0;
-
-            // 子串包含给一定加分（用于工具名带版本号/后缀的情况）
-            double contain = 0.0;
-            if (na.IndexOf(nb, StringComparison.Ordinal) >= 0 || nb.IndexOf(na, StringComparison.Ordinal) >= 0)
-                contain = 0.15;
-
-            int dist = Lev(na, nb);
-            int maxLen = Math.Max(na.Length, nb.Length);
-            double base0 = 1.0 - (double)dist / maxLen;
-            double total = base0 + contain;
-            if (total > 1.0) total = 1.0;
-            if (total < 0.0) total = 0.0;
-            return total;
-        }
-
-        private static string NormalizeForMatch(string s)
-        {
-            if (string.IsNullOrEmpty(s)) return string.Empty;
-            var sb = new System.Text.StringBuilder(s.Length);
-            foreach (char c in s)
-            {
-                if (char.IsLetterOrDigit(c)) sb.Append(char.ToLowerInvariant(c));
-            }
-            return sb.ToString();
-        }
-
-        private static int Lev(string a, string b)
-        {
-            if (a == null) a = string.Empty;
-            if (b == null) b = string.Empty;
-            int n = a.Length, m = b.Length;
-            if (n == 0) return m;
-            if (m == 0) return n;
-            var prev = new int[m + 1];
-            var curr = new int[m + 1];
-            for (int j = 0; j <= m; j++) prev[j] = j;
-            for (int i = 1; i <= n; i++)
-            {
-                curr[0] = i;
-                for (int j = 1; j <= m; j++)
-                {
-                    int cost = (a[i - 1] == b[j - 1]) ? 0 : 1;
-                    int del = prev[j] + 1;
-                    int ins = curr[j - 1] + 1;
-                    int sub = prev[j - 1] + cost;
-                    int min = del < ins ? del : ins;
-                    if (sub < min) min = sub;
-                    curr[j] = min;
-                }
-                var tmp = prev; prev = curr; curr = tmp;
-            }
-            return prev[m];
         }
 
         // =============================================================================

@@ -37,9 +37,6 @@
 //     · 列表项鼠标悬停 tooltip 显示完整路径
 //     · 双击列表项 = 使用选中
 //     · 底部状态条显示当前选中候选的完整路径，避免文件名截断歧义
-//     · 对话框改为可调整大小，扩大默认尺寸
-// - ResolveCgrPathsForOps 在高置信度分支中区分"精确命中"（相似度 ≥ 0.999）
-//   与"高相似度"的日志输出，便于用户判断命中质量。
 // - 新增 OpenJtLocation 辅助方法：用 explorer /select 选中目标文件，
 //   未找到 .jt 时退化为打开目录本身；异常时给出 MessageBox 提示。
 
@@ -169,7 +166,6 @@ namespace TxTools.ExportGun
         private Button _btnClose;
         private Button _btnHelp;
         private Button _btnExportExcel;
-        private Panel _opsListPanel;
         private TableLayoutPanel _root;        // 根布局（用于切换日志行高度）
         private Label _logToggle;              // 日志折叠标题条
         private bool _logExpanded;             // 日志当前是否展开
@@ -472,7 +468,7 @@ namespace TxTools.ExportGun
             root.RowStyles.Add(new RowStyle(SizeType.Absolute, 28F));            // 0 标题
             root.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));           // 1 主体
             root.RowStyles.Add(new RowStyle(SizeType.Absolute, LOG_COLLAPSED_H)); // 2 日志（可折叠）
-            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 46F));           // 3 底栏
+            root.RowStyles.Add(new RowStyle(SizeType.AutoSize));                // 3 底栏
             root.Controls.Add(BuildHeaderRow(), 0, 0);
             root.Controls.Add(BuildBody(), 0, 1);
             root.Controls.Add(BuildLogPanel(), 0, 2);
@@ -512,9 +508,11 @@ namespace TxTools.ExportGun
             };
             for (int i = 0; i < 3; i++) body.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F / 3));
             body.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
-            body.Controls.Add(BuildCol1(), 0, 0);          // 通用信息（不变）
+            body.Controls.Add(BuildCol1(), 0, 0);
             body.Controls.Add(BuildPointsColumn(), 1, 0);
-            body.Controls.Add(BuildCol2(), 2, 0);          // 导插枪 / 点球（原第二栏移来）
+            body.Controls.Add(BuildCol2(), 2, 0);
+            foreach (Control column in body.Controls)
+                column.Margin = new Padding(2, 2, 2, 4);
             return body;
         }
 
@@ -522,40 +520,47 @@ namespace TxTools.ExportGun
         {
             var bottom = new TableLayoutPanel
             {
+                AutoSize = true,
                 Dock = DockStyle.Fill,
                 ColumnCount = 2,
-                RowCount = 1,
+                RowCount = 2,
                 Margin = new Padding(0, 2, 0, 0),
                 Padding = Padding.Empty
             };
             bottom.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
             bottom.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            bottom.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            bottom.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
-            var lf = new FlowLayoutPanel
-            {
-                Dock = DockStyle.Fill,
-                FlowDirection = FlowDirection.LeftToRight,
-                WrapContents = false,
-                Padding = new Padding(2, 6, 2, 2)
-            };
             _progressBar = new ProgressBar
             {
+                Anchor = AnchorStyles.Left | AnchorStyles.Right,
                 Height = 18,
-                Width = 260,
                 Style = ProgressBarStyle.Continuous,
-                Margin = new Padding(0, 2, 8, 2),
+                Margin = new Padding(2, 0, 8, 0),
                 Visible = false
             };
             _lblProgress = new Label
             {
-                AutoSize = true,
+                Dock = DockStyle.Fill,
                 Text = "就绪",
+                UseMnemonic = false,
                 ForeColor = SystemColors.GrayText,
                 Font = FormUiKit.BaseFont,
-                Margin = new Padding(0, 4, 0, 2)
+                Margin = new Padding(2, 0, 2, 2)
             };
-            lf.Controls.Add(_progressBar);
-            lf.Controls.Add(_lblProgress);
+            EventHandler fitProgressText = delegate
+            {
+                int width = bottom.ClientSize.Width - _lblProgress.Margin.Horizontal;
+                if (width <= 0) return;
+                int height = TextRenderer.MeasureText(_lblProgress.Text, _lblProgress.Font,
+                    new Size(width, int.MaxValue),
+                    TextFormatFlags.WordBreak | TextFormatFlags.TextBoxControl | TextFormatFlags.NoPrefix).Height;
+                if (_lblProgress.Height != height) _lblProgress.Height = height;
+            };
+            bottom.ClientSizeChanged += fitProgressText;
+            _lblProgress.TextChanged += fitProgressText;
+            _lblProgress.FontChanged += fitProgressText;
 
             var rf = new FlowLayoutPanel
             {
@@ -575,8 +580,10 @@ namespace TxTools.ExportGun
             _btnHelp.Click += delegate { ShowHelp(); };
             rf.Controls.AddRange(new Control[] { _btnReset, _btnExportExcel, _btnClose, _btnHelp });
 
-            bottom.Controls.Add(lf, 0, 0);
+            bottom.Controls.Add(_progressBar, 0, 0);
             bottom.Controls.Add(rf, 1, 0);
+            bottom.Controls.Add(_lblProgress, 0, 1);
+            bottom.SetColumnSpan(_lblProgress, 2);
             return bottom;
         }
 
@@ -585,60 +592,56 @@ namespace TxTools.ExportGun
         // ════════════════════════════════════════════════════════════
         private Control BuildCol1()
         {
-            var scroll = new Panel { Dock = DockStyle.Fill, AutoScroll = false, Padding = new Padding(2) };
-            var stack = new TableLayoutPanel
+            return BuildSideColumn(0, BuildOpsCard(), BuildCoordCard(), BuildSettingsCard());
+        }
+
+        private static TableLayoutPanel BuildSideColumn(int flexibleRow, params GroupBox[] cards)
+        {
+            var column = new TableLayoutPanel
             {
-                Dock = DockStyle.Top,
-                AutoSize = true,
-                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                Dock = DockStyle.Fill,
                 ColumnCount = 1,
-                Padding = Padding.Empty
+                RowCount = cards.Length
             };
-            stack.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
-
-            stack.Controls.Add(BuildOpsCard(), 0, 0);
-            stack.Controls.Add(BuildCoordCard(), 0, 1);
-            stack.Controls.Add(BuildSettingsCard(), 0, 2);
-
-            bool fitting = false;
-            Action fitList = () =>
+            column.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+            for (int row = 0; row < cards.Length; row++)
             {
-                if (fitting || _opsListPanel == null || scroll.ClientSize.Height <= 0) return;
-                fitting = true;
-                try
-                {
-                    float scale = _dpiApplied ? FormUiKit.GetLayoutScale(this) : 1f;
-                    int fixedHeight = stack.PreferredSize.Height - _opsListPanel.Height;
-                    int height = Math.Max((int)(40 * scale), scroll.ClientSize.Height
-                        - scroll.Padding.Vertical - fixedHeight);
-                    if (_opsListPanel.Height != height) _opsListPanel.Height = height;
-                }
-                finally { fitting = false; }
-            };
-            scroll.SizeChanged += (s, e) => fitList();
-            stack.Layout += (s, e) => fitList();
-
-            scroll.Controls.Add(stack);
-            return scroll;
+                bool flexible = row == flexibleRow;
+                GroupBox card = cards[row];
+                card.Margin = new Padding(0, 0, 0, row == cards.Length - 1 ? 0 : 3);
+                card.AutoSize = !flexible;
+                column.RowStyles.Add(flexible
+                    ? new RowStyle(SizeType.Percent, 100F)
+                    : new RowStyle(SizeType.AutoSize));
+                column.Controls.Add(card, 0, row);
+            }
+            return column;
         }
 
         // ── 卡片：操作选择 ──
         private GroupBox BuildOpsCard()
         {
             var card = MkCard("操作选择", Theme.TxCol1);
-            var flow = MkCardContent();
+            var layout = new TableLayoutPanel
+            {
+                Dock = DockStyle.Fill,
+                ColumnCount = 1,
+                RowCount = 2,
+                Padding = new Padding(0, 2, 0, 0)
+            };
+            layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+            layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
+            layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
             var gridPanel = new Panel
             {
-                AutoSize = false,
-                Height = 130,
+                Dock = DockStyle.Fill,
+                MinimumSize = new Size(0, 150),
                 BackColor = SystemColors.Window,
                 Padding = new Padding(1),
                 Margin = new Padding(0, 0, 0, 4),
                 BorderStyle = BorderStyle.FixedSingle
             };
-            _opsListPanel = gridPanel;
-
             // 主方案：TxObjGridCtrl
             bool usingGrid = false;
             _objGrid = new TxObjGridCtrl
@@ -672,8 +675,7 @@ namespace TxTools.ExportGun
                 Font = FormUiKit.BaseFont
             };
             gridPanel.Controls.Add(_lblListHint);
-            flow.Controls.Add(gridPanel);
-            FillWidthInFlow(flow, gridPanel);   // 宽度填满卡片
+            layout.Controls.Add(gridPanel, 0, 0);
 
             var pickRow = new FlowLayoutPanel
             {
@@ -689,7 +691,7 @@ namespace TxTools.ExportGun
             var btnClearOps = MkFuncButton("清空列表", Theme.BtnMuted);
             btnClearOps.Click += new EventHandler(OnClearOps);
             pickRow.Controls.AddRange(new Control[] { _btnPickFromSel, btnClearOps });
-            flow.Controls.Add(pickRow);
+            layout.Controls.Add(pickRow, 0, 1);
 
             var opsHint = new Label
             {
@@ -707,7 +709,7 @@ namespace TxTools.ExportGun
             card.Disposed += (s, e) => pickTip.Dispose();
             opsHint.Dispose();
 
-            card.Controls.Add(flow);
+            card.Controls.Add(layout);
             return card;
         }
 
@@ -828,44 +830,63 @@ namespace TxTools.ExportGun
         private GroupBox BuildSettingsCard()
         {
             var card = MkCard("导出设置", Theme.TxCol1);
-            var flow = MkCardContent();
+            var layout = new TableLayoutPanel
+            {
+                Dock = DockStyle.Top,
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                ColumnCount = 3,
+                RowCount = 2,
+                Padding = new Padding(0, 2, 0, 0)
+            };
+            layout.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            layout.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+            layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
-            var rowType = MkRowFlow();
-            rowType.Controls.Add(MkLabel("点类型"));
+            var typeLabel = MkLabel("点类型");
+            typeLabel.Anchor = AnchorStyles.Left;
+            typeLabel.Margin = new Padding(0, 0, 4, 0);
             _cmbPointType = new ComboBox
             {
                 DropDownStyle = ComboBoxStyle.DropDownList,
+                AutoSize = true,
+                Anchor = AnchorStyles.Left,
                 Font = FormUiKit.BaseFont,
-                Margin = new Padding(2, 3, 0, 0)
+                Margin = new Padding(0, 0, 4, 0)
             };
             _cmbPointType.Items.AddRange(new object[] { "焊点", "路径点", "连续点", "全部类型" });
             _cmbPointType.SelectedIndex = 3;
             _cmbPointType.SelectedIndexChanged += delegate { RebuildPointsListView(); UpdatePointCount(); };
             AutoFitComboBoxWidth(_cmbPointType);
-            rowType.Controls.Add(_cmbPointType);
-            flow.Controls.Add(rowType);
 
+            _lblPointCount = new Label
+            {
+                Text = "点数 0",
+                AutoSize = true,
+                Dock = DockStyle.Fill,
+                TextAlign = ContentAlignment.MiddleLeft,
+                ForeColor = Theme.StatusOkFg,
+                Font = FormUiKit.BoldFont,
+                Margin = Padding.Empty
+            };
             _chkUseMfgName = new CheckBox
             {
                 Text = "采用MFG名称",
                 AutoSize = true,
+                Anchor = AnchorStyles.Left,
                 Font = FormUiKit.BaseFont,
-                Margin = new Padding(0, 2, 0, 2)
+                Margin = new Padding(0, 4, 0, 2)
             };
-            _chkUseMfgName.CheckedChanged += delegate { ReloadPointsList(); };
-            rowType.Controls.Add(_chkUseMfgName);
+            _chkUseMfgName.CheckedChanged += delegate { ReloadPointsList(keepPointCount: true); };
 
-            _lblPointCount = new Label
-            {
-                Text = "将导出点数量：0",
-                AutoSize = true,
-                ForeColor = Theme.StatusOkFg,
-                Font = FormUiKit.BoldFont,
-                Margin = new Padding(0, 2, 0, 4)
-            };
-            flow.Controls.Add(_lblPointCount);
-
-            card.Controls.Add(flow);
+            layout.Controls.Add(typeLabel, 0, 0);
+            layout.Controls.Add(_cmbPointType, 1, 0);
+            layout.Controls.Add(_lblPointCount, 2, 0);
+            layout.Controls.Add(_chkUseMfgName, 1, 1);
+            layout.SetColumnSpan(_chkUseMfgName, 2);
+            card.Controls.Add(layout);
             return card;
         }
 
@@ -874,27 +895,23 @@ namespace TxTools.ExportGun
         // ════════════════════════════════════════════════════════════
         private Control BuildCol2()
         {
-            var scroll = new Panel { Dock = DockStyle.Fill, AutoScroll = false, Padding = new Padding(2) };
-            var stack = new TableLayoutPanel
-            {
-                Dock = DockStyle.Top,
-                AutoSize = true,
-                AutoSizeMode = AutoSizeMode.GrowAndShrink,
-                ColumnCount = 1,
-                Padding = Padding.Empty
-            };
-            stack.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+            var gun = BuildGunCard();
+            var ball = BuildBallCard();
+            gun.Padding = ball.Padding = new Padding(8, 2, 8, 2);
+            return BuildSideColumn(1, gun, ball);
+        }
 
-            stack.Controls.Add(BuildGunCard(), 0, 0);
-            stack.Controls.Add(BuildBallCard(), 0, 1);
-            foreach (Control card in stack.Controls)
+        private static FlowLayoutPanel BuildExportRow(params Control[] controls)
+        {
+            var row = MkRowFlow();
+            row.Margin = new Padding(0, 0, 0, 4);
+            foreach (Control control in controls)
             {
-                card.Padding = new Padding(8, 2, 8, 2);
-                card.Margin = new Padding(2, 0, 2, 2);
+                control.Anchor = AnchorStyles.Left;
+                control.Margin = row.Controls.Count == 0 ? Padding.Empty : new Padding(8, 0, 0, 0);
+                row.Controls.Add(control);
             }
-
-            scroll.Controls.Add(stack);
-            return scroll;
+            return row;
         }
 
         // ── 卡片：导插枪 ──
@@ -904,16 +921,12 @@ namespace TxTools.ExportGun
             var flow = MkCardContent();
 
             // 自定义产品名
-            var rowProd = MkRowFlow();
-            rowProd.Controls.Add(MkLabel("产品名称"));
             _txtGunProductName = new TextBox
             {
                 Width = 140,
-                Font = FormUiKit.BaseFont,
-                Margin = new Padding(2, 3, 0, 0)
+                Font = FormUiKit.BaseFont
             };
-            rowProd.Controls.Add(_txtGunProductName);
-            flow.Controls.Add(rowProd);
+            flow.Controls.Add(BuildExportRow(MkLabel("产品名称"), _txtGunProductName));
             var prodHint = new Label
             {
                 Text = "填写后设置当前/新建 Product 的产品名称与零件号；留空沿用原名称",
@@ -927,22 +940,19 @@ namespace TxTools.ExportGun
             card.Disposed += (s, e) => productTip.Dispose();
             prodHint.Dispose();
 
-            var rowCustom = MkRowFlow();
             _chkCustomGun = new CheckBox
             {
                 Text = "自定义焊枪数模",
                 AutoSize = true,
                 Font = FormUiKit.BaseFont,
-                Margin = new Padding(0, 4, 6, 2)
+                Margin = new Padding(0, 0, 0, 4)
             };
-            var seletGun = MkRowFlow();
             _txtGunModel = new TextBox
             {
                 Width = 120,
                 ReadOnly = true,
                 Enabled = false,
-                Font = FormUiKit.BaseFont,
-                Margin = new Padding(0, 4, 6, 2)
+                Font = FormUiKit.BaseFont
             };
             _btnBrowseGun = MkFuncButton("选择", Theme.BtnMuted);
             _btnBrowseGun.Enabled = false;
@@ -952,10 +962,8 @@ namespace TxTools.ExportGun
                 _btnBrowseGun.Enabled = _chkCustomGun.Checked;
             };
             _btnBrowseGun.Click += new EventHandler(OnBrowseGun);
-            rowCustom.Controls.AddRange(new Control[] { _chkCustomGun });
-            seletGun.Controls.AddRange(new Control[] { _txtGunModel, _btnBrowseGun });
-            flow.Controls.Add(rowCustom);
-            flow.Controls.Add(seletGun);
+            flow.Controls.Add(_chkCustomGun);
+            flow.Controls.Add(BuildExportRow(_txtGunModel, _btnBrowseGun));
 
             _lblGunInfo = new Label
             {
@@ -966,7 +974,7 @@ namespace TxTools.ExportGun
                 TextAlign = ContentAlignment.MiddleLeft,
                 ForeColor = SystemColors.GrayText,
                 Font = FormUiKit.BaseFont,
-                Margin = new Padding(0, 2, 0, 4)
+                Margin = Padding.Empty
             };
             flow.Controls.Add(_lblGunInfo);
             FillWidthInFlow(flow, _lblGunInfo);
@@ -979,25 +987,22 @@ namespace TxTools.ExportGun
                 AutoSize = true,
                 Checked = true,
                 Font = FormUiKit.BaseFont,
-                Margin = new Padding(0, 2, 0, 2)
+                Margin = new Padding(0, 0, 0, 4)
             };
             flow.Controls.Add(_chkGunOriginTCP);
 
             // ── TCP 选择（多 TCP 下拉 + 自定义坐标选择器）──
-            var rowTcp = MkRowFlow();
-            rowTcp.Controls.Add(MkLabel("TCP"));
             _cmbTcp = new ComboBox
             {
                 DropDownStyle = ComboBoxStyle.DropDownList,
+                AutoSize = true,
                 Width = 200,
-                Font = FormUiKit.BaseFont,
-                Margin = new Padding(2, 3, 0, 0)
+                Font = FormUiKit.BaseFont
             };
             _cmbTcp.Items.Add(PsReader.DefaultTcpLabel);
             _cmbTcp.SelectedIndex = 0;
             _cmbTcp.SelectedIndexChanged += new EventHandler(OnTcpChoiceChanged);
-            rowTcp.Controls.Add(_cmbTcp);
-            flow.Controls.Add(rowTcp);
+            flow.Controls.Add(BuildExportRow(MkLabel("TCP"), _cmbTcp));
 
             // 自定义 TCP 坐标选择器容器（默认隐藏；内部坐标控件懒加载，加快打开速度）
             _tcpCustomPanel = new Panel
@@ -1006,7 +1011,7 @@ namespace TxTools.ExportGun
                 Height = 30,
                 Width = 250,
                 Visible = false,
-                Margin = new Padding(0, 0, 0, 2)
+                Margin = Padding.Empty
             };
             flow.Controls.Add(_tcpCustomPanel);
             FillWidthInFlow(flow, _tcpCustomPanel);
@@ -1028,16 +1033,14 @@ namespace TxTools.ExportGun
                 Text = "导出TCP坐标",
                 AutoSize = true,
                 Font = FormUiKit.BaseFont,
-                Margin = new Padding(0, 2, 0, 4)
+                Margin = new Padding(0, 4, 0, 4)
             };
+            flow.Controls.Add(_chkExportTCP);
 
             _btnExportGun = MkFuncButton("导出插枪", Theme.BtnGun);
-            _btnExportGun.Margin = new Padding(0, 2, 8, 2);
+            _btnExportGun.Margin = new Padding(0, 0, 0, 4);
             _btnExportGun.Click += new EventHandler(OnExportGun);
-            var exportRow = MkRowFlow();
-            exportRow.Controls.Add(_btnExportGun);
-            exportRow.Controls.Add(_chkExportTCP);
-            flow.Controls.Add(exportRow);
+            flow.Controls.Add(_btnExportGun);
 
             card.Controls.Add(flow);
             return card;
@@ -1047,80 +1050,87 @@ namespace TxTools.ExportGun
         private GroupBox BuildBallCard()
         {
             var card = MkCard("导点球", Theme.TxBall);
-            var flow = MkCardContent();
-
-            var rowTgt = MkRowFlow();
-            rowTgt.Controls.Add(MkLabel("导出到"));
             _cmbBallTarget = new ComboBox
             {
                 DropDownStyle = ComboBoxStyle.DropDownList,
-                Font = FormUiKit.BaseFont,
-                Margin = new Padding(2, 3, 0, 0)
+                AutoSize = true,
+                Font = FormUiKit.BaseFont
             };
             _cmbBallTarget.Items.AddRange(new object[] { "当前Part文档", "新建Part文档" });
             _cmbBallTarget.SelectedIndex = 0;
             AutoFitComboBoxWidth(_cmbBallTarget);
-            rowTgt.Controls.Add(_cmbBallTarget);
-            flow.Controls.Add(rowTgt);
 
-            var rowOpt = MkRowFlow();
-            rowOpt.Controls.Add(MkLabel("导出选项"));
             _cmbBallOption = new ComboBox
             {
                 DropDownStyle = ComboBoxStyle.DropDownList,
-                Font = FormUiKit.BaseFont,
-                Margin = new Padding(2, 3, 0, 0)
+                AutoSize = true,
+                Font = FormUiKit.BaseFont
             };
             _cmbBallOption.Items.AddRange(new object[] { "轨迹点 + 点球", "仅轨迹点", "仅点球" });
             _cmbBallOption.SelectedIndex = 0;
             AutoFitComboBoxWidth(_cmbBallOption);
-            rowOpt.Controls.Add(_cmbBallOption);
-            flow.Controls.Add(rowOpt);
 
-            var rowDiam = MkRowFlow();
-            rowDiam.Controls.Add(MkLabel("球直径(mm)"));
             _nudDiameter = new NumericUpDown
             {
                 Minimum = 1,
                 Maximum = 500,
                 Value = 10,
                 DecimalPlaces = 0,
-                Font = FormUiKit.BaseFont,
-                Margin = new Padding(2, 3, 0, 0)
+                Font = FormUiKit.BaseFont
             };
             AutoFitNumericWidth(_nudDiameter);
-            rowDiam.Controls.Add(_nudDiameter);
-            flow.Controls.Add(rowDiam);
 
-            var rowPart = MkRowFlow();
-            rowPart.Controls.Add(MkLabel("零件名称"));
             _txtBallPartName = new TextBox
             {
                 Width = 140,
-                Font = FormUiKit.BaseFont,
-                Margin = new Padding(2, 3, 0, 0)
-            };
-            rowPart.Controls.Add(_txtBallPartName);
-            flow.Controls.Add(rowPart);
-            var partHint = new Label
-            {
-                Text = "新建Part时生效，留空用默认名",
-                AutoSize = true,
-                ForeColor = SystemColors.GrayText,
-                Font = FormUiKit.BaseFont,
-                Margin = new Padding(0, 0, 0, 2)
+                Font = FormUiKit.BaseFont
             };
             var partTip = new ToolTip();
-            partTip.SetToolTip(_txtBallPartName, partHint.Text);
+            partTip.SetToolTip(_txtBallPartName, "新建Part时生效，留空用默认名");
             card.Disposed += (s, e) => partTip.Dispose();
-            partHint.Dispose();
+
+            var fields = new Control[] { _cmbBallTarget, _cmbBallOption, _nudDiameter, _txtBallPartName };
+            var captions = new[] { "导出到", "导出选项", "球直径(mm)", "零件名称" };
+            const int fieldGap = 8;
+            var layout = new TableLayoutPanel
+            {
+                Dock = DockStyle.Fill,
+                ColumnCount = 2,
+                RowCount = fields.Length * 2 + 1,
+                Padding = new Padding(0, 2, 0, 2)
+            };
+            layout.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+
+            int labelWidth = 0;
+            int fieldWidth = 0;
+            for (int i = 0; i < fields.Length; i++)
+            {
+                var label = MkLabel(captions[i]);
+                label.Anchor = AnchorStyles.Left;
+                label.Margin = new Padding(0, 0, 0, 4);
+                labelWidth = Math.Max(labelWidth, label.GetPreferredSize(Size.Empty).Width);
+
+                Control field = fields[i];
+                fieldWidth = Math.Max(fieldWidth, field.Width);
+                field.Anchor = AnchorStyles.Left | AnchorStyles.Right;
+                field.Margin = new Padding(fieldGap, 0, 0, 4);
+
+                // 输入行保留控件自身高度，行间均分卡片余量。
+                layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+                layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100F / fields.Length));
+                layout.Controls.Add(label, 0, i * 2);
+                layout.Controls.Add(field, 1, i * 2);
+            }
+            layout.MinimumSize = new Size(labelWidth + fieldGap + fieldWidth, 0);
 
             _btnExportBall = MkFuncButton("导出点球", Theme.TxBall.Color);
-            _btnExportBall.Margin = new Padding(0, 2, 0, 2);
+            _btnExportBall.Margin = new Padding(fieldGap, 0, 0, 2);
             _btnExportBall.Click += new EventHandler(OnExportBall);
-            flow.Controls.Add(_btnExportBall);
+            layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            layout.Controls.Add(_btnExportBall, 1, layout.RowCount - 1);
 
-            card.Controls.Add(flow);
+            card.Controls.Add(layout);
             return card;
         }
 
@@ -1136,7 +1146,6 @@ namespace TxTools.ExportGun
                 AutoSize = false,
                 Font = FormUiKit.BoldFont,
                 TitleColor = Theme.TxPoints.Color,
-                Margin = new Padding(2, 2, 2, 4),
                 Padding = new Padding(8, 6, 8, 6)
             };
 
@@ -1318,7 +1327,9 @@ namespace TxTools.ExportGun
         private static int MeasureParameterRows(Control root)
         {
             if (root == null || (root.GetType().FullName ?? "").StartsWith("Tecnomatix.", StringComparison.Ordinal)) return 0;
-            int width = 0;
+            int width = root.MinimumSize.Width;
+            if (root is TableLayoutPanel table && table.AutoSize && table.ColumnCount > 1)
+                width = table.GetPreferredSize(Size.Empty).Width;
             var flow = root as FlowLayoutPanel;
             if (flow != null && flow.FlowDirection == FlowDirection.LeftToRight)
             {
@@ -1380,7 +1391,7 @@ namespace TxTools.ExportGun
         /// 后台线程在 PS 上下文中对每个 op 重新 FillPoints(All)，
         /// 默认全部勾选，完成后回 UI 线程重建列表。
         /// </summary>
-        private void ReloadPointsList()
+        private void ReloadPointsList(bool keepPointCount = false)
         {
             if (_lvPoints == null) return;
 
@@ -1406,7 +1417,8 @@ namespace TxTools.ExportGun
             _lvPoints.Groups.Clear();
             _lvPoints.EndUpdate();
             _suppressPointCheck = false;
-            if (_lblPointSel != null) _lblPointSel.Text = "正在加载点…";
+            UpdatePointsSelHeader();
+            if (!keepPointCount) UpdatePointCount();
 
             bool useMfg = _chkUseMfgName.Checked;
             ThreadPool.QueueUserWorkItem(delegate (object s)
@@ -2340,14 +2352,14 @@ namespace TxTools.ExportGun
 
                 if (_ops.Count == 0)
                 {
-                    _lblPointCount.Text = "将导出点数量：0（列表为空）";
+                    _lblPointCount.Text = "点数 0";
                     _lblPointCount.ForeColor = Theme.BtnDanger;
                     UpdatePointsSelHeader();
                     return;
                 }
                 if (!_pointsLoaded)
                 {
-                    _lblPointCount.Text = "将导出点数量：统计中…";
+                    _lblPointCount.Text = "点数 统计中…";
                     _lblPointCount.ForeColor = SystemColors.GrayText;
                     return;
                 }
@@ -2360,7 +2372,7 @@ namespace TxTools.ExportGun
                     if (filter != PointType.All && row.Pt.Type != filter) continue;
                     n++;
                 }
-                _lblPointCount.Text = "将导出点数量：" + n;
+                _lblPointCount.Text = "点数 " + n;
                 _lblPointCount.ForeColor = n > 0 ? Theme.StatusOkFg : Theme.BtnDanger;
                 UpdatePointsSelHeader();
             }
@@ -2452,10 +2464,6 @@ namespace TxTools.ExportGun
             StartGunExport(p);
         }
 
-        /// <summary>
-        /// 为每个 op 解析 CGR 文件路径。
-        /// 返回 null 表示用户取消或失败，已弹窗/打日志通知。
-        /// </summary>
         private bool PrepareOperationReferences(List<OperationInfo> ops)
         {
             if (!_chkPerOperationRef.Checked) return true;
@@ -2493,10 +2501,9 @@ namespace TxTools.ExportGun
             }
         }
 
+        /// <summary>为每个操作解析模型路径。用户取消时返回 null。</summary>
         private Dictionary<string, string> ResolveCgrPathsForOps(List<OperationInfo> ops)
         {
-            const double HIGH_CONFIDENCE = 0.75;
-
             string globalCustomPath = _chkCustomGun.Checked
                 ? (_txtGunModel.Tag as string ?? _txtGunModel.Text)
                 : null;
@@ -2527,15 +2534,15 @@ namespace TxTools.ExportGun
                 }
                 catch (Exception ex) { Log("[错误] CGR 查找异常：" + ex.Message, LogLevel.Error); }
 
-                string resolvedPath;
-                if (!string.IsNullOrEmpty(toolKey) && generatedToolPaths.TryGetValue(toolKey, out resolvedPath))
+                if (lookup == null || lookup.CandidatePaths.Count == 0)
                 {
-                    perOpPaths[op.Key] = resolvedPath;
-                    continue;
-                }
+                    string resolvedPath;
+                    if (!string.IsNullOrEmpty(toolKey) && generatedToolPaths.TryGetValue(toolKey, out resolvedPath))
+                    {
+                        perOpPaths[op.Key] = resolvedPath;
+                        continue;
+                    }
 
-                if (lookup == null || lookup.Candidates == null || lookup.Candidates.Count == 0)
-                {
                     string reason = lookup != null ? lookup.Reason : "未知原因";
                     string dir = lookup != null ? lookup.SameDir : null;
                     string toolName = (lookup != null && lookup.ToolName != null) ? lookup.ToolName : op.Name;
@@ -2554,18 +2561,15 @@ namespace TxTools.ExportGun
                     continue;
                 }
 
-                var best = lookup.Candidates[0];
-                if (best.Similarity >= HIGH_CONFIDENCE)
+                if (lookup.CandidatePaths.Count == 1)
                 {
-                    perOpPaths[op.Key] = best.Path;
-                    bool exact = best.Similarity >= 0.999;
-                    Log("[CGR] " + op.Name + " → " + Path.GetFileName(best.Path)
-                        + (exact ? "（精确命中）"
-                                 : ("（相似度 " + (best.Similarity * 100).ToString("F0") + "%）")));
+                    string onlyPath = lookup.CandidatePaths[0];
+                    perOpPaths[op.Key] = onlyPath;
+                    Log("[CGR] " + op.Name + " → " + Path.GetFileName(onlyPath) + "（唯一候选）");
                 }
                 else
                 {
-                    string chosen = PromptCgrSelection(op.Name, lookup.ToolName, lookup.SameDir, lookup.Candidates);
+                    string chosen = PromptCgrSelection(op.Name, lookup.ToolName, lookup.SameDir, lookup.CandidatePaths);
                     if (string.IsNullOrEmpty(chosen))
                     {
                         Log("[CGR] 用户取消，已中止导出", LogLevel.Warn);
@@ -2630,9 +2634,10 @@ namespace TxTools.ExportGun
         //  - "打开 JT 所在位置" 按钮：用资源管理器打开同级目录
         // ════════════════════════════════════════════════════════════
         private string PromptCgrSelection(string opName, string toolName, string sameDir,
-            List<PsReader.CgrMatch> candidates)
+            List<string> candidatePaths)
         {
             using (var dlg = new Form())
+            using (var tip = new ToolTip { AutoPopDelay = 8000, InitialDelay = 300, ReshowDelay = 200, ShowAlways = true })
             {
                 PluginUiPolicy.Attach(dlg);
                 dlg.Text = "请确认 CGR 文件 — " + opName;
@@ -2648,7 +2653,7 @@ namespace TxTools.ExportGun
                 {
                     Text = "工具名称：" + (toolName ?? "(未知)")
                         + "\n同级目录：" + (sameDir ?? "(未解析)")
-                        + "\n未找到高相似度的 CGR 文件，请从以下候选中选择，或手动浏览：",
+                        + "\n找到多个 CGR 文件，请选择要导出的模型，或手动浏览。",
                     Dock = DockStyle.Top,
                     Height = 64,
                     Padding = new Padding(10, 8, 10, 0),
@@ -2672,41 +2677,22 @@ namespace TxTools.ExportGun
                 {
                     Dock = DockStyle.Fill,
                     IntegralHeight = false,
+                    HorizontalScrollbar = true,
                     Font = FormUiKit.BaseFont,
                     BorderStyle = BorderStyle.FixedSingle
                 };
-                foreach (var c in candidates)
-                {
-                    string sim = (c.Similarity * 100).ToString("F0");
-                    lb.Items.Add(c.CandidateName + ".cgr   (相似度 " + sim + "%)");
-                }
-                if (lb.Items.Count > 0) lb.SelectedIndex = 0;
+                foreach (string path in candidatePaths)
+                    lb.Items.Add(Path.GetFileName(path));
 
                 // 候选项 tooltip：完整路径
-                var tip = new ToolTip { AutoPopDelay = 8000, InitialDelay = 300, ReshowDelay = 200, ShowAlways = true };
                 int lastHoverIdx = -1;
                 lb.MouseMove += delegate (object s, MouseEventArgs e)
                 {
                     int idx = lb.IndexFromPoint(e.Location);
                     if (idx == lastHoverIdx) return;
                     lastHoverIdx = idx;
-                    if (idx >= 0 && idx < candidates.Count)
-                        tip.SetToolTip(lb, candidates[idx].Path ?? "");
-                    else
-                        tip.SetToolTip(lb, "");
+                    tip.SetToolTip(lb, idx >= 0 ? candidatePaths[idx] : "");
                 };
-
-                // 选中变化 → 同步状态条
-                lb.SelectedIndexChanged += delegate
-                {
-                    int idx = lb.SelectedIndex;
-                    if (idx >= 0 && idx < candidates.Count)
-                        lblPath.Text = "路径：" + (candidates[idx].Path ?? "");
-                    else
-                        lblPath.Text = "";
-                };
-                if (lb.SelectedIndex >= 0 && lb.SelectedIndex < candidates.Count)
-                    lblPath.Text = "路径：" + (candidates[lb.SelectedIndex].Path ?? "");
 
                 var pnlBtns = new FlowLayoutPanel
                 {
@@ -2724,8 +2710,15 @@ namespace TxTools.ExportGun
                 var btnCancel = MkFuncButton("取消", Theme.BtnDanger);
 
                 btnOk.DialogResult = DialogResult.OK;
+                btnOk.Enabled = false;
                 btnCancel.DialogResult = DialogResult.Cancel;
 
+                lb.SelectedIndexChanged += delegate
+                {
+                    int idx = lb.SelectedIndex;
+                    btnOk.Enabled = idx >= 0;
+                    lblPath.Text = idx >= 0 ? "路径：" + candidatePaths[idx] : "";
+                };
                 btnBrowse.Click += delegate
                 {
                     browseFallback = true;
@@ -2736,9 +2729,9 @@ namespace TxTools.ExportGun
                 btnOpenDir.Click += delegate { OpenJtLocation(sameDir); };
 
                 // 双击 = 使用选中
-                lb.DoubleClick += delegate
+                lb.MouseDoubleClick += delegate (object sender, MouseEventArgs e)
                 {
-                    if (lb.SelectedIndex >= 0)
+                    if (e.Button == MouseButtons.Left && lb.IndexFromPoint(e.Location) >= 0)
                     {
                         dlg.DialogResult = DialogResult.OK;
                         dlg.Close();
@@ -2774,8 +2767,7 @@ namespace TxTools.ExportGun
                 }
 
                 int sel = lb.SelectedIndex;
-                if (sel < 0 || sel >= candidates.Count) return null;
-                return candidates[sel].Path;
+                return sel >= 0 ? candidatePaths[sel] : null;
             }
         }
 
@@ -3034,23 +3026,18 @@ namespace TxTools.ExportGun
             _btnExportBall.Enabled = !busy;
             _btnPickFromSel.Enabled = !busy;
             _btnExportExcel.Enabled = !busy;
+            _progressBar.Style = busy ? ProgressBarStyle.Marquee : ProgressBarStyle.Continuous;
+            _progressBar.Value = 0;
             _progressBar.Visible = busy;
-            if (busy)
-            {
-                _progressBar.Value = 0;
-                _lblProgress.Text = "运行中...";
-            }
-            else
-            {
-                _progressBar.Value = 0;
-                _lblProgress.Text = "就绪";
-            }
+            _lblProgress.Text = busy ? "正在准备导出…" : "就绪";
         }
 
         private void SetProgress(ExportProgress p)
         {
             if (p.Total <= 0) return;
-            _progressBar.Value = Math.Min((int)((double)p.Current / p.Total * 100), 100);
+            if (_progressBar.Style != ProgressBarStyle.Continuous)
+                _progressBar.Style = ProgressBarStyle.Continuous;
+            _progressBar.Value = (int)Math.Max(0, Math.Min(100, 100.0 * p.Current / p.Total));
             _lblProgress.Text = p.Current + "/" + p.Total + "  " + p.CurrentItem;
         }
 

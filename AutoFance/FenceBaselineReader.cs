@@ -38,6 +38,7 @@ namespace TxTools.FenceBuilder
         public string FeatureName;
         public List<BaseSegment> Segments = new List<BaseSegment>();
         public double GroundZ;
+        public bool IsClosed;
     }
 
     public enum FeatureKind

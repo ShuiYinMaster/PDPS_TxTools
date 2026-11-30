@@ -98,6 +98,12 @@ namespace TxTools.Common
             return false;
         }
 
+        internal static IDisposable ListenForHostEscape(Form host, Func<bool> onEscape)
+        {
+            var hook = _nativeEscapeHook ?? (_nativeEscapeHook = new NativeEscapeHook());
+            return hook.ListenForHost(host, onEscape);
+        }
+
         // Form.Focus() 可能把焦点交回原 ActiveControl，用不参与 Tab 顺序的落点退出拾取。
         private sealed class FocusSink : Control
         {
@@ -262,16 +268,7 @@ namespace TxTools.Common
                     return false;
                 }
 
-                // 仅接受本宿主主窗口下的原生视口/树控件；其它插件和模态对话框不接管。
-                var root = NativeEscapeHook.GetAncestor(window, 2);
-                var rootOwner = NativeEscapeHook.GetAncestor(window, 3);
-                var hostRootOwner = NativeEscapeHook.GetAncestor(host.Handle, 3);
-                if (root == IntPtr.Zero || rootOwner == IntPtr.Zero) return false;
-                if (root != rootOwner && root != host.Handle) return false;
-                if (rootOwner == hostRootOwner) return true;
-                // 未设置 Win32 owner 的 TxForm，接受同 UI 线程无 owner 的原生主窗体。
-                return hostRootOwner == host.Handle && root == rootOwner &&
-                    Control.FromHandle(root) == null;
+                return NativeEscapeHook.IsNativeHostWindow(host, window);
             }
 
             private static bool IsPickerTarget(Control target)
@@ -304,6 +301,7 @@ namespace TxTools.Common
             private IntPtr _hook;
             private int _registrations;
             private PickBinding _activePick;
+            private HostEscapeBinding _activeHost;
             private bool _swallowEscape;
             private IntPtr _escapeRoot;
 
@@ -314,6 +312,19 @@ namespace TxTools.Common
             {
                 _activePick = binding;
                 _swallowEscape = false;
+                EnsureInstalled();
+            }
+
+            public IDisposable ListenForHost(Form host, Func<bool> onEscape)
+            {
+                Register();
+                _activeHost = new HostEscapeBinding(this, host, onEscape);
+                EnsureInstalled();
+                return _activeHost;
+            }
+
+            private void EnsureInstalled()
+            {
                 if (_hook != IntPtr.Zero) return;
                 _hook = SetWindowsHookEx(3, _callback, IntPtr.Zero, GetCurrentThreadId());
                 if (_hook == IntPtr.Zero)
@@ -328,6 +339,11 @@ namespace TxTools.Common
             public void Unregister(PickBinding binding)
             {
                 Clear(binding);
+                Release();
+            }
+
+            private void Release()
+            {
                 if (--_registrations != 0) return;
                 if (_hook != IntPtr.Zero) UnhookWindowsHookEx(_hook);
                 _hook = IntPtr.Zero;
@@ -372,14 +388,64 @@ namespace TxTools.Common
                     }
                     _swallowEscape = false;
                 }
-                if (keyUp || _activePick == null || !_activePick.CanHandleNativeEscape(message.Window))
-                    return false;
+                if (keyUp) return false;
+                if (_activeHost != null && _activeHost.TryHandle(message.Window))
+                {
+                    _swallowEscape = true;
+                    _escapeRoot = root;
+                    return true;
+                }
+                if (_activePick == null || !_activePick.CanHandleNativeEscape(message.Window)) return false;
 
                 var binding = _activePick;
                 _swallowEscape = true;
                 _escapeRoot = root;
                 binding.Cancel();
                 return true;
+            }
+
+            internal static bool IsNativeHostWindow(Form host, IntPtr window)
+            {
+                // 仅接受本宿主主窗口下的原生视口/树控件；其它插件和模态对话框不接管。
+                IntPtr root = GetAncestor(window, 2);
+                IntPtr rootOwner = GetAncestor(window, 3);
+                IntPtr hostRootOwner = GetAncestor(host.Handle, 3);
+                if (root == IntPtr.Zero || rootOwner == IntPtr.Zero) return false;
+                if (root != rootOwner && root != host.Handle) return false;
+                if (rootOwner == hostRootOwner) return true;
+                return hostRootOwner == host.Handle && root == rootOwner && Control.FromHandle(root) == null;
+            }
+
+            private sealed class HostEscapeBinding : IDisposable
+            {
+                private readonly NativeEscapeHook _hook;
+                private readonly Form _host;
+                private readonly Func<bool> _onEscape;
+                private bool _disposed;
+
+                public HostEscapeBinding(NativeEscapeHook hook, Form host, Func<bool> onEscape)
+                {
+                    _hook = hook;
+                    _host = host;
+                    _onEscape = onEscape;
+                }
+
+                public bool TryHandle(IntPtr window)
+                {
+                    if (_host.IsDisposed || !_host.Visible || !_host.Enabled || !_host.IsHandleCreated || window == IntPtr.Zero)
+                        return false;
+                    Control target = Control.FromChildHandle(window);
+                    if (target != null ? target.FindForm() != _host : !IsNativeHostWindow(_host, window)) return false;
+                    return _onEscape();
+                }
+
+                public void Dispose()
+                {
+                    if (_disposed) return;
+                    _disposed = true;
+                    if (ReferenceEquals(_hook._activeHost, this)) _hook._activeHost = null;
+                    _hook.Release();
+                }
             }
 
             // 只读取 MSG 的头部，修改时仅写 message 字段，保留时间、坐标及系统私有数据。
