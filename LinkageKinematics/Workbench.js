@@ -1,23 +1,17 @@
 "use strict";
 
 const { isDrive } = Kinematics;
-const { compile, pointKey, bodyKey, barrelKey } = LinkagePlan;
+const { compile, bindingChecklist, xgunLoop, xgunReferencePlan, pointKey, axisKey, bodyKey, barrelKey } = LinkagePlan;
 const $ = id => document.getElementById(id);
 const canvas = $("canvas");
 const ctx = canvas.getContext("2d");
 const nodeTypes = { free: "活动点", fixed: "固定点", guide: "导轨滑块" };
 const memberTypes = { rigid: "刚性连杆", rotary: "旋转驱动", linear: "定轴直线驱动", cylinder: "铰接伸缩驱动" };
-const modeHints = {
-  select: "单击选中 · 从节点拉出连杆 · 在空白处拖动框选",
-  node: "单击空白处添加节点 · 在下方设置固定、活动或导轨",
-  member: "从节点拖出连杆，或先点击一个起点",
-  move: "拖动选中的节点 · 在草图中调整布局",
-  pan: "拖动平移 · 滚轮缩放"
-};
 const state = {
   model: { nodes: [], members: [], outputs: [] },
   scene: { frames: {}, bodies: {}, target: false },
-  selections: new Map(), start: null, mode: "select", surface: "sketch", next: 1,
+  selections: new Map(), surface: "sketch", next: 1,
+  exampleFrames: null, lastSetup: "",
   undo: [], redo: [], gesture: null, space: false, snap: false, compiled: null
 };
 const view = { x: 0, y: 0, zoom: 1, width: 0, height: 0 };
@@ -25,7 +19,13 @@ const post = message => window.chrome?.webview?.postMessage(message);
 const format = (number, digits = 2) => Number.isFinite(number) ? Number(number.toFixed(digits)).toString() : "";
 const findItem = ({ kind, id }) => state.model[kind === "node" ? "nodes" : "members"].find(item => item.id === id);
 const selected = () => state.selections.size === 1 ? findItem(state.selections.values().next().value) : null;
-const snapshot = () => ({ model: JSON.stringify(state.model), selections: [...state.selections.values()] });
+const snapshot = () => ({ model: JSON.stringify(state.model), selections: [...state.selections.values()],
+  exampleFrames: state.exampleFrames });
+const previewFrames = () => {
+  const frames = state.scene.frames;
+  return state.exampleFrames && !state.model.nodes.some(node => frames[pointKey(node.id)])
+    ? state.exampleFrames : frames;
+};
 function point(event) {
   const rect = canvas.getBoundingClientRect();
   return { x: event.clientX - rect.left, y: event.clientY - rect.top };
@@ -41,35 +41,25 @@ function notifySelection() {
     : { type: "selection", count: state.selections.size });
 }
 
-function setSelection(items, additive = false, toggle = false) {
+function setSelection(items, additive = false, toggle = false, notifyHost = true) {
   if (!additive) state.selections.clear();
   for (const item of items) {
     const wasSelected = state.selections.delete(item.id);
     if (!toggle || !wasSelected) state.selections.set(item.id, item);
   }
-  notifySelection();
+  if (notifyHost) notifySelection();
   renderProperties();
   renderCaption();
   draw();
 }
 
-function select(kind, id, additive, toggle) {
-  setSelection(id ? [{ kind, id }] : [], additive, toggle);
-}
-
-function setMode(mode) {
-  cancelGesture();
-  state.mode = mode;
-  if (mode !== "select" && mode !== "pan" && state.surface !== "sketch") setView("sketch");
-  for (const button of document.querySelectorAll("[data-mode]")) button.setAttribute("aria-pressed", button.dataset.mode === mode);
-  renderCaption();
-  draw();
+function select(kind, id, additive, toggle, part) {
+  setSelection(id ? [{ kind, id, part }] : [], additive, toggle);
 }
 
 function setView(surface) {
+  cancelGesture();
   state.surface = surface;
-  if (surface !== "sketch") setMode("select");
-  else cancelGesture();
   for (const button of document.querySelectorAll("[data-view]")) button.setAttribute("aria-pressed", button.dataset.view === surface);
   $("structure").hidden = surface !== "structure";
   $("caption").hidden = canvas.hidden = surface === "structure";
@@ -92,6 +82,8 @@ function travelHistory(from, to) {
   to.push(snapshot());
   const previous = from.pop();
   state.model = JSON.parse(previous.model);
+  state.exampleFrames = previous.exampleFrames;
+  state.compiled = null;
   setSelection(previous.selections.filter(item => findItem(item)));
   render();
 }
@@ -109,15 +101,72 @@ function connect(first, second, endpoint) {
   const a = state.model.nodes.find(node => node.id === first);
   if (!a || first === second || (!second && distance(a, snapPosition(endpoint)) < .001)) return;
   const existing = state.model.members.find(member => [member.a, member.b].includes(first) && [member.a, member.b].includes(second));
-  state.start = null;
   if (existing) return select("member", existing.id);
   const before = snapshot();
   const b = second ? state.model.nodes.find(node => node.id === second) : addNode(endpoint);
-  const id = "L" + state.next++;
-  state.model.members.push({ id, name: id, a: a.id, b: b.id, type: "rigid", driver: "drive_" + id,
-    gain: 1, value: 0, low: -30, high: 30, ref: "", length: 1, angle: 0 });
-  select("member", id);
+  const member = addMember(a, b);
+  select("member", member.id);
   remember(before);
+}
+
+function addMember(a, b, attributes = {}) {
+  const id = "L" + state.next++;
+  const member = { id, name: id, a: a.id, b: b.id, type: "rigid", driver: "drive_" + id,
+    gain: 1, value: 0, low: -30, high: 30, ref: "", length: 1, angle: 0, ...attributes };
+  state.model.members.push(member);
+  return member;
+}
+
+const examples = {
+  fourbar: {
+    nodes: [["A", 0, 0, "fixed"], ["B", 65, 38], ["C", 190, 90], ["D", 235, 0, "fixed"]],
+    members: [[0, 1, "曲柄", "rotary", -10, 10], [1, 2, "连杆"], [3, 2, "摇杆"]]
+  },
+  xgun: {
+    nodes: [["A", 0, 0, "fixed", "A 缸体固定铰"], ["O", 220, 0, "fixed", "O 动臂固定铰"],
+      ["C", 184, 185, "free", "C 活塞杆与动臂共用铰"]],
+    members: [[0, 2, "气缸 A–C", "cylinder", -60, 60], [1, 2, "动臂 O–C", "rigid", -30, 30, "动臂几何"]]
+  },
+  slider: {
+    nodes: [["A", 0, 0, "fixed"], ["B", 65, 38], ["C", 190, 0, "guide"]],
+    members: [[0, 1, "曲柄", "rotary", -25, 25], [1, 2, "连杆"]]
+  },
+  cascade: {
+    nodes: [["A", 0, 0, "fixed"], ["O", 220, 0, "fixed"], ["C", 184.493, 184.617],
+      ["P1", 297.395, 92.545], ["P2", 258.204, 0, "fixed"], ["P3", 383.353, 87.275],
+      ["P4", 384.671, 1.317, "fixed"], ["P5", 436.707, 139.311], ["P6", 454.162, 82.335, "fixed"]],
+    members: [[0, 2, "气缸", "cylinder", -40, 25], [1, 2, "一级摇杆"], [2, 3, "级间连杆一"],
+      [4, 3, "二级摇杆"], [3, 5, "级间连杆二"], [6, 5, "三级摇杆"], [5, 7, "级间连杆三"], [8, 7, "末端摇杆"]]
+  }
+};
+
+function loadExample(key) {
+  const full = key === "xgunFull";
+  const example = examples[full ? "xgun" : key];
+  if (!example) return;
+  const before = snapshot();
+  cancelGesture();
+  state.model = { nodes: [], members: [], outputs: [], requirePhysicalBindings: key === "xgun" || full };
+  if (full) state.model.xgun = { stroke: 100, opening: 185, wear: 10 };
+  state.compiled = null;
+  const nodes = example.nodes.map(([name, x, y, type = "free", bindingCaption]) => {
+    const node = addNode({ x, y });
+    return Object.assign(node, { name, x, y, type, bindingCaption });
+  });
+  for (const [a, b, name, type = "rigid", low = -30, high = 30, bindingCaption] of example.members) {
+    addMember(nodes[a], nodes[b], { name, type, low, high, bindingCaption });
+  }
+  if (full) {
+    Object.assign(state.model.members[0], { driver: "j1" });
+    applyXGunParameters();
+  }
+  state.exampleFrames = Object.fromEntries(nodes.map(({ id, x, y }) => [pointKey(id), { point: [x, y, 0] }]));
+  for (const node of nodes.filter(item => item.type === "guide"))
+    state.exampleFrames[axisKey(node.id)] = { point: [node.x + 80, node.y, 0] };
+  state.exampleFrames.plane = { point: [0, 0, 0], x: [1, 0, 0], y: [0, 1, 0] };
+  select(null);
+  remember(before);
+  setView("motion");
 }
 
 function remove() {
@@ -130,6 +179,7 @@ function remove() {
     !deleted.has(member.id) && !deleted.has(member.a) && !deleted.has(member.b));
   const remaining = new Set(state.model.members.map(member => member.id));
   for (const member of state.model.members) if (!remaining.has(member.ref)) member.ref = "";
+  state.compiled = null;
   select(null);
   remember(before);
 }
@@ -212,7 +262,7 @@ function renderProperties() {
       [item.a, item.b] = [item.b, item.a];
       remember(before);
     }));
-    if (isDrive(item)) {
+    if (isDrive(item) && !state.model.xgun) {
       prop("driver", "关节名");
       prop("gain", "倍率");
       const unit = item.type === "rotary" ? "°" : "mm";
@@ -223,15 +273,24 @@ function renderProperties() {
           .filter(member => member.id !== item.id && member.type !== "linear").map(member => [member.id, member.name])]);
       }
     }
-    const a = state.scene.frames[pointKey(item.a)]?.point;
-    const b = state.scene.frames[pointKey(item.b)]?.point;
+    const frames = previewFrames();
+    const a = frames[pointKey(item.a)]?.point;
+    const b = frames[pointKey(item.b)]?.point;
     if (a && b) {
       const length = state.compiled?.lengths[item.id] ?? Math.hypot(...a.map((value, i) => value - b[i]));
-      panel.append("PS 零位长度 " + format(length) + " mm");
+      panel.append((frames === state.exampleFrames ? "示例" : "PS") + " 零位长度 " + format(length) + " mm");
     }
-    const count = (state.scene.bodies[bodyKey(item.id)] || 0) +
-      (item.type === "cylinder" ? state.scene.bodies[barrelKey(item.id)] || 0 : 0);
-    if (count) panel.append("已绑 " + count + " 件几何");
+    if (item.type === "cylinder") {
+      const part = state.selections.get(item.id).part;
+      if (part) {
+        const barrel = part === "barrel";
+        const count = state.scene.bodies[(barrel ? barrelKey : bodyKey)(item.id)] || 0;
+        panel.append((barrel ? "缸体" : "活塞杆") + (count ? " · 已绑 " + count + " 件" : " · 待绑定"));
+      }
+    } else {
+      const count = state.scene.bodies[bodyKey(item.id)] || 0;
+      if (count) panel.append("已绑 " + count + " 件几何");
+    }
   }
   panel.append(actionButton("删除", remove));
 }
@@ -291,7 +350,7 @@ function renderStructure() {
     panel.textContent = state.error || "拾取 PS 零位坐标后，预览将显示 Link、Joint 和从动公式。";
     return;
   }
-  const { links, joints, formulas } = state.compiled.plan;
+  const { links, joints, formulas } = displayPlan();
   const names = new Map(links.map(link => [link.id, link.name]));
   const byJoint = new Map(formulas.map(row => [row.name, row.formula]));
   const list = document.createElement("ul");
@@ -326,19 +385,78 @@ function renderStructure() {
   branch("base", list);
 }
 
+function displayPlan() {
+  return state.model.xgun && xgunLoop(state.model)
+    ? xgunReferencePlan(state.model, state.compiled.result.reference.positions) : state.compiled.plan;
+}
+
+function applyXGunParameters() {
+  const loop = xgunLoop(state.model);
+  if (!loop) return;
+  const { stroke, opening, wear } = state.model.xgun;
+  Object.assign(loop.cylinder, { gain: stroke / opening, low: -opening, high: wear,
+    value: Math.max(-opening, Math.min(wear, loop.cylinder.value)) });
+}
+
+function renderXGunParameters() {
+  const panel = $("xgun-parameters");
+  panel.replaceChildren();
+  panel.hidden = !state.model.xgun;
+  if (panel.hidden) return;
+  const loop = state.model.nodes.length === 3 && state.model.members.length === 2 ? xgunLoop(state.model) : null;
+  for (const [key, caption] of [["stroke", "活塞行程 mm"], ["opening", "焊钳开口 mm"], ["wear", "磨量 mm"]]) {
+    field(panel, caption, state.model.xgun[key], value => {
+      if (key === "wear" ? value >= 0 : value > 0) {
+        state.model.xgun[key] = value;
+        applyXGunParameters();
+      }
+    });
+  }
+  const button = actionButton("继续完整 X 枪向导", () => {
+    post({ type: "xgunWizard", a: loop.a, o: loop.o, c: loop.c, cylinder: loop.cylinder.id, arm: loop.arm.id,
+      ...state.model.xgun });
+  });
+  button.disabled = !loop || !state.scene.target || ![loop.a, loop.o, loop.c].every(id => state.scene.frames[pointKey(id)]);
+  panel.append(button);
+}
+
 function compute() {
   state.compiled = null;
   state.error = "";
   try {
-    if (state.model.members.length) state.compiled = compile(state.model, state.scene.frames);
+    if (state.model.members.length) state.compiled = compile(state.model, previewFrames());
   } catch (error) {
     state.error = error.message;
   }
 }
 
+function notifySetup() {
+  const tasks = bindingChecklist(state.model);
+  const scene = state.scene;
+  const bindingsComplete = state.model.members.length > 0 && scene.target && tasks.every(task =>
+    !task.required || Boolean(scene.frames[task.key] || scene.bodies[task.key]));
+  let problem = state.model.members.length ? "" : "请先在草图添加连杆。";
+  if (bindingsComplete) {
+    try {
+      if (!state.compiled || previewFrames() !== scene.frames) throw new Error(state.error || "机构暂未通过零位校核。");
+      state.compiled.validateLimits();
+    } catch (error) {
+      problem = error.message;
+    }
+  }
+  const full = Boolean(state.model.xgun);
+  if (full) problem = "通过左侧「继续完整 X 枪向导」完成建模。";
+  const message = { type: "setup", tasks, ready: !full && bindingsComplete && !problem, problem, revision: scene.revision };
+  const signature = JSON.stringify(message);
+  if (signature === state.lastSetup) return;
+  state.lastSetup = signature;
+  post(message);
+}
+
 function renderCaption() {
-  $("caption").textContent = state.surface === "motion" ? "PS 实测投影 · 虚线为零位"
-    : state.start ? "选择末端节点，或单击空白处创建末端 · Esc 取消" : modeHints[state.mode];
+  $("caption").textContent = state.surface === "motion"
+    ? (previewFrames() === state.exampleFrames ? "示例坐标" : "PS 实测投影") + " · 虚线为零位"
+    : "空白单击加点 · 从节点拖出连杆 · 空白拖动框选 · 右键拖节点移动 · 中键平移";
 }
 
 function renderStatus() {
@@ -346,15 +464,24 @@ function renderStatus() {
   const result = state.compiled?.result;
   const problems = state.surface === "motion" && result?.current.problems.join(" ");
   panel.classList.toggle("error", Boolean(state.surface !== "sketch" && (state.error || problems)));
-  panel.textContent = problems || (state.scene.target ? state.error : "在右栏原生选取框中选取当前 PS 工程的目标设备。") || (result
-    ? "已生成 " + state.compiled.plan.joints.length + " 个关节和 " + result.formulas.length + " 条从动公式。" +
+  panel.textContent = problems || (state.surface !== "sketch" && state.error && (state.scene.target || state.exampleFrames) ? state.error : "") || (result
+    ? (state.model.xgun ? "完整 X 枪参考" : "已生成 ") + displayPlan().joints.length + " 个关节和 " +
+      displayPlan().formulas.length + " 条从动公式。" +
+      (previewFrames() === state.exampleFrames ? " 当前使用示例坐标。创建前需拾取当前设备的实际坐标与几何。" : "") +
       (result.conditional ? " 驱动组合须同时满足闭环约束。" : "") +
       (result.reference.warnings.length ? " " + result.reference.warnings.join(" ") : "")
-    : "添加节点和连杆，然后在当前 PS 工程绑定零位坐标与几何。");
+    : "绘制节点和连杆，然后在右栏选取目标设备，绑定零位坐标与几何。");
 }
 
 function render() {
   compute();
+  notifySetup();
+  const exampleGuide = $("example-guide");
+  exampleGuide.hidden = !state.model.requirePhysicalBindings;
+  exampleGuide.textContent = state.model.xgun ?
+    "完整流程示例以闭合零位、负向开口为基准。先拾取 A、O、C 和几何，再继续原向导选电极帽、TCP 与开闭姿态。" :
+    "可点选图中的缸体或活塞杆分别绑定几何。右栏清单显示 A、O、C 铰点和各组几何的完成状态。";
+  renderXGunParameters();
   renderProperties();
   renderDrives();
   renderStructure();
@@ -414,6 +541,56 @@ function line(a, b, color, width, dash = []) {
   ctx.setLineDash([]);
 }
 
+function cylinderParts(member, a, b) {
+  const length = distance(a, b);
+  if (length < 1) return null;
+  const along = { x: (b.x - a.x) / length, y: (b.y - a.y) / length };
+  const side = { x: -along.y, y: along.x };
+  const reference = state.surface === "motion" && state.compiled?.result.reference.positions;
+  const zeroLength = reference ? distance(reference[member.a], reference[member.b]) * view.zoom : length;
+  const shoulder = Math.min(zeroLength * .58, length * .76);
+  const start = Math.min(shoulder * .3, 13);
+  const halfWidth = Math.min(12, Math.max(6, length * .04));
+  const at = (position, offset = 0) => ({
+    x: a.x + along.x * position + side.x * offset,
+    y: a.y + along.y * position + side.y * offset
+  });
+  const front = at(shoulder);
+  const labels = length < 96 ? [] : [
+    { part: "barrel", text: "缸体", point: memberLabel(at(start), at(shoulder), halfWidth) },
+    { part: "body", text: "活塞杆", point: memberLabel(front, b) }
+  ];
+  return { start, front, shoulder, length, halfWidth, at, labels };
+}
+
+function drawCylinder(member, a, b, selection) {
+  const parts = cylinderParts(member, a, b);
+  if (!parts) return;
+  const { start, front, shoulder, halfWidth, at, labels } = parts;
+  const active = part => selection && (!selection.part || selection.part === part);
+  const bound = part => state.scene.bodies[(part === "barrel" ? barrelKey : bodyKey)(member.id)] > 0;
+  const color = "#007766";
+  if (active("body")) line(front, b, "#bce5df", 13);
+  line(front, b, "#79581a", 6);
+  line(front, b, active("body") || bound("body") ? "#edc645" : "#e1b547", 3);
+  line(a, at(start), color, 3);
+  const corners = [at(start, halfWidth), at(shoulder, halfWidth), at(shoulder, -halfWidth), at(start, -halfWidth)];
+  ctx.beginPath();
+  ctx.moveTo(corners[0].x, corners[0].y);
+  for (const corner of corners.slice(1)) ctx.lineTo(corner.x, corner.y);
+  ctx.closePath();
+  ctx.fillStyle = active("barrel") ? "#91d4c7" : bound("barrel") ? "#caebe3" : "#edf5f5";
+  ctx.strokeStyle = color;
+  ctx.lineWidth = active("barrel") ? 3 : 1.6;
+  ctx.fill();
+  ctx.stroke();
+  line(at(shoulder, halfWidth), at(shoulder, -halfWidth), color, 2.5);
+  for (const label of labels) {
+    ctx.fillStyle = label.part === "barrel" ? color : "#765414";
+    ctx.fillText(label.text, label.point.x, label.point.y);
+  }
+}
+
 function draw() {
   if (canvas.hidden) return;
   ctx.clearRect(0, 0, view.width, view.height);
@@ -434,9 +611,13 @@ function draw() {
   for (const member of state.model.members) {
     if (reference) line(screen(reference[member.a]), screen(reference[member.b]), "#a1b7bf", 2, [5, 4]);
     const a = screen(points[member.a]), b = screen(points[member.b]);
-    const active = state.selections.has(member.id);
-    const color = isDrive(member) ? "#007766" : "#385867";
-    if (active) line(a, b, "#bce5df", 12);
+    const selected = state.selections.get(member.id);
+    if (member.type === "cylinder") {
+      drawCylinder(member, a, b, selected);
+      continue;
+    }
+    const color = isDrive(member) ? "#007766" : "#265d9a";
+    if (selected) line(a, b, "#bce5df", 12);
     line(a, b, color, isDrive(member) ? 5 : 3);
     ctx.fillStyle = color;
     const label = memberLabel(a, b);
@@ -444,13 +625,13 @@ function draw() {
   }
   for (const node of state.model.nodes) {
     const p = screen(points[node.id]);
-    const active = state.start === node.id || state.selections.has(node.id) || drag?.kind === "connect" && drag.node.id === node.id;
+    const active = state.selections.has(node.id) || drag?.kind === "connect" && drag.node.id === node.id;
     const bound = state.scene.frames[pointKey(node.id)];
-    if (node.type === "fixed") line({ x: p.x - 10, y: p.y + 8 }, { x: p.x + 10, y: p.y + 8 }, "#557680", 1.5);
+    if (node.type === "fixed") line({ x: p.x - 10, y: p.y + 8 }, { x: p.x + 10, y: p.y + 8 }, "#aa641a", 2);
     ctx.beginPath();
     if (node.type === "free") ctx.arc(p.x, p.y, 5, 0, 2 * Math.PI);
     else ctx.rect(p.x - 5, p.y - 5, 10, 10);
-    ctx.fillStyle = active ? "#007766" : bound ? "#a1d8cf" : "#fff";
+    ctx.fillStyle = active ? "#007766" : bound ? (node.type === "fixed" ? "#f5c78b" : "#a1d8cf") : "#fff";
     ctx.strokeStyle = "#385867";
     ctx.lineWidth = 1.7;
     ctx.fill();
@@ -459,12 +640,10 @@ function draw() {
     const label = nodeLabel(p);
     ctx.fillText(node.name, label.x, label.y);
   }
-  const start = drag?.kind === "connect" && drag.moved ? drag.node.id : state.start;
-  const pointer = drag?.to ?? state.pointer;
-  if (start && pointer) {
-    const end = hitNode(pointer, points);
-    const to = end ? screen(points[end.id]) : screen(snapPosition(world(pointer)));
-    line(screen(points[start]), to, "#007766", 2, [6, 4]);
+  if (drag?.kind === "connect" && drag.moved) {
+    const end = hitNode(drag.to, points);
+    const to = end ? screen(points[end.id]) : screen(snapPosition(world(drag.to)));
+    line(screen(points[drag.node.id]), to, "#007766", 2, [6, 4]);
     ctx.beginPath();
     ctx.arc(to.x, to.y, 8, 0, 2 * Math.PI);
     ctx.lineWidth = 1.5;
@@ -486,7 +665,7 @@ function draw() {
 }
 
 const nodeLabel = p => ({ x: p.x + 9, y: p.y - 7 });
-const memberLabel = (a, b) => ({ x: (a.x + b.x) / 2 + 6, y: (a.y + b.y) / 2 - 8 });
+const memberLabel = (a, b, clearance = 0) => ({ x: (a.x + b.x) / 2 + 6, y: (a.y + b.y) / 2 - 8 - clearance });
 function hitLabel(at, label, name) {
   return at.y >= label.y - 13 && at.y <= label.y + 2 &&
     at.x >= label.x - 3 && at.x <= label.x + ctx.measureText(name).width + 3;
@@ -504,15 +683,19 @@ function hitNode(at, points) {
 }
 
 function hitMember(at, points) {
-  let best = 10, hit;
+  let best = Infinity, hit;
   for (const member of state.model.members) {
     const a = screen(points[member.a]), b = screen(points[member.b]);
-    if (hitLabel(at, memberLabel(a, b), member.name)) return member;
+    const parts = member.type === "cylinder" && cylinderParts(member, a, b);
+    const hitPartLabel = parts?.labels?.find(label => hitLabel(at, label.point, label.text));
+    if (hitPartLabel) return { member, part: hitPartLabel.part };
+    if (!parts && hitLabel(at, memberLabel(a, b), member.name)) return { member };
     const dx = b.x - a.x, dy = b.y - a.y, square = dx * dx + dy * dy;
     const t = square ? Math.max(0, Math.min(1, ((at.x - a.x) * dx + (at.y - a.y) * dy) / square)) : 0;
     const gap = distance(at, { x: a.x + t * dx, y: a.y + t * dy });
-    if (gap >= best) continue;
-    hit = member;
+    const part = parts ? (t * parts.length <= parts.shoulder ? "barrel" : "body") : undefined;
+    if (gap >= best || gap > (part === "barrel" ? parts.halfWidth + 4 : 10)) continue;
+    hit = { member, part };
     best = gap;
   }
   return hit;
@@ -551,25 +734,24 @@ function selectBox(drag) {
 }
 
 function beginGesture(event) {
-  if (state.gesture || (event.button !== 0 && event.button !== 1)) return;
+  if (state.gesture || ![0, 1, 2].includes(event.button)) return;
   const at = point(event);
   const points = positions();
   const node = hitNode(at, points) ?? state.model.nodes.find(item => hitLabel(at, nodeLabel(screen(points[item.id])), item.name));
-  const member = node ? null : hitMember(at, points);
+  const { member, part } = node ? {} : hitMember(at, points) || {};
   const toggle = event.ctrlKey || event.metaKey;
-  const drag = { kind: member ? "pick-member" : "box", at, to: at, pointer: event.pointerId, node, member,
+  const drag = { kind: member ? "pick-member" : "box", at, to: at, pointer: event.pointerId, node, member, part,
     toggle, additive: toggle || event.shiftKey };
-  if (state.space || event.button === 1 || state.mode === "pan") {
+  if (state.space || event.button === 1) {
     Object.assign(drag, { kind: "pan", x: view.x, y: view.y });
-  } else if (state.surface === "sketch") {
-    if (state.mode === "node" && !node && !member) drag.kind = "place";
-    else if (state.mode === "member" && state.start && node?.id !== state.start) drag.kind = "end";
-    else if (node && (state.mode === "move" || event.altKey)) {
-      drag.kind = "move";
-      drag.nodes = state.selections.has(node.id) ? state.model.nodes.filter(item => state.selections.has(item.id)) : [node];
-    } else if (node && state.mode !== "node") drag.kind = "connect";
-    else if (node) drag.kind = "pick-node";
-  } else if (node) drag.kind = "pick-node";
+  } else if (state.surface === "sketch" && node && (event.button === 2 || event.altKey)) {
+    drag.kind = "move";
+    drag.nodes = state.selections.has(node.id) ? state.model.nodes.filter(item => state.selections.has(item.id)) : [node];
+  } else if (event.button === 2) {
+    return;
+  } else if (node) {
+    drag.kind = state.surface === "sketch" ? "connect" : "pick-node";
+  }
   event.preventDefault();
   canvas.focus({ preventScroll: true });
   canvas.setPointerCapture(event.pointerId);
@@ -577,12 +759,9 @@ function beginGesture(event) {
 }
 
 function updateGesture(event) {
-  const at = state.pointer = point(event);
   const drag = state.gesture;
-  if (!drag) {
-    if (state.start) draw();
-    return;
-  }
+  if (!drag) return;
+  const at = point(event);
   if (drag.pointer !== event.pointerId || (!drag.moved && distance(drag.at, at) < 5)) return;
   drag.to = at;
   drag.moved = true;
@@ -604,8 +783,8 @@ function finishGesture(event) {
   if (!drag || drag.pointer !== event.pointerId) return;
   updateGesture(event);
   state.gesture = null;
-  const { kind, node, member, moved, additive, toggle } = drag;
-  const at = state.pointer;
+  const { kind, node, member, part, moved, additive, toggle } = drag;
+  const at = point(event);
   if (kind === "move" && moved) {
     const before = snapshot();
     for (const item of drag.nodes) {
@@ -616,21 +795,16 @@ function finishGesture(event) {
     remember(before);
   } else if (kind === "connect" && moved) {
     connect(node.id, hitNode(at, positions())?.id, world(at));
-  } else if (kind === "place" && !moved) {
-    const before = snapshot();
-    select("node", addNode(world(at)).id);
-    remember(before);
-  } else if (kind === "end" && !moved) {
-    if (node?.id === state.start) state.start = null;
-    else connect(state.start, node?.id, world(at));
   } else if (kind === "box" && moved) {
     selectBox(drag);
   } else if (kind !== "pan" && !moved) {
-    if (node) {
-      if (state.mode === "member") state.start = state.start === node.id ? null : node.id;
-      select("node", node.id, additive, toggle);
-    } else if (member) select("member", member.id, additive, toggle);
-    else if (!additive) select(null);
+    if (node) select("node", node.id, additive, toggle);
+    else if (member) select("member", member.id, additive, toggle, part);
+    else if (!additive && state.surface === "sketch") {
+      const before = snapshot();
+      select("node", addNode(world(at)).id);
+      remember(before);
+    } else if (!additive) select(null);
   }
   renderCaption();
   draw();
@@ -639,7 +813,6 @@ function finishGesture(event) {
 function cancelGesture() {
   const drag = state.gesture;
   state.gesture = null;
-  state.start = null;
   if (drag && canvas.hasPointerCapture(drag.pointer)) canvas.releasePointerCapture(drag.pointer);
   renderCaption();
   draw();
@@ -651,12 +824,8 @@ canvas.addEventListener("pointerup", finishGesture);
 for (const type of ["pointercancel", "lostpointercapture"]) {
   canvas.addEventListener(type, event => { if (state.gesture && state.gesture.pointer === event.pointerId) cancelGesture(); });
 }
-canvas.addEventListener("pointerleave", () => {
-  if (state.gesture) return;
-  state.pointer = null;
-  if (state.start) draw();
-});
 canvas.addEventListener("auxclick", event => { if (event.button === 1) event.preventDefault(); });
+canvas.addEventListener("contextmenu", event => event.preventDefault());
 canvas.addEventListener("wheel", event => {
   event.preventDefault();
   if (state.gesture) return;
@@ -668,8 +837,11 @@ canvas.addEventListener("wheel", event => {
   draw();
 }, { passive: false });
 
-for (const button of document.querySelectorAll("[data-mode]")) button.onclick = () => setMode(button.dataset.mode);
 for (const button of document.querySelectorAll("[data-view]")) button.onclick = () => setView(button.dataset.view);
+$("example").onchange = event => {
+  loadExample(event.target.value);
+  event.target.value = "";
+};
 $("fit").onclick = fit;
 $("undo").onclick = () => travelHistory(state.undo, state.redo);
 $("redo").onclick = () => travelHistory(state.redo, state.undo);
@@ -681,15 +853,16 @@ $("snap").onclick = () => {
 window.addEventListener("keydown", event => {
   if (event.target.matches?.("input,select,textarea,button,summary")) return;
   const key = event.key.toLowerCase();
-  const modes = { v: "select", n: "node", l: "member", m: "move", h: "pan" };
   if (key === " ") { state.space = true; event.preventDefault(); }
   else if ((event.ctrlKey || event.metaKey) && key === "z") { event.preventDefault(); (event.shiftKey ? $("redo") : $("undo")).click(); }
   else if ((event.ctrlKey || event.metaKey) && key === "y") { event.preventDefault(); $("redo").click(); }
-  else if (key === "escape") cancelGesture();
+  else if (key === "escape") {
+    if (state.gesture) cancelGesture();
+    else select(null);
+  }
   else if (key === "delete") { event.preventDefault(); remove(); }
   else if (key === "f") fit();
   else if (key === "g") $("snap").click();
-  else if (modes[key]) setMode(modes[key]);
 });
 window.addEventListener("keyup", event => { if (event.key === " ") state.space = false; });
 window.addEventListener("blur", () => { state.space = false; });
@@ -701,11 +874,18 @@ window.compileLinkageForPs = scene => {
 };
 
 window.chrome?.webview?.addEventListener("message", event => {
-  if (event.data.type !== "scene") return;
-  const fitMotion = state.surface === "motion" && !state.compiled;
-  state.scene = event.data.scene;
-  render();
-  if (fitMotion && state.compiled) fit();
+  if (event.data.type === "scene") {
+    const fitMotion = state.surface === "motion" && !state.compiled;
+    state.scene = event.data.scene;
+    render();
+    if (fitMotion && state.compiled) fit();
+  } else if (event.data.type === "bindingSelection") {
+    const [role, id] = event.data.key.split(":");
+    const kind = ["point", "axis", "slider"].includes(role) ? "node" : "member";
+    if (state.surface === "structure") setView("sketch");
+    const item = id && findItem({ kind, id });
+    setSelection(item ? [{ kind, id, part: item.type === "cylinder" ? role : undefined }] : [], false, false, false);
+  }
 });
 render();
 post({ type: "ready" });

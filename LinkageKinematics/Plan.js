@@ -18,17 +18,105 @@
   const sliderKey = id => "slider:" + id;
   const direction = (a, b) => Math.atan2(b.y - a.y, b.x - a.x);
 
+  function xgunLoop(sketch) {
+    const fixed = new Set(sketch.nodes.filter(node => node.type === "fixed").map(node => node.id));
+    const loops = [];
+    for (const cylinder of sketch.members.filter(member => member.type === "cylinder" && fixed.has(member.a) && !fixed.has(member.b))) {
+      for (const arm of sketch.members.filter(member => member.type === "rigid" && [member.a, member.b].includes(cylinder.b))) {
+        const o = arm.a === cylinder.b ? arm.b : arm.a;
+        if (o !== cylinder.a && fixed.has(o)) loops.push({ a: cylinder.a, o, c: cylinder.b, cylinder, arm });
+      }
+    }
+    return loops.length === 1 ? loops[0] : null;
+  }
+
+  // Preview of the dedicated wizard's closed-zero, negative-opening setup.
+  function xgunReferencePlan(sketch, positions) {
+    const { a, o, c } = xgunLoop(sketch);
+    const distance = (p, q) => Math.hypot(positions[p].x - positions[q].x, positions[p].y - positions[q].y);
+    const base = distance(a, o), piston = distance(a, c), arm = distance(o, c);
+    const { stroke, opening, wear } = sketch.xgun;
+    const a2 = base * base, b2 = arm * arm;
+    const alpha = Math.acos(Math.max(-1, Math.min(1, (a2 + piston * piston - b2) / (2 * base * piston))));
+    const beta = Math.atan2(base * Math.sin(alpha), (piston * piston + b2 - a2) / (2 * piston));
+    const n = value => value.toFixed(6);
+    const d = "(D(input_j1)+(" + n(piston) + "))";
+    const links = ["fixed_link", "input_link", "coupler_link", "output_link", "dummy_link", "lnk1", "lnk2"]
+      .map(name => ({ name, id: name === "fixed_link" ? BASE : name, bindings: [] }));
+    const joints = [
+      { name: "j1", type: "P", parent: BASE, child: "lnk1", limits: [-opening, wear] },
+      { name: "input_j1", type: "P", parent: "input_link", child: "coupler_link" },
+      { name: "fixed_Input_j1", type: "R", parent: BASE, child: "input_link" },
+      { name: "coup_output_j1", type: "R", parent: "coupler_link", child: "output_link" },
+      { name: "output_j1", type: "R", parent: "output_link", child: "dummy_link" },
+      { name: "j2", type: "P", parent: BASE, child: "lnk2" }
+    ];
+    const formulas = [
+      { name: "input_j1", formula: "((D(j1))(" + n(stroke) + ")/(" + n(opening) + "))" },
+      { name: "fixed_Input_j1", formula: "(acos((((" + n(a2) + ")+(" + d + d + ")+(-1)(" + n(b2) +
+        "))/(2(" + n(base) + ")(" + d + "))))+(-1)(" + n(alpha) + "))" },
+      { name: "coup_output_j1", formula: "(atan2(((" + n(base) + ")sin((T(fixed_Input_j1)+(" + n(alpha) +
+        ")))),(((" + d + d + ")+(" + n(b2 - a2) + "))/(2" + d + ")))+(-1)(" + n(beta) + "))" },
+      { name: "output_j1", formula: "((-1)(T(coup_output_j1)+T(fixed_Input_j1)))" },
+      { name: "j2", formula: "((D(j1)>=0)*(D(j1)/2))" }
+    ];
+    return { links, joints, formulas };
+  }
+
+  function bindingChecklist(sketch) {
+    const physical = sketch.requirePhysicalBindings === true;
+    const tasks = [{ key: BASE, caption: "机架几何", required: physical, tone: "base" }];
+    const fixed = new Set(sketch.nodes.filter(node => node.type === "fixed").map(node => node.id));
+    for (const node of sketch.nodes) {
+      tasks.push({ key: pointKey(node.id), caption: node.bindingCaption || node.name + " 零位铰点", required: true });
+      if (node.type === "guide") {
+        tasks.push({ key: axisKey(node.id), caption: node.name + " 导轨方向点", required: true });
+        tasks.push({ key: sliderKey(node.id), caption: node.name + " 滑块几何", required: physical, tone: "slider" });
+      }
+    }
+    const showMember = sketch.members.filter(member => member.type === "cylinder").length > 1;
+    for (const member of sketch.members) {
+      if (member.type === "cylinder") {
+        tasks.push({ key: barrelKey(member.id), caption: (showMember ? member.name + " " : "") + "缸体几何", required: physical, tone: "barrel" });
+      }
+      tasks.push({ key: bodyKey(member.id),
+        caption: member.type === "cylinder" ? (showMember ? member.name + " " : "") + "活塞杆几何" :
+          member.bindingCaption || member.name + " 几何",
+        required: physical && !(fixed.has(member.a) && fixed.has(member.b)),
+        tone: member.type === "cylinder" ? "rod" : "arm" });
+    }
+    return tasks;
+  }
+
   function project(model, frames) {
     const missing = model.nodes.filter(node => !frames[pointKey(node.id)]);
     if (missing.length) throw new Error("回到当前 PS 工程，拾取节点坐标：" + missing.map(node => node.name).join("、"));
-    const origin = frames[pointKey(model.nodes[0].id)].point;
+    const loop = xgunLoop(model);
+    const anchor = frames[pointKey(loop?.a || model.nodes[0].id)];
+    const origin = anchor.point;
     const offsets = model.nodes.map(node => subtract(frames[pointKey(node.id)].point, origin));
     const plane = frames.plane;
     let x;
     let normal;
-    if (plane) {
+    if (loop) {
+      const o = frames[pointKey(loop.o)].point;
+      const c = frames[pointKey(loop.c)].point;
+      const reference = cross(subtract(origin, o), subtract(c, o));
+      const hasReference = Math.hypot(...reference) > 1e-6;
+      const picked = plane?.normal || (plane && cross(plane.x, plane.y)) || anchor.normal;
+      if (picked && Math.hypot(...picked) > 0.5) {
+        normal = unit(picked);
+        if (hasReference && dot(normal, reference) < 0) normal = scale(normal, -1);
+      } else {
+        if (!hasReference) throw new Error("A、O、C 共线。请拾取 A 点的 Frame 或指定平行于运动面的基准平面。");
+        normal = unit(reference);
+      }
+      const up = Math.abs(normal[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0];
+      x = unit(cross(up, normal));
+    } else if (plane) {
       x = unit(plane.x);
-      normal = unit(cross(x, plane.y));
+      normal = unit(plane.normal || cross(x, plane.y));
+      x = unit(subtract(x, scale(normal, dot(x, normal))));
     } else {
       const longest = offsets.reduce((best, next) => Math.hypot(...next) > Math.hypot(...best) ? next : best);
       if (Math.hypot(...longest) <= tolerance) throw new Error("PS 拾取点过于接近，无法确定机构平面。");
@@ -47,21 +135,22 @@
       const major = normal.reduce((best, value, index) => Math.abs(value) > Math.abs(normal[best]) ? index : best, 0);
       if (normal[major] < 0) normal = scale(normal, -1);
     }
+    if (![...x, ...normal].every(Number.isFinite)) throw new Error("基准平面方向无效，请重新拾取。");
     const y = cross(normal, x);
+    const toPlane = vector => ({ x: dot(vector, x), y: dot(vector, y) });
     const vectorToWorld = (u, v) => add(scale(x, u), scale(y, v));
     const nodes = model.nodes.map((node, index) => {
-      const offset = offsets[index];
-      if (Math.abs(dot(offset, normal)) > tolerance) throw new Error(node.name + " 偏离机构平面超过 0.05 mm，请重选坐标或平面。");
+      const position = toPlane(offsets[index]);
       let axis = 0;
       if (node.type === "guide") {
         const end = frames[axisKey(node.id)];
         if (!end) throw new Error("请在当前 PS 工程拾取 " + node.name + " 的导轨正向第二点。");
-        const vector = subtract(end.point, frames[pointKey(node.id)].point);
-        if (Math.hypot(...vector) <= tolerance || Math.abs(dot(vector, normal)) > tolerance)
-          throw new Error(node.name + " 的导轨第二点须位于机构平面内，且与节点分开。");
-        axis = Math.atan2(dot(vector, y), dot(vector, x)) / DEG;
+        const vector = toPlane(subtract(end.point, frames[pointKey(node.id)].point));
+        if (Math.hypot(vector.x, vector.y) <= tolerance)
+          throw new Error(node.name + " 的导轨第二点投影后与节点过近，请沿导轨方向选取更远的点。");
+        axis = Math.atan2(vector.y, vector.x) / DEG;
       }
-      return { ...node, x: dot(offset, x), y: dot(offset, y), side: 0, axis };
+      return { ...node, ...position, side: 0, axis };
     });
     const byNode = new Map(nodes.map(node => [node.id, node]));
     const members = model.members.map(member => {
@@ -69,7 +158,7 @@
       const b = byNode.get(member.b);
       const ref = member.ref && model.members.find(item => item.id === member.ref);
       const length = Math.hypot(b.x - a.x, b.y - a.y);
-      if (length <= tolerance) throw new Error(member.name + " 的 PS 端点间距须大于 0.05 mm。");
+      if (length <= tolerance) throw new Error(member.name + " 投影后的端点间距须大于 0.05 mm。");
       const angle = direction(a, b) - (ref ? direction(byNode.get(ref.a), byNode.get(ref.b)) : 0);
       return { ...member, length, angle: angle / DEG };
     });
@@ -210,21 +299,38 @@
     }
     const failed = result.formulas.find(row => row.error);
     if (failed) throw new Error(failed.name + " · " + failed.error);
-    if (strict) {
+    if (sketch.requirePhysicalBindings) {
+      const required = new Map(bindingChecklist(sketch).filter(task => task.required).map(task => [task.key, task.caption]));
+      for (const link of links) {
+        link.requiredBindings = link.bindings.filter(key => required.has(key))
+          .map(key => ({ key, caption: required.get(key) }));
+      }
+    }
+    function validateLimits() {
       for (const member of drivers) {
+        const travel = result.travelLimits.find(item => item.driver === member.driver);
+        if (sketch.requirePhysicalBindings && travel) {
+          const [low, high] = travel.endpoints;
+          if (member.low <= low || member.high >= high) {
+            throw new Error(member.name + " 的上下限须严格位于几何行程内（" +
+              low.toFixed(3) + " ～ " + high.toFixed(3) + " mm）。两端为奇异位形。");
+          }
+        }
         for (const value of [member.low, member.low / 2, member.high / 2, member.high]) {
-          const problems = result.sampleDrives({ [member.driver]: value * (member.type === "rotary" ? DEG : 1) }).problems;
+          const sample = result.sampleDrives({ [member.driver]: value * (member.type === "rotary" ? DEG : 1) });
+          const problems = sketch.requirePhysicalBindings ? [...sample.problems, ...sample.warnings] : sample.problems;
           if (problems.length) throw new Error(member.name + " 的限位内存在不可达姿态（" + value + "） · " + problems.join(" "));
         }
       }
     }
+    if (strict) validateLimits();
 
     const formulas = result.formulas.map(({ name, formula }) => ({ name, formula }));
     const lengths = Object.fromEntries(model.members.map(member => [member.id, member.length]));
-    return { plan: { links, joints, formulas }, lengths, result };
+    return { plan: { links, joints, formulas }, lengths, result, validateLimits };
   }
 
-  const api = { compile, pointKey, axisKey, bodyKey, barrelKey, sliderKey };
+  const api = { compile, bindingChecklist, xgunLoop, xgunReferencePlan, pointKey, axisKey, bodyKey, barrelKey, sliderKey };
   if (typeof module === "undefined") root.LinkagePlan = api;
   else module.exports = api;
 })(globalThis);

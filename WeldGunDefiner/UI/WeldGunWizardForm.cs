@@ -32,6 +32,59 @@ namespace TxTools.WeldGunDefiner.UI
             else { if (_inst.WindowState == FormWindowState.Minimized) _inst.WindowState = FormWindowState.Normal; _inst.Activate(); }
         }
 
+        internal static bool TryOpenFromLinkage(WeldGunModel setup)
+        {
+            if (_inst != null && !_inst.IsDisposed) return false;
+            var wizard = new WeldGunWizardForm();
+            try
+            {
+                wizard.LoadLinkageSetup(setup);
+                _inst = wizard;
+                wizard.Show();
+                return true;
+            }
+            catch
+            {
+                wizard.Dispose();
+                _inst = null;
+                throw;
+            }
+        }
+
+        private void LoadLinkageSetup(WeldGunModel setup)
+        {
+            _synchronizingTarget = _restoringSetup = true;
+            try
+            {
+                _model.TargetComponent = setup.TargetComponent;
+                _model.TargetKinematics = setup.TargetKinematics;
+                _model.TargetDevice = setup.TargetDevice;
+                _targetPicker.Object = setup.TargetComponent;
+                _model.WorldA = setup.WorldA; _model.WorldO = setup.WorldO; _model.WorldC = setup.WorldC;
+                _model.HasA = setup.HasA; _model.HasO = setup.HasO; _model.HasC = setup.HasC;
+                _model.HingeA = setup.HingeA; _model.HingeO = setup.HingeO; _model.HingeC = setup.HingeC;
+                _gridA.Object = setup.HingeA; _gridO.Object = setup.HingeO; _gridC.Object = setup.HingeC;
+                _model.PlaneNormal = setup.PlaneNormal;
+                _model.FixedLinkBodies.AddRange(setup.FixedLinkBodies);
+                _model.InputLinkBodies.AddRange(setup.InputLinkBodies);
+                _model.CouplerLinkBodies.AddRange(setup.CouplerLinkBodies);
+                _model.OutputLinkBodies.AddRange(setup.OutputLinkBodies);
+                _model.PistonStroke = setup.PistonStroke;
+                _model.OpenGap = setup.OpenGap;
+                _model.WearAllowance = setup.WearAllowance;
+                _txtPistonStroke.Text = setup.PistonStroke.ToString();
+                _txtOpenGap.Text = setup.OpenGap.ToString();
+                _txtWear.Text = setup.WearAllowance.ToString();
+                _openGapUserEdited = true;
+                foreach (var entry in _linkGrids) ResetGridObjects(entry.Item1, new List<ITxObject>(entry.Item2));
+            }
+            finally { _restoringSetup = _synchronizingTarget = false; }
+            TryUpdateErrors();
+            UpdateModelingStatus();
+            RefreshParameterDisplay();
+            RefreshAllLinkHighlights();
+        }
+
         // ── 数据模型 & 服务 ──────────────────────────────────────────────
         private readonly WeldGunModel _model = new WeldGunModel();
         private WeldGunService _service;

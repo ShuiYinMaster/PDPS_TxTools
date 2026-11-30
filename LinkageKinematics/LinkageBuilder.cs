@@ -20,6 +20,13 @@ namespace TxTools.LinkageKinematics
             public string Id { get; set; }
             public string Name { get; set; }
             public string[] Bindings { get; set; }
+            public Binding[] RequiredBindings { get; set; }
+        }
+
+        internal sealed class Binding
+        {
+            public string Key { get; set; }
+            public string Caption { get; set; }
         }
 
         internal sealed class Joint
@@ -59,7 +66,10 @@ namespace TxTools.LinkageKinematics
             return valid;
         }
 
-        internal static string Create(TxDocument document, ITxComponent component, ITxKinematicsModellable target,
+        internal static bool OverlapsBody(ITxObject first, ITxObject second)
+            => first.Id == second.Id || PsSdkHelper.IsDescendantOf(first, second) || PsSdkHelper.IsDescendantOf(second, first);
+
+        internal static string Create(TxDocument document, ITxKinematicsModellable target,
             LinkagePlan plan, IReadOnlyDictionary<string, List<ITxObject>> bindings)
         {
             var geometry = Validate(plan, target, bindings);
@@ -69,9 +79,8 @@ namespace TxTools.LinkageKinematics
                 using (var undo = SceneUndoScope.Begin(document, "创建连杆运动学"))
                 {
                     undo.EnsureDocument();
-                    if (!target.IsOpenForKinematicsModeling) component.SetModelingScope();
                     if (!target.IsOpenForKinematicsModeling)
-                        throw new InvalidOperationException("设备无法进入运动学建模状态。请在 PS 中确认设备可编辑。");
+                        throw new InvalidOperationException("设备未开启运动学建模，请在插件中重新启用建模。");
                     RequireEmpty(target);
 
                     var links = new Dictionary<string, TxKinematicLink>();
@@ -105,8 +114,8 @@ namespace TxTools.LinkageKinematics
                         var formula = JointReference.Replace(spec.Text, match =>
                             match.Groups[1].Value + "(" + joints[match.Groups[2].Value].Name + ")");
                         joint.KinematicsFunction = formula;
-                        if (string.IsNullOrWhiteSpace(joint.KinematicsFunction))
-                            throw new InvalidOperationException("公式回读为空 · " + joint.Name);
+                        if (string.IsNullOrWhiteSpace(joint.KinematicsFunction) || !joint.IsDependent)
+                            throw new InvalidOperationException("PS 未将公式编译为从动关节 · " + joint.Name);
                     }
 
                     if (target is ITxDevice device)
@@ -143,8 +152,9 @@ namespace TxTools.LinkageKinematics
             data.SetAxisPoints(from, to);
             if (!target.CanCreateJoint(data)) throw new InvalidOperationException("PS 无法创建关节 " + spec.Name);
             var joint = target.CreateJoint(data);
-            if (joint == null || !parent.Equals(joint.ParentLink) || !child.Equals(joint.ChildLink))
-                throw new InvalidOperationException("关节或父子 Link 回读不完整 · " + spec.Name);
+            if (joint == null || joint.Type != data.JointType || !parent.Equals(joint.ParentLink) || !child.Equals(joint.ChildLink))
+                throw new InvalidOperationException("关节类型或父子 Link 回读不一致 · " + spec.Name);
+            VerifyAxis(joint, spec);
             if (spec.Limits != null)
             {
                 double low = spec.Limits[0], high = spec.Limits[1];
@@ -159,6 +169,27 @@ namespace TxTools.LinkageKinematics
             return joint;
         }
 
+        private static void VerifyAxis(TxJoint joint, LinkagePlan.Joint spec)
+        {
+            var axis = joint.Axis;
+            var from = axis.FromPoint;
+            var to = axis.ToPoint;
+            var dx = to.X - from.X;
+            var dy = to.Y - from.Y;
+            var dz = to.Z - from.Z;
+            var length = System.Math.Sqrt(dx * dx + dy * dy + dz * dz);
+            var alignment = (dx * spec.Axis[0] + dy * spec.Axis[1] + dz * spec.Axis[2]) / length;
+            var x = from.X - spec.Pivot[0];
+            var y = from.Y - spec.Pivot[1];
+            var z = from.Z - spec.Pivot[2];
+            var cx = y * spec.Axis[2] - z * spec.Axis[1];
+            var cy = z * spec.Axis[0] - x * spec.Axis[2];
+            var cz = x * spec.Axis[1] - y * spec.Axis[0];
+            var offset = System.Math.Sqrt(cx * cx + cy * cy + cz * cz);
+            if (!Finite(alignment) || alignment < 1 - 1e-8 || !Finite(offset) || offset > 0.05)
+                throw new InvalidOperationException("PS 回读的关节轴方向或铰点与创建方案不一致 · " + joint.Name);
+        }
+
         private static void Bind(TxKinematicLink link, List<ITxObject> bodies)
         {
             foreach (var body in bodies)
@@ -167,7 +198,11 @@ namespace TxTools.LinkageKinematics
                 var world = locatable?.AbsoluteLocation;
                 link.AddObject(body);
                 if (world != null && !SameLocation(world, locatable.AbsoluteLocation))
+                {
                     locatable.AbsoluteLocation = world;
+                    if (!SameLocation(world, locatable.AbsoluteLocation))
+                        throw new InvalidOperationException("无法保持几何的零位姿态 · " + body.Name);
+                }
             }
             var actual = new HashSet<string>(RprrBuilder.ReadLinkBodies(link).Select(body => body.Id));
             foreach (var body in bodies)
@@ -208,7 +243,7 @@ namespace TxTools.LinkageKinematics
                             continue;
                         }
                         foreach (var item in selected)
-                            if (PsSdkHelper.IsDescendantOf(body, item.Item1) || PsSdkHelper.IsDescendantOf(item.Item1, body))
+                            if (OverlapsBody(body, item.Item1))
                                 throw new InvalidOperationException("拾取了存在包含关系的几何 · " + item.Item1.Name + " / " + body.Name +
                                     "（" + item.Item2 + " / " + link.Name + "）。请保留其中一层。");
                         bodyOwners.Add(body.Id, link.Name);
@@ -216,6 +251,9 @@ namespace TxTools.LinkageKinematics
                         bodies.Add(body);
                     }
                 }
+                foreach (var required in link.RequiredBindings ?? Array.Empty<LinkagePlan.Binding>())
+                    if (!bindings.TryGetValue(required.Key, out var requiredBodies) || requiredBodies.Count == 0)
+                        throw new InvalidOperationException("尚未绑定「" + required.Caption + "」。请在绑定清单点选该项。");
             }
 
             var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -256,5 +294,6 @@ namespace TxTools.LinkageKinematics
 
         private static bool ValidTriple(double[] vector) => vector != null && vector.Length == 3 && vector.All(Finite);
         private static bool Finite(double value) => !double.IsNaN(value) && !double.IsInfinity(value);
+
     }
 }

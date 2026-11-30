@@ -13,6 +13,8 @@ using Tecnomatix.Engineering;
 using Tecnomatix.Engineering.Ui;
 using TxTools.Common;
 using TxTools.WeldGunDefiner.Core;
+using TxTools.WeldGunDefiner.UI;
+using Vec3 = TxTools.WeldGunDefiner.Math.Vec3;
 
 namespace TxTools.LinkageKinematics
 {
@@ -21,10 +23,17 @@ namespace TxTools.LinkageKinematics
         private static LinkageForm _instance;
         private static readonly Size DesignSize = new Size(1120, 700);
         private static readonly Regex ElementId = new Regex(@"\A[NL][1-9][0-9]*\z");
+        private static readonly Regex BindingKey = new Regex(@"\A(?:base|(?:point|axis|slider):N[1-9][0-9]*|(?:body|barrel):L[1-9][0-9]*)\z");
+        private const int RoleRow = 7, CoordinateRow = 9, GeometryRow = 10;
         private readonly TxDocument _document;
         private readonly long _documentGeneration;
         private readonly WebView2 _web = new WebView2 { Dock = DockStyle.Fill };
         private readonly TxObjEditBoxCtrl _targetPicker = new TxObjEditBoxCtrl { PickLevel = TxPickLevel.Component, PickOnly = true, PickAndClear = true };
+        private readonly TxObjEditBoxCtrl _planePicker = new TxObjEditBoxCtrl
+        {
+            PickLevel = TxPickLevel.Entity, PickOnly = true, PickAndClear = true,
+            ValidatorType = TxValidatorType.AnyLocatableObjectAndFace
+        };
         private readonly TxFrameEditBoxCtrl _coordinate = new TxFrameEditBoxCtrl
         {
             PickLevel = TxPickLevel.Entity, EnableRelativeToWorkingFrameCoordinates = false
@@ -37,18 +46,35 @@ namespace TxTools.LinkageKinematics
         private readonly Label _title = Label();
         private readonly Label _hint = Label();
         private readonly Label _status = Label();
+        private readonly Label _readiness = Label();
         private readonly Label _loading = Label();
+        private readonly Label _modelingStatus = Label();
         private readonly ToolTip _statusTip = new ToolTip();
         private readonly Button _create = Button("创建并注入公式");
         private readonly Button _clear = Button("清除坐标");
+        private readonly Button _enableModeling = Button("启用建模");
+        private readonly ListView _bindingList = new ListView
+        {
+            View = View.Details, HeaderStyle = ColumnHeaderStyle.None, FullRowSelect = true, MultiSelect = false,
+            HideSelection = false, Dock = DockStyle.Fill, Margin = Padding.Empty, BorderStyle = BorderStyle.FixedSingle
+        };
         private readonly Dictionary<string, CoordinateBinding> _points = new Dictionary<string, CoordinateBinding>();
         private readonly Dictionary<string, List<ITxObject>> _bodies = new Dictionary<string, List<ITxObject>>();
-        private ITxComponent _component;
+        private readonly Dictionary<string, (ITxObject Body, TxColor Original, string Tone)> _highlights =
+            new Dictionary<string, (ITxObject, TxColor, string)>();
         private ITxKinematicsModellable _target;
+        private ITxObject _planeSource;
+        private TxTransformation _facePlane;
         private bool _scaled, _syncing, _ready, _busy, _loadingDocument;
+        private bool _setupReady;
+        private long _sceneRevision;
+        private string _setupProblem = "";
+        private List<Choice> _checklist = new List<Choice>();
         private Choice _active;
         private string _selectionKey;
         private TableLayoutPanel _sidebar;
+        private Panel _coordinateBox, _geometryBox;
+        private Panel _bindingScroll;
 
         internal static void Open()
         {
@@ -77,6 +103,8 @@ namespace TxTools.LinkageKinematics
             SetSelection("", "PS 对象绑定");
             Report("在当前 PS 工程选取目标设备，再绘制并绑定各节点和杆件。");
             Shown += async (sender, args) => await StartPreview();
+            Activated += (sender, args) => DisplayPicker();
+            FormClosed += (sender, args) => ClearHighlights();
             Disposed += (sender, args) => _statusTip.Dispose();
         }
 
@@ -109,66 +137,117 @@ namespace TxTools.LinkageKinematics
             _loading.BringToFront();
             layout.Controls.Add(preview, 0, 0);
 
+            var right = new TableLayoutPanel
+            {
+                Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 4, Margin = Padding.Empty,
+                Padding = new Padding(12, 2, 4, 0)
+            };
+            right.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            right.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+            foreach (var height in new[] { 32, 42, 35 }) right.RowStyles.Add(new RowStyle(SizeType.Absolute, height));
+            _bindingScroll = new Panel { Dock = DockStyle.Fill, Margin = Padding.Empty, AutoScroll = true };
             var sidebar = _sidebar = new TableLayoutPanel
             {
-                Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 11,
-                Padding = new Padding(12, 2, 4, 0), Margin = Padding.Empty
+                Dock = DockStyle.Top, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                ColumnCount = 1, RowCount = 11, Margin = Padding.Empty
             };
             sidebar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            foreach (var height in new[] { 23, 31, 34, 25, 29, 34, 0, 0 })
+            foreach (var height in new[] { 23, 33, 34, 23, 33, 56, 25, 29, 34, 0, 0 })
                 sidebar.RowStyles.Add(new RowStyle(SizeType.Absolute, height));
-            sidebar.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-            sidebar.RowStyles.Add(new RowStyle(SizeType.Absolute, 54));
-            sidebar.RowStyles.Add(new RowStyle(SizeType.Absolute, 35));
 
-            var targetHeading = Label("1  ·  当前工程的目标设备");
+            var targetHeading = Label("当前工程的目标设备");
             targetHeading.Font = FormUiKit.BoldFont;
             sidebar.Controls.Add(targetHeading, 0, 0);
-            sidebar.Controls.Add(_targetPicker, 0, 1);
-            var actions = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = false, Margin = Padding.Empty };
-            var plane = Button("机构平面");
-            plane.Click += (sender, args) => SetSelection("plane", "机构平面", new Choice("plane", "平面坐标系", true));
-            var ground = Button("机架几何");
-            ground.Click += (sender, args) => SetSelection("base", "机架几何", new Choice("base", "机架几何", false));
-            actions.Controls.Add(plane);
-            actions.Controls.Add(ground);
-            sidebar.Controls.Add(actions, 0, 2);
+            sidebar.Controls.Add(FramePicker(_targetPicker), 0, 1);
+            var modeling = new TableLayoutPanel { ColumnCount = 2, RowCount = 1, Dock = DockStyle.Fill, Margin = Padding.Empty };
+            modeling.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            modeling.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 102));
+            _modelingStatus.AutoEllipsis = true;
+            _enableModeling.Dock = DockStyle.Fill;
+            modeling.Controls.Add(_modelingStatus, 0, 0);
+            modeling.Controls.Add(_enableModeling, 1, 0);
+            sidebar.Controls.Add(modeling, 0, 2);
+            var planeHeading = Label("基准平面（Frame 或平面，可选）");
+            planeHeading.Font = FormUiKit.BoldFont;
+            sidebar.Controls.Add(planeHeading, 0, 3);
+            sidebar.Controls.Add(FramePicker(_planePicker), 0, 4);
+            _statusTip.SetToolTip(_planePicker, "拾取 Frame 或实体平面以确定旋转法向。留空时从节点与导轨推导。");
+            var checklist = new Panel { Dock = DockStyle.Fill, Margin = Padding.Empty };
+            var checklistHeading = Label("绑定清单");
+            checklistHeading.Font = FormUiKit.BoldFont;
+            checklistHeading.Dock = DockStyle.Top;
+            checklistHeading.Height = 23;
+            _bindingList.Columns.Add("项目");
+            _bindingList.Columns.Add("状态");
+            checklist.Controls.Add(_bindingList);
+            checklist.Controls.Add(checklistHeading);
+            sidebar.Controls.Add(checklist, 0, 5);
             _title.Font = FormUiKit.BoldFont;
-            sidebar.Controls.Add(_title, 0, 3);
-            sidebar.Controls.Add(_role, 0, 4);
-            sidebar.Controls.Add(_hint, 0, 5);
-            sidebar.Controls.Add(_coordinate, 0, 6);
+            sidebar.Controls.Add(_title, 0, 6);
+            sidebar.Controls.Add(_role, 0, RoleRow);
+            sidebar.Controls.Add(_hint, 0, 8);
+            _coordinateBox = FramePicker(_coordinate);
+            sidebar.Controls.Add(_coordinateBox, 0, CoordinateRow);
             var geometryPane = new Panel { Dock = DockStyle.Fill, Margin = Padding.Empty };
             _geometry.AutoSize = false;
-            _geometry.Dock = DockStyle.Fill;
-            geometryPane.Controls.Add(_geometry);
+            _geometryBox = FramePicker(_geometry);
+            geometryPane.Controls.Add(_geometryBox);
             _clear.Dock = DockStyle.Top;
             geometryPane.Controls.Add(_clear);
-            sidebar.Controls.Add(geometryPane, 0, 7);
-            _status.AutoEllipsis = true;
-            sidebar.Controls.Add(_status, 0, 9);
+            sidebar.Controls.Add(geometryPane, 0, GeometryRow);
+            _readiness.Font = FormUiKit.BoldFont;
+            _readiness.AutoEllipsis = _status.AutoEllipsis = true;
+            right.Controls.Add(_readiness, 0, 1);
+            right.Controls.Add(_status, 0, 2);
             _create.Dock = DockStyle.Fill;
             _create.Enabled = false;
-            sidebar.Controls.Add(_create, 0, 10);
-            layout.Controls.Add(sidebar, 1, 0);
+            right.Controls.Add(_create, 0, 3);
+            _bindingScroll.Controls.Add(sidebar);
+            right.Controls.Add(_bindingScroll, 0, 0);
+            layout.Controls.Add(right, 1, 0);
             Controls.Add(layout);
+        }
+
+        private static Panel FramePicker(Control picker)
+        {
+            var frame = new Panel { Dock = DockStyle.Fill, BorderStyle = BorderStyle.FixedSingle, Margin = new Padding(0, 2, 0, 2) };
+            picker.Dock = DockStyle.Fill;
+            frame.Controls.Add(picker);
+            return frame;
         }
 
         private void WirePickers()
         {
-            foreach (var picker in new Control[] { _targetPicker, _coordinate, _geometry })
+            foreach (var picker in new Control[] { _targetPicker, _planePicker, _coordinate, _geometry })
             {
                 picker.Font = FormUiKit.BaseFont;
                 picker.Margin = Padding.Empty;
                 PickFocus.Wire(picker);
             }
-            _targetPicker.Dock = _coordinate.Dock = DockStyle.Top;
-            _targetPicker.Height = 26;
-            _coordinate.Height = 28;
             _role.Dock = DockStyle.Top;
+            _bindingList.MouseUp += (sender, args) =>
+            {
+                if (args.Button == MouseButtons.Left && _bindingList.GetItemAt(args.X, args.Y)?.Tag is Choice choice)
+                    HandlePick(() => OpenBinding(choice, true));
+            };
+            _bindingList.ItemActivate += (sender, args) =>
+            {
+                if (_bindingList.SelectedItems.Count == 1 && _bindingList.SelectedItems[0].Tag is Choice choice)
+                    HandlePick(() => OpenBinding(choice, true));
+            };
+            _bindingList.SizeChanged += (sender, args) => ResizeBindingColumns();
             _targetPicker.Picked += (sender, args) => HandlePick(() => SetTarget(args.IsValidObjectPicked ? args.Object : null));
             _targetPicker.TypeValid += (sender, args) => HandlePick(() => SetTarget(_targetPicker.Object));
             _targetPicker.TypeInvalid += (sender, args) => HandlePick(() => SetTarget(null));
+            _enableModeling.Click += (sender, args) => HandlePick(EnableModeling);
+            _planePicker.Picked += (sender, args) => HandlePick(() =>
+                SetPlane(args.IsValidObjectPicked ? args.Object : null, args.Location));
+            _planePicker.TypeValid += (sender, args) => HandlePick(() =>
+            {
+                if (_planePicker.Object is TxFrame frame) SetPlane(frame, null);
+                else if (!Equals(_planePicker.Object, _planeSource)) SetPlane(null, null);
+            });
+            _planePicker.TypeInvalid += (sender, args) => HandlePick(() => SetPlane(null, null));
             _coordinate.ValidFrameSet += (sender, args) => HandlePick(() => StoreCoordinate(null, _coordinate.GetLocation()));
             _coordinate.InvalidFrameSet += (sender, args) => HandlePick(() => StoreCoordinate(null, null));
             _coordinate.Picked += (sender, args) => HandlePick(() =>
@@ -176,7 +255,8 @@ namespace TxTools.LinkageKinematics
                 if (args is TxFrameEditBoxCtrl_PickedEventArgs picked && picked.Location != null)
                 {
                     var source = picked.Object is TxPoint || picked.Object is TxFrame ? picked.Object as ITxLocatableObject : null;
-                    StoreCoordinate(source, source?.AbsoluteLocation ?? picked.Location);
+                    StoreCoordinate(source, source?.AbsoluteLocation ?? picked.Location,
+                        picked.Object is TxFrame || picked.Object is ITxFace, picked.Object);
                 }
             });
             _geometry.ObjectInserted += (sender, args) => HandlePick(StoreGeometry);
@@ -251,13 +331,20 @@ namespace TxTools.LinkageKinematics
                     case "ready":
                         _ready = true;
                         _loading.Visible = false;
-                        _create.Enabled = _target != null;
+                        DisplayPicker();
                         PublishScene();
                         break;
                     case "selection":
                         ReadSelection(message);
                         break;
+                    case "setup":
+                        ReadSetup(message);
+                        break;
+                    case "xgunWizard":
+                        OpenXGunWizard(message);
+                        break;
                     case "refresh":
+                        DisplayPicker();
                         PublishScene();
                         break;
                 }
@@ -287,17 +374,96 @@ namespace TxTools.LinkageKinematics
             }
             else if ((string)message["kind"] == "member")
             {
-                var body = new Choice("body:" + id, role == "cylinder" ? "活塞杆几何" : "杆件几何", false);
-                if (role == "cylinder")
-                    SetSelection("member:" + id, name, body, new Choice("barrel:" + id, "缸体几何", false));
-                else
-                    SetSelection("member:" + id, name, body);
+                bool barrel = role == "cylinder" && (string)message["part"] == "barrel";
+                string key = (barrel ? "barrel:" : "body:") + id;
+                string caption = barrel ? "缸体几何" : role == "cylinder" ? "活塞杆几何" : name + " 几何";
+                OpenBinding(_checklist.FirstOrDefault(choice => choice.Key == key) ?? new Choice(key, caption, false),
+                    false, role == "cylinder");
             }
+        }
+
+        private void ReadSetup(JObject message)
+        {
+            var choices = new List<Choice>();
+            var seen = new HashSet<string>();
+            if (message["tasks"] is JArray tasks)
+                foreach (var task in tasks.OfType<JObject>())
+                {
+                    string key = (string)task["key"], caption = (string)task["caption"];
+                    if (!BindingKey.IsMatch(key ?? "") || string.IsNullOrWhiteSpace(caption) || !seen.Add(key)) continue;
+                    bool coordinate = key.StartsWith("point:", StringComparison.Ordinal) || key.StartsWith("axis:", StringComparison.Ordinal);
+                    choices.Add(new Choice(key, caption, coordinate, (bool?)task["required"] == true, (string)task["tone"]));
+                }
+            _checklist = choices;
+            bool current = (long?)message["revision"] == _sceneRevision;
+            _setupReady = current && (bool?)message["ready"] == true;
+            _setupProblem = current ? (string)message["problem"] ?? "" : "";
+            RefreshModelingState();
+            RefreshChecklist();
+            RefreshHighlights();
+        }
+
+        private void OpenBinding(Choice choice, bool fromList, bool focusPicker = true)
+        {
+            SetSelection("binding:" + choice.Key, choice.Caption, choice);
+            if (fromList && _ready)
+                _web.CoreWebView2.PostWebMessageAsJson(Serialize(new { type = "bindingSelection", key = choice.Key }));
+            var picker = choice.Coordinate ? (Control)_coordinate : _geometry;
+            if (focusPicker && picker.Enabled)
+            {
+                _bindingScroll.ScrollControlIntoView(picker);
+                picker.Focus();
+            }
+        }
+
+        private int BindingCount(Choice choice)
+        {
+            if (choice.Coordinate)
+                return _points.TryGetValue(choice.Key, out var point) && point.Read() != null ? 1 : 0;
+            return _bodies.TryGetValue(choice.Key, out var bodies) ? bodies.Count(body => body.IsValid()) : 0;
+        }
+
+        private void RefreshChecklist()
+        {
+            var missing = new List<string>();
+            _bindingList.BeginUpdate();
+            try
+            {
+                _bindingList.Items.Clear();
+                foreach (var choice in _checklist)
+                {
+                    int count = BindingCount(choice);
+                    if (count == 0 && choice.Required) missing.Add(choice.Caption);
+                    string state = count == 0 ? (choice.Required ? "待拾取" : "可选") :
+                        choice.Coordinate ? "已拾取" : "已绑 " + count + " 件";
+                    var item = new ListViewItem(new[] { choice.Caption, state }) { Tag = choice };
+                    if (!choice.Coordinate) item.ForeColor = BindingInk(choice.Tone);
+                    _bindingList.Items.Add(item);
+                    if (_active?.Key == choice.Key) item.Selected = true;
+                }
+            }
+            finally { _bindingList.EndUpdate(); }
+            float scale = _scaled ? FormUiKit.GetLayoutScale(this) : 1f;
+            _sidebar.RowStyles[5].Height = 27 * scale + Math.Max(1, Math.Min(8, _checklist.Count)) *
+                (_bindingList.Font.Height + 5 * scale);
+            ResizeBindingColumns();
+            _readiness.Text = _target == null ? "请选择目标设备" : missing.Count > 0 ?
+                "待拾取 " + missing.Count + " 项 · " + string.Join("、", missing) :
+                _setupReady ? "设置已齐全，可以创建" : string.IsNullOrEmpty(_setupProblem) ? "等待校核" : _setupProblem;
+            _statusTip.SetToolTip(_readiness, _readiness.Text);
+        }
+
+        private void ResizeBindingColumns()
+        {
+            if (_bindingList.Columns.Count < 2) return;
+            int stateWidth = (int)Math.Ceiling(76 * (_scaled ? FormUiKit.GetLayoutScale(this) : 1f));
+            _bindingList.Columns[0].Width = Math.Max(20, _bindingList.ClientSize.Width - stateWidth - SystemInformation.VerticalScrollBarWidth);
+            _bindingList.Columns[1].Width = stateWidth;
         }
 
         private void SetSelection(string selectionKey, string title, params Choice[] choices)
         {
-            _title.Text = "2  ·  " + title;
+            _title.Text = title;
             var key = _selectionKey == selectionKey ? _active?.Key : null;
             _selectionKey = selectionKey;
             _syncing = true;
@@ -316,24 +482,24 @@ namespace TxTools.LinkageKinematics
             _active = _role.SelectedItem as Choice;
             bool frame = _active?.Coordinate == true;
             bool bodies = _active != null && !frame;
-            bool enabled = _target != null && !_busy && SameDocument();
+            bool enabled = RefreshModelingState();
             _syncing = true;
             _sidebar.SuspendLayout();
             try
             {
                 PickFocus.SetSuspended(_coordinate, !frame || !enabled);
                 PickFocus.SetSuspended(_geometry, !bodies || !enabled);
-                _role.Visible = _active != null;
+                _role.Visible = _role.Items.Count > 1;
                 _role.Enabled = _role.Items.Count > 1;
                 var scale = _scaled ? FormUiKit.GetLayoutScale(this) : 1f;
-                _sidebar.RowStyles[4].Height = _active != null ? 29 * scale : 0;
-                _sidebar.RowStyles[6].Height = frame ? 33 * scale : 0;
+                _sidebar.RowStyles[RoleRow].Height = _role.Items.Count > 1 ? 29 * scale : 0;
+                _sidebar.RowStyles[CoordinateRow].Height = frame ? 36 * scale : 0;
                 int gridHeight = Math.Max((int)Math.Ceiling(174 * scale),
                     CrossEnvIO.CrossEnvPickForm.NativeGridHeight(_geometry.Font, DeviceDpi));
                 _geometry.MinimumSize = new Size(0, gridHeight);
-                _sidebar.RowStyles[7].Height = bodies ? gridHeight : frame ? 30 * scale : 0;
-                _coordinate.Visible = _clear.Visible = frame;
-                _geometry.Visible = bodies;
+                _sidebar.RowStyles[GeometryRow].Height = bodies ? gridHeight + 6 * scale : frame ? 30 * scale : 0;
+                _coordinateBox.Visible = _clear.Visible = frame;
+                _geometryBox.Visible = bodies;
                 _coordinate.Enabled = _clear.Enabled = _geometry.Enabled = enabled;
                 if (frame)
                 {
@@ -350,13 +516,13 @@ namespace TxTools.LinkageKinematics
                     _geometry.Objects = objects;
                 }
                 _hint.Text = _selectionKey == "multiple" ? "单击一个节点或杆件即可绑定 PS 对象。"
-                    : _active == null ? "在左侧点选一个节点或杆件。"
-                    : !enabled ? "请在当前工程选取目标设备。"
-                    : _active.Key == "plane" ? "拾取平行于运动平面的 PS 坐标系，正 Z 为旋转正向。"
+                    : _active == null ? "从绑定清单或左侧图形点选要拾取的项目。"
+                    : !enabled ? "请选取未定义运动学的设备，并启用建模。"
                     : frame ? "激活坐标选取器，在当前工程拾取点、坐标系或坐标。"
                     : "激活多选框，在当前工程拾取属于目标设备的实体或零件。";
             }
             finally { _sidebar.ResumeLayout(); _syncing = false; }
+            RefreshChecklist();
         }
 
         private void SetTarget(ITxObject obj)
@@ -378,19 +544,105 @@ namespace TxTools.LinkageKinematics
             }
             if (!Equals(target, _target))
             {
+                ClearHighlights();
                 _points.Clear();
                 _bodies.Clear();
+                _planeSource = null;
+                _facePlane = null;
+                _syncing = true;
+                try { _planePicker.Object = null; }
+                finally { _syncing = false; }
             }
             _target = target;
-            _component = component;
-            _create.Enabled = _ready && _target != null;
             Report(_target == null ? "请在当前 PS 工程选取可建模设备。" :
-                "目标设备 · " + _target.Name + "。绘制机构后，逐个绑定节点与杆件。");
+                "目标设备 · " + _target.Name + "。启用建模后，逐个绑定节点与杆件。");
             DisplayPicker();
             PublishScene();
         }
 
-        private void StoreCoordinate(ITxLocatableObject source, TxTransformation location)
+        private bool RefreshModelingState()
+        {
+            bool editable = false;
+            bool canEnable = false;
+            string status;
+            try
+            {
+                if (!SameDocument()) status = "工程已切换，请重新打开插件";
+                else if (_target == null || !_target.IsValid()) status = "请选取可建模设备";
+                else if (!_target.IsOpenForKinematicsModeling)
+                {
+                    status = "未开启运动学建模";
+                    canEnable = true;
+                }
+                else
+                {
+                    LinkageBuilder.RequireEmpty(_target);
+                    status = "已开启运动学建模";
+                    editable = !_busy;
+                }
+            }
+            catch (Exception ex) { status = ex.Message; }
+            _modelingStatus.Text = status;
+            _statusTip.SetToolTip(_modelingStatus, status);
+            _enableModeling.Enabled = canEnable && !_busy;
+            _create.Enabled = _ready && editable && _setupReady;
+            PickFocus.SetSuspended(_planePicker, !editable);
+            _planePicker.Enabled = editable;
+            return editable;
+        }
+
+        private void EnableModeling()
+        {
+            EnsureDocument();
+            if (!(_target is ITxComponent component) || !_target.IsValid()) return;
+            try
+            {
+                if (!_target.IsOpenForKinematicsModeling) component.SetModelingScope();
+                if (!_target.IsOpenForKinematicsModeling)
+                    throw new InvalidOperationException("PS 未开启运动学建模，请确认目标设备可编辑。");
+                Report("已启用建模。可拾取基准平面及各零位坐标。");
+            }
+            finally
+            {
+                DisplayPicker();
+                PublishScene();
+            }
+        }
+
+        private void SetPlane(ITxObject source, TxTransformation picked)
+        {
+            EnsureDocument();
+            if (!RefreshModelingState()) return;
+            _planeSource = null;
+            _facePlane = null;
+            if (source is TxFrame frame && frame.IsValid())
+                _planeSource = frame;
+            else if (source is ITxFace && source.IsValid() && picked != null && IsPlanarFace(source))
+            {
+                _planeSource = source;
+                _facePlane = picked;
+            }
+            if (source != null && _planeSource == null)
+            {
+                _syncing = true;
+                try { _planePicker.Object = null; }
+                finally { _syncing = false; }
+                Report("基准平面支持 PS Frame，或从图形窗口拾取实体平面。");
+            }
+            else Report(_planeSource == null ? "已清除基准平面，将从零位节点与导轨推导。" :
+                "已选基准平面 · " + _planeSource.Name + "。");
+            PublishScene();
+        }
+
+        private static bool IsPlanarFace(ITxObject source)
+        {
+            if (source is ITx2Dimensional surface) return surface.IsPlanar(0.05);
+            // Older CGR face wrappers expose GetPlaneData rather than ITx2Dimensional.
+            try { return source.GetType().GetMethod("GetPlaneData", Type.EmptyTypes)?.Invoke(source, null) is TxPlaneData; }
+            catch { return false; }
+        }
+
+        private void StoreCoordinate(ITxLocatableObject source, TxTransformation location, bool hasNormal = false, ITxObject pickedObject = null)
         {
             if (_syncing || _busy || _active?.Coordinate != true) return;
             if (!SameDocument()) { Report("工程已切换，请重新打开连杆运动学。"); return; }
@@ -398,11 +650,58 @@ namespace TxTools.LinkageKinematics
                 _points.Remove(_active.Key);
             else
             {
-                if (source == null && _points.TryGetValue(_active.Key, out var existing) && existing.Matches(location))
+                if (source == null && !hasNormal && _points.TryGetValue(_active.Key, out var existing) && existing.Matches(location))
                     return;
-                _points[_active.Key] = new CoordinateBinding(source, location);
+                _points[_active.Key] = new CoordinateBinding(source, location, hasNormal, pickedObject);
             }
             PublishScene();
+        }
+
+        private void OpenXGunWizard(JObject message)
+        {
+            EnsureDocument();
+            if (!RefreshModelingState()) throw new InvalidOperationException("请先选择目标设备并开启运动学建模。");
+            CoordinateBinding ReadBinding(string tag)
+            {
+                string id = (string)message[tag];
+                if (!BindingKey.IsMatch("point:" + id) || !_points.TryGetValue("point:" + id, out var binding) || binding.Read() == null)
+                    throw new InvalidOperationException("请先在当前设备拾取 " + tag.ToUpperInvariant() + " 铰点。");
+                return binding;
+            }
+            Vec3 Column(TxTransformation location, int column) =>
+                new Vec3(location[0, column], location[1, column], location[2, column]);
+            List<ITxObject> Bodies(string key) => _bodies.TryGetValue(key, out var bodies)
+                ? bodies.Where(body => body.IsValid()).ToList() : new List<ITxObject>();
+
+            var a = ReadBinding("a");
+            var o = ReadBinding("o");
+            var c = ReadBinding("c");
+            var model = new WeldGunModel
+            {
+                TargetKinematics = _target,
+                TargetComponent = _target as ITxComponent,
+                TargetDevice = _target as ITxDevice,
+                WorldA = Column(a.Read(), 3), WorldO = Column(o.Read(), 3), WorldC = Column(c.Read(), 3),
+                HasA = true, HasO = true, HasC = true,
+                HingeA = a.Source, HingeO = o.Source, HingeC = c.Source,
+                FixedLinkBodies = Bodies("base"),
+                InputLinkBodies = Bodies("barrel:" + (string)message["cylinder"]),
+                CouplerLinkBodies = Bodies("body:" + (string)message["cylinder"]),
+                OutputLinkBodies = Bodies("body:" + (string)message["arm"]),
+                PistonStroke = (double)message["stroke"], OpenGap = (double)message["opening"], WearAllowance = (double)message["wear"]
+            };
+            var plane = ReadPlane();
+            if (plane != null) model.PlaneNormal = Column(plane, 2);
+            else if (a.HasNormal) model.PlaneNormal = Column(a.Read(), 2);
+            if (!new WeldGunService(model).UpdateHingePoints(out string planeError))
+                throw new InvalidOperationException(planeError);
+            ClearHighlights();
+            if (!WeldGunWizardForm.TryOpenFromLinkage(model))
+            {
+                RefreshHighlights();
+                throw new InvalidOperationException("X 枪向导已打开。请完成或关闭其中的工作，再从这里继续。");
+            }
+            Close();
         }
 
         private void StoreGeometry()
@@ -411,20 +710,113 @@ namespace TxTools.LinkageKinematics
             if (!SameDocument()) { Report("工程已切换，请重新打开连杆运动学。"); return; }
             var bodies = new List<ITxObject>();
             var invalid = new List<int>();
-            string reason = null;
+            var rejected = new List<string>();
+            var otherBindings = _checklist.Where(choice => !choice.Coordinate && choice.Key != _active.Key)
+                .SelectMany(choice => _bodies.TryGetValue(choice.Key, out var bound)
+                    ? bound.Where(body => body.IsValid()).Select(body => (Body: body, Caption: choice.Caption))
+                    : Enumerable.Empty<(ITxObject Body, string Caption)>()).ToList();
             for (int i = 0; i < _geometry.Count; i++)
             {
-                if (_geometry.GetObject(i) is ITxObject obj && LinkageBuilder.ValidateBody(obj, _target, out reason))
-                    bodies.Add(obj);
+                var obj = _geometry.GetObject(i) as ITxObject;
+                if (!LinkageBuilder.ValidateBody(obj, _target, out var reason))
+                {
+                    rejected.Add(reason ?? "请选择目标设备内的实体或零件。");
+                }
+                else if (bodies.Any(body => LinkageBuilder.OverlapsBody(obj, body)))
+                {
+                    rejected.Add(obj.Name + " 已选取，或与本组中的父子几何重复。");
+                }
                 else
-                    invalid.Add(i);
+                {
+                    var conflict = otherBindings.FirstOrDefault(entry => LinkageBuilder.OverlapsBody(obj, entry.Body));
+                    if (conflict.Body == null)
+                    {
+                        bodies.Add(obj);
+                        continue;
+                    }
+                    rejected.Add(obj.Name + " 与「" + conflict.Caption + "」中已绑定几何重复或有父子关系。");
+                }
+                invalid.Add(i);
             }
             _syncing = true;
             try { for (int i = invalid.Count - 1; i >= 0; i--) _geometry.DeleteRow(invalid[i]); }
             finally { _syncing = false; }
             _bodies[_active.Key] = bodies;
-            Report(invalid.Count == 0 ? "已绑定 " + bodies.Count + " 个实体或零件。" : reason ?? "请选择目标设备内的有效几何。");
+            RefreshHighlights();
+            Report("已绑定 " + bodies.Count + " 件。" + (invalid.Count == 0 ? "" :
+                " 已过滤 " + invalid.Count + " 项。 " + string.Join(" ", rejected.Distinct())));
             PublishScene();
+        }
+
+        private static TxColor BindingColor(string tone)
+        {
+            switch (tone)
+            {
+                case "base": return PsSdkHelper.ColorFixed;
+                case "barrel": return PsSdkHelper.ColorInput;
+                case "rod": return PsSdkHelper.ColorCoupler;
+                case "slider": return PsSdkHelper.ColorLnk2;
+                default: return PsSdkHelper.ColorOutput;
+            }
+        }
+
+        private static Color BindingInk(string tone)
+        {
+            switch (tone)
+            {
+                case "base": return Color.FromArgb(150, 75, 15);
+                case "barrel": return Color.FromArgb(17, 107, 62);
+                case "rod": return Color.FromArgb(115, 86, 0);
+                case "slider": return Color.FromArgb(140, 42, 119);
+                default: return Color.FromArgb(32, 79, 151);
+            }
+        }
+
+        private void RefreshHighlights()
+        {
+            if (_busy) return;
+            if (!SameDocument()) { ClearHighlights(); return; }
+            var desired = new Dictionary<string, (ITxObject Object, string Tone)>();
+            foreach (var choice in _checklist.Where(item => !item.Coordinate))
+                if (_bodies.TryGetValue(choice.Key, out var bodies))
+                    foreach (var body in bodies.Where(item => item.IsValid() && item is ITxDisplayableObject))
+                        if (!desired.ContainsKey(body.Id)) desired.Add(body.Id, (body, choice.Tone));
+            bool changed = false;
+            foreach (var key in _highlights.Keys.Where(key => !desired.ContainsKey(key)).ToList())
+            {
+                RestoreHighlight(_highlights[key].Body, _highlights[key].Original);
+                _highlights.Remove(key);
+                changed = true;
+            }
+            foreach (var entry in desired)
+            {
+                try
+                {
+                    var body = entry.Value.Object;
+                    if (_highlights.TryGetValue(entry.Key, out var previous) && previous.Tone == entry.Value.Tone) continue;
+                    var original = previous.Body != null ? previous.Original : ((ITxDisplayableObject)body).Color;
+                    _highlights[entry.Key] = (body, original, entry.Value.Tone);
+                    PsSdkHelper.Highlight(body, BindingColor(entry.Value.Tone));
+                    changed = true;
+                }
+                catch { /* A display state failure does not interrupt geometry picking. */ }
+            }
+            if (changed) PsSdkHelper.RefreshView();
+        }
+
+        private void ClearHighlights()
+        {
+            if (_highlights.Count == 0) return;
+            foreach (var old in _highlights.Values) RestoreHighlight(old.Body, old.Original);
+            _highlights.Clear();
+            PsSdkHelper.RefreshView();
+        }
+
+        private static void RestoreHighlight(ITxObject body, TxColor color)
+        {
+            if (!body.IsValid()) return;
+            try { ((ITxDisplayableObject)body).Color = color; }
+            catch { PsSdkHelper.Unhighlight(body); }
         }
 
         private Scene CaptureScene()
@@ -434,26 +826,45 @@ namespace TxTools.LinkageKinematics
             foreach (var entry in _points)
             {
                 var location = entry.Value.Read();
-                if (location != null) frames.Add(entry.Key, new Frame(location));
+                if (location != null) frames.Add(entry.Key, new Frame(location, entry.Value.HasNormal));
             }
+            var plane = ReadPlane();
+            if (plane != null) frames.Add("plane", new Frame(plane, true));
             return new Scene
             {
                 Frames = frames,
-                Bodies = _bodies.ToDictionary(pair => pair.Key, pair => pair.Value.Count),
-                Target = _target != null
+                Bodies = _bodies.ToDictionary(pair => pair.Key, pair => pair.Value.Count(body => body.IsValid())),
+                Target = _target != null,
+                Revision = _sceneRevision
             };
+        }
+
+        private TxTransformation ReadPlane()
+        {
+            if (_planeSource == null) return null;
+            var plane = _planeSource.IsValid()
+                ? (_planeSource is TxFrame reference ? reference.AbsoluteLocation : _facePlane) : null;
+            return plane ?? throw new InvalidOperationException("基准平面已失效，请重新拾取或清除。");
         }
 
         private void PublishScene()
         {
             if (!_ready || _web.CoreWebView2 == null) return;
-            try { _web.CoreWebView2.PostWebMessageAsJson(Serialize(new { type = "scene", scene = CaptureScene() })); }
+            _sceneRevision++;
+            _setupReady = _create.Enabled = false;
+            _setupProblem = "";
+            try
+            {
+                RefreshChecklist();
+                _web.CoreWebView2.PostWebMessageAsJson(Serialize(new { type = "scene", scene = CaptureScene() }));
+            }
             catch (Exception ex) { Report(ex.Message); }
         }
 
         private async System.Threading.Tasks.Task CreateMechanism()
         {
-            if (_busy || !_ready || _target == null) return;
+            if (_busy || !_ready || !_setupReady || !RefreshModelingState()) return;
+            ClearHighlights();
             _busy = true;
             _create.Enabled = _targetPicker.Enabled = _web.Enabled = false;
             PickFocus.SetSuspended(_targetPicker, true);
@@ -470,7 +881,7 @@ namespace TxTools.LinkageKinematics
                 if (response["error"] != null) throw new InvalidOperationException((string)response["error"]);
                 if (scene != Serialize(CaptureScene())) throw new InvalidOperationException("PS 拾取数据在计算时发生变化，请重新创建。");
                 var plan = response["plan"]?.ToObject<LinkagePlan>();
-                Report(LinkageBuilder.Create(_document, _component, _target, plan, _bodies));
+                Report(LinkageBuilder.Create(_document, _target, plan, _bodies));
                 PsSdkHelper.RefreshView();
             }
             catch (Exception ex) { if (!IsDisposed) Report(ex.Message); }
@@ -481,8 +892,8 @@ namespace TxTools.LinkageKinematics
                 {
                     _targetPicker.Enabled = _web.Enabled = true;
                     PickFocus.SetSuspended(_targetPicker, false);
-                    _create.Enabled = _target != null && SameDocument();
                     DisplayPicker();
+                    if (_planePicker.Enabled) RefreshHighlights();
                 }
             }
         }
@@ -518,9 +929,16 @@ namespace TxTools.LinkageKinematics
 
         private sealed class Choice
         {
-            internal readonly string Key, Caption;
-            internal readonly bool Coordinate;
-            internal Choice(string key, string caption, bool coordinate) { Key = key; Caption = caption; Coordinate = coordinate; }
+            internal readonly string Key, Caption, Tone;
+            internal readonly bool Coordinate, Required;
+            internal Choice(string key, string caption, bool coordinate, bool required = false, string tone = null)
+            {
+                Key = key;
+                Caption = caption;
+                Coordinate = coordinate;
+                Required = required;
+                Tone = tone;
+            }
             public override string ToString() => Caption;
         }
 
@@ -528,7 +946,15 @@ namespace TxTools.LinkageKinematics
         {
             private readonly ITxLocatableObject _source;
             private readonly TxTransformation _snapshot;
-            internal CoordinateBinding(ITxLocatableObject source, TxTransformation snapshot) { _source = source; _snapshot = snapshot; }
+            internal bool HasNormal { get; }
+            internal ITxObject Source { get; }
+            internal CoordinateBinding(ITxLocatableObject source, TxTransformation snapshot, bool hasNormal, ITxObject pickedObject)
+            {
+                _source = source;
+                _snapshot = snapshot;
+                HasNormal = hasNormal;
+                Source = pickedObject ?? source;
+            }
             internal TxTransformation Read() => _source == null ? _snapshot : _source.IsValid() ? _source.AbsoluteLocation : null;
             internal bool Matches(TxTransformation location)
             {
@@ -546,6 +972,7 @@ namespace TxTools.LinkageKinematics
             public Dictionary<string, Frame> Frames { get; set; }
             public Dictionary<string, int> Bodies { get; set; }
             public bool Target { get; set; }
+            public long Revision { get; set; }
         }
 
         private sealed class Frame
@@ -553,11 +980,14 @@ namespace TxTools.LinkageKinematics
             public double[] Point { get; }
             public double[] X { get; }
             public double[] Y { get; }
-            internal Frame(TxTransformation transform)
+            [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+            public double[] Normal { get; }
+            internal Frame(TxTransformation transform, bool hasNormal)
             {
                 Point = Column(transform, 3);
                 X = Column(transform, 0);
                 Y = Column(transform, 1);
+                if (hasNormal) Normal = Column(transform, 2);
             }
             private static double[] Column(TxTransformation transform, int index)
                 => new[] { transform[0, index], transform[1, index], transform[2, index] };

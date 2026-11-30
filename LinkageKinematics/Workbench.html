@@ -23,6 +23,7 @@
   .properties, .drives { min-height: 29px; }
   label { display: flex; align-items: center; gap: 3px; }
   input:not([type=range]), select { min-height: 25px; max-width: 130px; min-width: 0; border: 1px solid #c5d4d9; border-radius: 3px; background: white; }
+  #example { max-width: 185px; }
   input[type=number] { width: 63px; }
   input[type=range] { width: 115px; accent-color: #007d6c; }
   .muted { color: #526b74; }
@@ -40,11 +41,14 @@
 </head>
 <body>
   <div class="bar">
-    <button type="button" data-mode="select" aria-pressed="true" title="V">选择 / 拉杆</button>
-    <button type="button" data-mode="node" aria-pressed="false" title="N">加节点</button>
-    <button type="button" data-mode="member" aria-pressed="false" title="L">两点连杆</button>
-    <button type="button" data-mode="move" aria-pressed="false" title="M 或 Alt 拖动">移动</button>
-    <button type="button" data-mode="pan" aria-pressed="false" title="H 或空格拖动">平移</button>
+    <select id="example" aria-label="载入示例">
+      <option value="">载入示例</option>
+      <option value="fourbar">旋转四杆 · RRRR</option>
+      <option value="xgun">X 枪 · RPRR</option>
+      <option value="xgunFull">快速 X 枪 · 完整流程</option>
+      <option value="slider">曲柄滑块 · RRRP</option>
+      <option value="cascade">气缸驱动 · 串联闭环</option>
+    </select>
     <button type="button" id="snap" aria-pressed="false" title="G · 草图网格">网格吸附</button>
     <button type="button" id="fit" title="F">适合视图</button>
     <button type="button" id="undo" title="Ctrl+Z" disabled>撤销</button>
@@ -61,6 +65,8 @@
   </div>
   <div class="details">
     <div class="properties" id="properties"></div>
+    <div class="muted" id="example-guide" hidden></div>
+    <div class="properties" id="xgun-parameters" hidden></div>
     <div class="drives" id="drives" hidden></div>
     <div id="status" role="status"></div>
   </div>
