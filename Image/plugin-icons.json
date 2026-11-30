@@ -60,6 +60,12 @@
     "large": "image.Xgun.png"
   },
   {
+    "file": "LinkageKinematics/LinkageCommand.cs",
+    "command": "LinkageCommand",
+    "small": "image.Small.LinkageKinematics.bmp",
+    "large": "image.LinkageKinematics.png"
+  },
+  {
     "file": "WeldAnnotator/WeldPointAnnotatorCmd.cs",
     "command": "WeldPointAnnotatorCmd",
     "small": "image.Small.WeldAnnotator.bmp",

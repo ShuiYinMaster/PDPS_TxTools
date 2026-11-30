@@ -12,6 +12,7 @@ const cube = (x,y,s=9,fill='#bdc7cd') => `<path d="M${x} ${y+3}l${s/2} -3 ${s/2}
 const folder = (x,y,w=15,h=12) => `<path d="M${x} ${y+2}v${h}h${w}V${y+4}h${-w/2}l-2 -2z" fill="#c9d1d5" stroke="#596b76" stroke-width="1.2"/>${line(`M${x+1} ${y+6}h${w-2}`, '#f8fbfc', 1)}`;
 const arrow = (d, color='#20a7ba') => line(d,color,2.2);
 const art = {
+  LinkageKinematics: `${line('M5 25h22','#74858e',4)}${line('M6 23 10 9 22 5 26 23','#596b76',5)}${line('M10 9 22 5','#20a7ba',4)}${dot(6,23,2.7,'#c3cbd0')}${dot(26,23,2.7,'#c3cbd0')}${dot(10,9,2.7,'#a8d87e')}${dot(22,5,2.7,'#a8d87e')}`,
   FootingPlanExport: `${rect(3,3,21,25,'#edf2f3')}${rect(7,8,13,13,'#bdc7cd')}${dot(9.5,10.5,1.5,'#f8fbfc')}${dot(17.5,10.5,1.5,'#f8fbfc')}${dot(9.5,18.5,1.5,'#f8fbfc')}${dot(17.5,18.5,1.5,'#f8fbfc')}${line('M6 23v3m15 -3v3M6 24.5h15','#82949c',1)}${arrow('M20 25h10m-4 -4 4 4 -4 4')}`,
   AutoPath: `${rect(3,25,11,4)}${line('M8 25V19L17 13 11 7','#74858e',5)}${dot(8,20,2.4,'#d2d9dd')}${dot(17,13,2.4,'#d2d9dd')}${line('M11 7l5 -3 3 3','#596b76',3)}${line('M17 24c0 -11 9 1 11 -10','#79b93e',1.8)}${arrow('M25 15l3 -3 1 4')}`,
   CrossEnvIO: `${folder(2,3,13,10)}${folder(17,17,13,10)}${arrow('M17 8h11m-4 -3 4 3 -4 3')}${arrow('M15 24H4m4 -3 -4 3 4 3','#79b93e')}`,

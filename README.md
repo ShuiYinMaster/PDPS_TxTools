@@ -103,6 +103,7 @@ flowchart LR
 | 机器人与路径 | [RobotReachabilityChecker](RobotReachabilityChecker/README.md) | 可达性、关节限位余量、TCP 余量与静态干涉检查 |
 | 机器人与路径 | [RobotBaseChecker](RobotBaseChecker/README.md) | BASE0 检查与批量同步 |
 | 机器人与路径 | [WeldGunDefiner](WeldGunDefiner/README.md) | X 枪运动学、TCPF、姿态与焊钳定义 |
+| 机器人与路径 | [LinkageKinematics](LinkageKinematics/README.md) | 自由搭建平面连杆、绑定 PS 零位坐标与几何、生成关节和从动公式 |
 | 焊点与工艺 | [WeldSpotAllocator](WeldSpotAllocator/README.md) | 焊点更新、分配、参数复制与镜像 |
 | 焊点与工艺 | [WeldSpotGrouper](WeldSpotGrouper/README.md) | 快速分序：按零件层级或实例组合预览工序并分配焊点 |
 | 焊点与工艺 | [WeldPointMatrix](WeldPointMatrix/README.md) | 多操作点位矩阵、新增与移动点位 |

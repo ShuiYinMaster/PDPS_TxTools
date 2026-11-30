@@ -19,7 +19,7 @@ TxTools is a C# plugin collection for **Siemens Tecnomatix Process Simulate (PDP
 - **.NET Framework 4.8**, an x64 host and Visual Studio/MSBuild with the relevant build tools.
 - Local Tecnomatix SDK assemblies. CATIA integrations also require the local CATIA COM environment; Excel annotation requires an active writable workbook.
 - NuGet packages from `packages.config`. The JT decoder additionally needs the third-party DLLs described in [ExportByColor](ExportByColor/README.md#jt-解码器构建依赖).
-- WebView2 for TxAgent; a configured model endpoint for chat and a local Python environment for Python execution.
+- WebView2 for TxAgent and the linkage workbench. TxAgent chat requires a configured model endpoint, and Python execution requires a local Python environment.
 
 The main project uses C# 8.0. Runtime C# scripts and recipes should remain compatible with C# 7.3.
 
@@ -61,6 +61,7 @@ The linked module guides contain an English summary followed by detailed Chinese
 | [ThemeTuner](ThemeTuner/README.md) | Shared UI-theme customization |
 | [WeldAnnotator](WeldAnnotator/README.md) | Weld-point screenshots and Excel annotation |
 | [WeldGunDefiner](WeldGunDefiner/README.md) | X-type weld-gun kinematics wizard |
+| [LinkageKinematics](LinkageKinematics/README.md) | Sketch planar linkages, bind PS geometry and zero positions, and generate native joints and dependencies |
 | [WeldPointMatrix](WeldPointMatrix/README.md) | Multi-operation weld-point matrix |
 | [WeldPointImporter](WeldPointImporter/README.md) | CATIA and file extraction, point preview, duplicate screening, and world-coordinate weld creation |
 | [WeldSpotAllocator](WeldSpotAllocator/README.md) | Weld-coordinate updates and allocation |

@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'">
+<title>连杆运动学</title>
+<style>
+  :root { color: #203d48; font: 13px "Segoe UI", "Microsoft YaHei", sans-serif; background: #f4f7f8; }
+  * { box-sizing: border-box; }
+  body { margin: 0; height: 100vh; display: grid; grid-template-rows: auto minmax(130px, 1fr) auto; gap: 8px; padding: 8px; }
+  button, input, select { font: inherit; color: inherit; }
+  button { min-height: 26px; border: 1px solid #c3d2d8; border-radius: 4px; padding: 2px 9px; background: #fff; cursor: pointer; }
+  button:hover { background: #eff8f7; border-color: #79a8a3; }
+  button[aria-pressed=true] { background: #d8eeeb; border-color: #62a59b; color: #134f47; }
+  button:disabled { opacity: .55; cursor: default; }
+  .bar, .properties, .drives { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; }
+  .spacer { flex: 1; }
+  .workspace { position: relative; background: #fff; border: 1px solid #c5d4d9; border-radius: 5px; overflow: hidden; }
+  canvas { width: 100%; height: 100%; display: block; touch-action: none; outline-color: #398f85; }
+  .caption { pointer-events: none; position: absolute; bottom: 8px; left: 8px; padding: 4px 6px; border-radius: 3px; background: #fffffff2; color: #526b74; }
+  .details { display: grid; gap: 6px; }
+  .properties, .drives { min-height: 29px; }
+  label { display: flex; align-items: center; gap: 3px; }
+  input:not([type=range]), select { min-height: 25px; max-width: 130px; min-width: 0; border: 1px solid #c5d4d9; border-radius: 3px; background: white; }
+  input[type=number] { width: 63px; }
+  input[type=range] { width: 115px; accent-color: #007d6c; }
+  .muted { color: #526b74; }
+  .error { color: #9a3b21; }
+  #status { min-height: 32px; line-height: 16px; }
+  #structure { height: 100%; overflow: auto; padding: 12px; }
+  #structure h2 { font-size: 14px; margin: 0 0 10px; }
+  #structure ul { list-style-type: none; padding-left: 18px; margin: 4px 0; }
+  #structure li { padding: 3px 0; }
+  #structure details { padding-top: 2px; }
+  #structure summary { cursor: pointer; }
+  #structure textarea { display: block; margin-top: 4px; width: 100%; height: 60px; font: 11px Consolas, monospace; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+  <div class="bar">
+    <button type="button" data-mode="select" aria-pressed="true" title="V">选择 / 拉杆</button>
+    <button type="button" data-mode="node" aria-pressed="false" title="N">加节点</button>
+    <button type="button" data-mode="member" aria-pressed="false" title="L">两点连杆</button>
+    <button type="button" data-mode="move" aria-pressed="false" title="M 或 Alt 拖动">移动</button>
+    <button type="button" data-mode="pan" aria-pressed="false" title="H 或空格拖动">平移</button>
+    <button type="button" id="snap" aria-pressed="false" title="G · 草图网格">网格吸附</button>
+    <button type="button" id="fit" title="F">适合视图</button>
+    <button type="button" id="undo" title="Ctrl+Z" disabled>撤销</button>
+    <button type="button" id="redo" title="Ctrl+Y" disabled>重做</button>
+    <span class="spacer"></span>
+    <button type="button" data-view="sketch" aria-pressed="true">草图</button>
+    <button type="button" data-view="motion" aria-pressed="false">PS 姿态</button>
+    <button type="button" data-view="structure" aria-pressed="false">PS 结构</button>
+  </div>
+  <div class="workspace">
+    <canvas id="canvas" tabindex="0" aria-label="连杆运动学预览"></canvas>
+    <div class="caption" id="caption"></div>
+    <div id="structure" hidden></div>
+  </div>
+  <div class="details">
+    <div class="properties" id="properties"></div>
+    <div class="drives" id="drives" hidden></div>
+    <div id="status" role="status"></div>
+  </div>
+  <script>/* LINKAGE_SOLVER */</script>
+  <script>/* LINKAGE_PLAN */</script>
+  <script>/* LINKAGE_WORKBENCH */</script>
+</body>
+</html>
