@@ -9,7 +9,7 @@ using TxTools.Common;
 
 namespace TxTools.AutoRecorder
 {
-    internal sealed class CameraShotEditor : UserControl
+    internal sealed partial class CameraShotEditor : UserControl
     {
         private IList<CameraShot> _shots;
         private readonly ComboBox _mode=Combo("快速录像","编排镜头");
@@ -114,7 +114,7 @@ namespace TxTools.AutoRecorder
             _mode.SelectedIndexChanged+=(sender,e)=> {if(_loading)return;Restore();_quick=_mode.SelectedIndex==0;UpdateEnabled();Changed?.Invoke();};
             var buttons=new FlowLayoutPanel {AutoSize=true,Dock=DockStyle.Fill,WrapContents=true,Padding=new Padding(6,5,6,5),Margin=Padding.Empty,BackColor=Color.FromArgb(247,250,252)};
             _addKind.FlatStyle=FlatStyle.Flat;_addKind.Width=96;_addKind.Margin=new Padding(0,2,6,2);buttons.Controls.Add(_addKind);
-            AddButton(buttons,"＋ 添加镜头",()=>AddShot());
+            AddButton(buttons,"＋ 添加镜头",()=>AddShot(),"addShot");
             AddToolDivider(buttons);
             var planTools=new FlowLayoutPanel{Name="planTools",AutoSize=true,WrapContents=false,Margin=Padding.Empty,BackColor=buttons.BackColor};buttons.Controls.Add(planTools);
             _planTools.Add(AddIconButton(planTools,TransportIcon.SavePlan,"保存配置","保存当前操作的镜头配置",()=>SaveRequested?.Invoke(),compact:true));
@@ -193,9 +193,9 @@ namespace TxTools.AutoRecorder
             _quickSettings=new Label {Dock=DockStyle.Fill,Padding=new Padding(10),ForeColor=Color.DimGray,Text="快速录像使用完整操作时长。\n\n视角按高级设置决定是否自动聚焦。\n\n编码、分辨率与输出倍速可在底部高级设置中调整。"};
             scroll.Controls.Add(_quickSettings);inspector.Controls.Add(scroll,0,2);
             var capture=new FlowLayoutPanel {AutoSize=true,Dock=DockStyle.Fill,Padding=new Padding(6)};
-            AddButton(capture,"记录当前视角为起点",()=>CaptureCamera(false));
+            AddButton(capture,"记录当前视角为起点",()=>CaptureCamera(false),"captureStart");
             _captureStart=(Button)capture.Controls[capture.Controls.Count-1];
-            AddButton(capture,"记录终点视角",()=>CaptureCamera(true));
+            AddButton(capture,"记录终点视角",()=>CaptureCamera(true),"captureEnd");
             _captureEnd=(Button)capture.Controls[capture.Controls.Count-1];
             inspector.Controls.Add(capture,0,3);
             _status.AutoSize=false;_status.AutoEllipsis=true;_status.Dock=DockStyle.Fill;_status.Padding=new Padding(6);_status.ForeColor=Color.DimGray;
@@ -217,9 +217,9 @@ namespace TxTools.AutoRecorder
             _tips.SetToolTip(_geometryCenter,"使用 SDK 世界包围盒的几何中心，非对象坐标原点；无几何时会提示缺失。");
             _name.TextChanged+=(s,e)=>Save(); _smooth.CheckedChanged+=(s,e)=>Save();
             _enabled.CheckedChanged+=(s,e)=> {if(!_loading&&Selected!=null){Selected.Enabled=_enabled.Checked;_timeline.Invalidate();_list.Invalidate();UpdateEnabled();Changed?.Invoke();}};
-            _preview.Scroll+=(s,e)=> { _previewTimer.Stop(); PreviewAt(_preview.Value/1000.0); };
+            _preview.Scroll+=(s,e)=>ScrubPreview();
             _previewTimer.Tick+=(s,e)=> {if(Selected==null){_previewTimer.Stop();return;}double t=Math.Min(1,_previewClock.Elapsed.TotalSeconds/Selected.Duration);_preview.Value=(int)(1000*t);PreviewAt(t);if(t>=1){_previewTimer.Stop();UpdateEnabled();}};
-            VisibleChanged+=(s,e)=> {if(!Visible)Restore();UpdateEnabled();};
+            VisibleChanged+=(s,e)=> {if(!Visible&&!_webPickersAttached)Restore();UpdateEnabled();};
             Disposed+=(s,e)=> {Restore();_previewTimer.Dispose();_tips.Dispose();};
             _tips.SetToolTip(_trigger,"按顺序衔接：首镜头从 0 秒开始，后续接在前一个启用镜头之后；移动顺序会改变时间。指定时间和 Location 保持各自触发条件。");
             _tips.SetToolTip(_mode,"快速录像忽略镜头配置；编排镜头按已启用镜头控制视角。切换方式不会删除配置。");
@@ -297,7 +297,7 @@ namespace TxTools.AutoRecorder
             var button=new TransportIconButton(icon,compact) {Name="transport"+icon,AccessibleName=name,AccessibleDescription=hint};
             if(compact)button.Margin=new Padding(1,2,1,2);
             _tips.SetToolTip(button,name+"："+hint);
-            button.Click+=(sender,e)=>{if(!_busy||allowWhileBusy)try{action();}catch(Exception ex){Report(ex);}};
+            WireWebAction(icon.ToString(),button,action,allowWhileBusy);
             panel.Controls.Add(button);_editControls.Add(button);return button;
         }
         private void RefreshTransportFeedback()
@@ -329,9 +329,10 @@ namespace TxTools.AutoRecorder
             else if(_selectedIssue!=null)message=_selectedIssue;
             else message="镜头 "+(_preview.Value/1000.0*Selected.Duration).ToString("0.00")+" / "+Selected.Duration.ToString("0.00")+" s"+(_singlePaused?" · 已暂停":"");
             if(_transportTime.Text!=message){_transportTime.Text=message;_transportTime.AccessibleDescription=message;_tips.SetToolTip(_transportTime,message);}
+            WebProgressChanged?.Invoke();
         }
-        private void AddButton(FlowLayoutPanel p,string text,Action action,bool allowWhileBusy=false)
-        {var primary=text.Contains("添加镜头");var b=new Button {Text=text,AutoSize=true,AutoSizeMode=AutoSizeMode.GrowAndShrink,MinimumSize=new Size(52,26),Padding=new Padding(5,1,5,1),FlatStyle=FlatStyle.Flat,BackColor=primary?Color.FromArgb(0,113,130):Color.White,ForeColor=primary?Color.White:Color.FromArgb(49,75,96),Margin=new Padding(0,2,6,2),UseVisualStyleBackColor=false};b.FlatAppearance.BorderColor=primary?Color.FromArgb(0,113,130):Color.FromArgb(207,219,229);b.FlatAppearance.MouseOverBackColor=primary?Color.FromArgb(0,96,114):Color.FromArgb(235,245,250);b.Click+=(s,e)=>{if(!_busy||allowWhileBusy)try{action();}catch(Exception ex){Report(ex);}};p.Controls.Add(b);_editControls.Add(b);}
+        private void AddButton(FlowLayoutPanel p,string text,Action action,string webId)
+        {var primary=text.Contains("添加镜头");var b=new Button {Text=text,AutoSize=true,AutoSizeMode=AutoSizeMode.GrowAndShrink,MinimumSize=new Size(52,26),Padding=new Padding(5,1,5,1),FlatStyle=FlatStyle.Flat,BackColor=primary?Color.FromArgb(0,113,130):Color.White,ForeColor=primary?Color.White:Color.FromArgb(49,75,96),Margin=new Padding(0,2,6,2),UseVisualStyleBackColor=false};b.FlatAppearance.BorderColor=primary?Color.FromArgb(0,113,130):Color.FromArgb(207,219,229);b.FlatAppearance.MouseOverBackColor=primary?Color.FromArgb(0,96,114):Color.FromArgb(235,245,250);WireWebAction(webId,b,action,false);p.Controls.Add(b);_editControls.Add(b);}
         private void AddField(TableLayoutPanel p,string label,Control c)
         {int r=p.RowCount++;p.RowStyles.Add(new RowStyle(SizeType.AutoSize));p.Controls.Add(new Label {Text=label,AutoSize=true,Margin=new Padding(2,5,6,2),Tag=label},0,r);c.Dock=DockStyle.Fill;c.Margin=new Padding(2,2,2,2);p.Controls.Add(c,1,r);_editControls.Add(c);}
         private void ReadObject()
@@ -411,7 +412,7 @@ namespace TxTools.AutoRecorder
                 }
                 UpdateEnabled();
                 _status.Text=range==null?time.ToString("0.000")+" s · 沿用起始视角，无镜头片段":time.ToString("0.000")+" s · "+range.Shot.Name+(previewError==null?"（仅预览相机）":"："+previewError);
-                _timelineCursor=time;_timeline.Invalidate();_list.Invalidate();return range!=null;
+                _timelineCursor=time;_timeline.Invalidate();_list.Invalidate();WebStateChanged?.Invoke();return range!=null;
             }
             finally{_timelineSelecting=false;}
         }
@@ -477,7 +478,7 @@ namespace TxTools.AutoRecorder
         }
         private void ClearDropMarker(){_dropIndex=-1;if(!_list.IsDisposed)_list.Invalidate();}
         public void Bind(IList<CameraShot> shots,double? operationDuration=null,bool quick=false,int locationCount=int.MaxValue)
-        {Restore();_shots=shots;_operationDuration=operationDuration;_locationCount=locationCount;_quick=quick;_loading=true;_mode.SelectedIndex=quick?0:1;_loading=false;RefreshList(shots==null?null:shots.FirstOrDefault());}
+        {_webPlanVersion++;Restore();_shots=shots;_operationDuration=operationDuration;_locationCount=locationCount;_quick=quick;_loading=true;_mode.SelectedIndex=quick?0:1;_loading=false;RefreshList(shots==null?null:shots.FirstOrDefault());}
         public void SetPreviewPaused(bool paused){_wholePaused=paused;RefreshTransportFeedback();}
         public void SetRestoreAvailable(bool available){if(_restoreAvailable==available)return;_restoreAvailable=available;RefreshTransportFeedback();}
         public void UpdateSimulationTime(double time)
@@ -546,7 +547,7 @@ namespace TxTools.AutoRecorder
             _start.Enabled=selected&&_trigger.SelectedIndex==0;_location.Enabled=selected&&_trigger.SelectedIndex==1;
             bool focus=showing&&(_kind.SelectedIndex==1||_kind.SelectedIndex==2||_kind.SelectedIndex==4);
             _object.Enabled=selected&&focus&&_focusMode.SelectedIndex!=0;_point.Enabled=selected&&focus&&_focusMode.SelectedIndex==0;
-            var objectLabel=_fields.GetControlFromPosition(0,_fields.GetRow(_object)) as Label;
+            var objectLabel=_fields.GetControlFromPosition(0,_webPickersAttached?_webObjectRow:_fields.GetRow(_object)) as Label;
             if(objectLabel!=null)objectLabel.Text=_kind.SelectedIndex==4?"跟随资源":"焦点对象";
             _axis.Enabled=_angle.Enabled=selected&&_kind.SelectedIndex==1;_distance.Enabled=selected&&_kind.SelectedIndex==2;
             _radius.Enabled=_height.Enabled=_startAngle.Enabled=selected&&_kind.SelectedIndex==1;
@@ -561,7 +562,7 @@ namespace TxTools.AutoRecorder
             ShowField(_smooth,Selected!=null&&Selected.Kind!=ShotKind.Fixed&&Selected.Kind!=ShotKind.Follow&&!_quick);
             ShowField(_angle,showing&&_kind.SelectedIndex==1);
             ShowField(_distance,showing&&_kind.SelectedIndex==2);ShowField(_start,showing&&_trigger.SelectedIndex==0);ShowField(_location,showing&&_trigger.SelectedIndex==1);
-            PickFocus.SetSuspended(_object,!Visible||!_object.Enabled);PickFocus.SetSuspended(_point,!Visible||!_point.Enabled);
+            UpdatePickerState();
             _playButton.Enabled=selected&&_selectedIssue==null;
             if(Selected!=null&&!_quick&&!_busy)
                 _status.Text=_selectedIssue==null?"已就绪：预览镜头或预演整段操作":"下一步："+_selectedIssue;
@@ -572,9 +573,11 @@ namespace TxTools.AutoRecorder
             if(_busy)_instruction.Text="预演或录制中；停止后继续编辑";
             if(_busy)_status.Text=_simulationStopping?"正在停止预演，请稍候…":"播放期间已锁定编辑；停止后保留当前位置";
             UpdateVisualGuidance();RefreshPropertyScroll();RefreshTransportFeedback();
+            WebStateChanged?.Invoke();
         }
         private void UpdateVisualGuidance()
         {
+            _webWarnedFields.Clear();
             int count=_hints.Values.Count(v=>v!=null);
             _inlineHint.Text=_quick?"快速录像：无需设置镜头":count>0?"● "+count+" 个镜头待补全 · "+(_selectedIssue??_hints.Values.First(v=>v!=null)):"✓ 同焦点的旋转＋推拉可重叠；后段默认继承前段末态";
             _inlineHint.ForeColor=count>0&&!_quick?Color.Firebrick:Color.FromArgb(0,106,115);
@@ -603,7 +606,9 @@ namespace TxTools.AutoRecorder
         }
         private void WarnField(Control field)
         {
-            var label=_fields.GetControlFromPosition(0,_fields.GetRow(field));if(label!=null)label.ForeColor=Color.Firebrick;
+            _webWarnedFields.Add(field);
+            int row=_fields.GetRow(field);
+            var label=row<0?null:_fields.GetControlFromPosition(0,row);if(label!=null)label.ForeColor=Color.Firebrick;
             if(field is TextBox||field is ComboBox||field is NumericUpDown)field.BackColor=Color.FromArgb(255,238,235);
             _tips.SetToolTip(field,_selectedIssue??"请补全此项");
         }
@@ -621,9 +626,9 @@ namespace TxTools.AutoRecorder
             }
             finally{_layingOutProperties=false;}
         }
-        private static void ShowField(Control c,bool show)
-        {var table=c.Parent as TableLayoutPanel;if(table==null)return;int row=table.GetRow(c);var label=table.GetControlFromPosition(0,row);c.Visible=show;if(label!=null)label.Visible=show;}
-        private void Report(Exception ex){_status.Text=ex.Message;}
+        private void ShowField(Control c,bool show)
+        {_webFieldVisibility[c]=show;var table=c.Parent as TableLayoutPanel;if(table==null)return;int row=table.GetRow(c);var label=table.GetControlFromPosition(0,row);c.Visible=show;if(label!=null)label.Visible=show;}
+        private void Report(Exception ex){_status.Text=ex.Message;WebStateChanged?.Invoke();}
         private bool PreviewAt(double t)
         {
             try

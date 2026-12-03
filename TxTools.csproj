@@ -419,6 +419,13 @@
     <Compile Include="AutoPath\WeldOrderOptimizer.cs" />
     <Compile Include="AutoPath\WeldPathPlanner.cs" />
     <Compile Include="AutoRecorder\AutoRecorderCmd.cs" />
+    <Compile Include="AutoRecorder\AutoRecorderForm.Web.cs">
+      <DependentUpon>AutoRecorderForm.cs</DependentUpon>
+    </Compile>
+    <Compile Include="AutoRecorder\CameraShotEditor.Web.cs">
+      <DependentUpon>CameraShotEditor.cs</DependentUpon>
+    </Compile>
+    <Compile Include="AutoRecorder\RecorderWebField.cs" />
     <Compile Include="AutoRecorder\AutoRecorderForm.cs">
       <SubType>Form</SubType>
     </Compile>
@@ -600,6 +607,15 @@
       <SubType>Form</SubType>
     </Compile>
     <EmbeddedResource Include="LinkageKinematics\Workbench.html" />
+    <EmbeddedResource Include="AutoRecorder\UI\Recorder.html">
+      <LogicalName>TxTools.AutoRecorder.Recorder.html</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="AutoRecorder\UI\Recorder.css">
+      <LogicalName>TxTools.AutoRecorder.Recorder.css</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="AutoRecorder\UI\Recorder.js">
+      <LogicalName>TxTools.AutoRecorder.Recorder.js</LogicalName>
+    </EmbeddedResource>
     <EmbeddedResource Include="LinkageKinematics\Workbench.js" />
     <EmbeddedResource Include="LinkageKinematics\Solver.js" />
     <EmbeddedResource Include="LinkageKinematics\Plan.js" />

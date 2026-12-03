@@ -22,7 +22,7 @@ namespace TxTools.AutoRecorder
     /// 操作使用 SDK 多选网格；右侧编辑独立镜头片段及兼容 Location 视角。
     /// 预览在 PS 主视口执行，录制由仿真时间事件驱动。
     /// </summary>
-    public class AutoRecorderForm : PickAwareTxForm
+    public partial class AutoRecorderForm : PickAwareTxForm
     {
         // ===== 根布局 =====
 
@@ -153,6 +153,7 @@ namespace TxTools.AutoRecorder
 
             BuildUi();
             BindEvents();
+            Shown += async (sender, args) => await StartWebWorkspace();
         }
 
         public override void OnInitTxForm()
@@ -1270,6 +1271,7 @@ namespace TxTools.AutoRecorder
             _btnKfSet.Enabled = hasOp && hasSel && !isRecording;
             _btnKfPreview.Enabled = hasOp && hasSel && HasCameraForSelectedRow() && !isRecording;
             _btnKfClear.Enabled = hasOp && hasSel && HasCameraForSelectedRow() && !isRecording;
+            QueueWebState();
         }
 
         private bool HasCameraForSelectedRow()
@@ -1812,6 +1814,7 @@ namespace TxTools.AutoRecorder
             {
                 _tickElapsed += _uiTimer.Interval / 1000.0;
                 _lblTimer.Text = _tickElapsed.ToString("F1") + "s";
+                QueueWebStatus();
             }
         }
 
@@ -2013,6 +2016,7 @@ namespace TxTools.AutoRecorder
             _rtbLog.SelectionColor = color;
             _rtbLog.AppendText(line);
             _rtbLog.ScrollToCaret();
+            QueueWebStatus();
         }
 
         private void UpdateStatusLabel(string status, string timer)
@@ -2020,6 +2024,7 @@ namespace TxTools.AutoRecorder
             _lblStatus.Text = "状态：" + status;
             _lblStatus.ForeColor = SystemColors.ControlText;
             _lblTimer.Text = timer;
+            QueueWebStatus();
         }
 
         private void Beep(string msg)
@@ -2102,6 +2107,7 @@ namespace TxTools.AutoRecorder
         {
             if (disposing)
             {
+                _webTimer.Dispose();
                 _fullPreview?.Dispose();
                 foreach(var schedule in _opSchedules.Values)foreach(var shot in schedule.Shots)shot.DisposeThumbnails();
                 _advancedFields.Dispose();
