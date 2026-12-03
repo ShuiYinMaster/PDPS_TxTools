@@ -1,6 +1,7 @@
 using System;
 using System.Drawing;
 using System.Windows.Forms;
+using TxTools.Common;
 
 namespace TxTools.AutoRecorder
 {
@@ -25,19 +26,19 @@ namespace TxTools.AutoRecorder
             StartPosition=FormStartPosition.CenterParent;
             FormBorderStyle=FormBorderStyle.FixedDialog;
             MinimizeBox=false;MaximizeBox=false;
-            BackColor=Color.FromArgb(246,248,250);
+            BackColor=RecorderUi.Canvas;
 
-            var root=new TableLayoutPanel {Dock=DockStyle.Fill,ColumnCount=1,RowCount=2};
+            var root=new TableLayoutPanel {Dock=DockStyle.Fill,ColumnCount=1,RowCount=2,BackColor=RecorderUi.Canvas};
             root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
             root.RowStyles.Add(new RowStyle(SizeType.Percent,100));
             root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            _fields=new TableLayoutPanel {Dock=DockStyle.Top,AutoSize=true,ColumnCount=2,Padding=new Padding(12,8,12,8)};
+            _fields=new TableLayoutPanel {Dock=DockStyle.Top,AutoSize=true,ColumnCount=2,Padding=new Padding(12,8,12,8),BackColor=RecorderUi.Canvas};
             _fields.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             _fields.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
             AddRow("视频编码",codec);AddRow("时间源",source);AddRow("压缩率 / %",compression);
             custom.Text="自定义输出分辨率";custom.AutoSize=true;
             AddWide(custom);
-            var dimensions=new TableLayoutPanel {AutoSize=true,ColumnCount=3,RowCount=1,Margin=Padding.Empty};
+            var dimensions=new TableLayoutPanel {AutoSize=true,ColumnCount=3,RowCount=1,Margin=Padding.Empty,BackColor=RecorderUi.Canvas};
             dimensions.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,50));
             dimensions.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             dimensions.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,50));
@@ -50,11 +51,13 @@ namespace TxTools.AutoRecorder
             AddRow("输出倍速",speed);
             focus.Text="未设起始视角时自动聚焦操作";focus.AutoSize=true;
             AddWide(focus);
-            AddWide(new Label {Text="已记录的起始视角优先。",AutoSize=true,ForeColor=Color.DimGray});
+            AddWide(new Label {Text="已记录的起始视角优先。",AutoSize=true,ForeColor=RecorderUi.TextFaint});
 
             _footer=new FlowLayoutPanel {Dock=DockStyle.Fill,AutoSize=true,FlowDirection=FlowDirection.RightToLeft,
-                WrapContents=false,Padding=new Padding(10,8,10,8),BackColor=Color.FromArgb(232,238,244),Margin=Padding.Empty};
-            var done=new Button {Text="完成",AutoSize=true,MinimumSize=new Size(80,28),DialogResult=DialogResult.OK};
+                WrapContents=false,Padding=new Padding(10,8,10,8),BackColor=RecorderUi.SurfaceAlt,Margin=Padding.Empty};
+            var done=new FormUiKit.FlatColorButton {Text="完成",AutoSize=false,Width=80,Height=28,Font=FormUiKit.BaseFont,
+                BgColor=FormUiKit.Theme.BtnPrimary,ForeColor=RecorderUi.OnPrimary(FormUiKit.Theme.BtnPrimary),
+                BorderColor=RecorderUi.BorderSoft,HoverColor=RecorderUi.Hover,DialogResult=DialogResult.OK};
             _footer.Controls.Add(done);
             AcceptButton=done;CancelButton=done;
             root.Controls.Add(_fields,0,0);root.Controls.Add(_footer,0,1);
@@ -65,7 +68,7 @@ namespace TxTools.AutoRecorder
         {
             int row=_fields.RowCount++;
             _fields.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            _fields.Controls.Add(new Label {Text=text,AutoSize=true,Anchor=AnchorStyles.Left,Margin=new Padding(0,6,10,6)},0,row);
+            _fields.Controls.Add(new Label {Text=text,AutoSize=true,ForeColor=RecorderUi.Text,Anchor=AnchorStyles.Left,Margin=new Padding(0,6,10,6)},0,row);
             control.Dock=DockStyle.Fill;control.Margin=new Padding(0,4,0,4);
             _fields.Controls.Add(control,1,row);
         }

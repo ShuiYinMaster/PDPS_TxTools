@@ -1,63 +1,27 @@
-﻿# MechArena — Process Simulate Mech Arena / 机械对战
+# MechArena · 机器人大作战
 
-A mech-arena demonstration module hosted inside Process Simulate.
+在 Tecnomatix Process Simulate 2402 中，从第一人称视角对抗当前工程里可见的机器人。打开含机器人的工程，在 TxTools 功能区选择「机器人竞技场」，点击「开始对战」，再点击主 3D 视口。HTML 面板显示生命、分数、用时和敌方血量。
 
-一个基于 Tecnomatix Process Simulate 2402 的射击小游戏。玩家在场景原点操控一个绿色方块，
-对抗场内所有 TxRobot —— 机器人通过关节 Sin 波挥舞进行攻击，>=3 台时自动合体成 Boss。
-
-## 文件结构
-
-```
-TxTools.MechArena/
-├── MechArenaCommand.cs      # Ribbon 命令入口（TxButtonCommand）
-├── MechArenaForm.cs         # 主窗体 + 键盘输入 + 状态显示
-├── MechArenaEngine.cs       # 游戏引擎 + 玩家 + 子弹 + 敌方机器人 + Boss 阵型
-└── MechArenaHelpers.cs      # 几何工厂 + 机器人关节赋值三重防御
-```
-
-## 操作
-
-| 按键 | 功能 |
+| 操作 | 功能 |
 |---|---|
-| W / A / S / D | XY 平面移动 |
-| Q / E | 上升 / 下降 |
-| Space | 自动锁定最近敌人开火 |
-| Esc | 停止游戏 |
+| 鼠标 | 转动视角，准星标记射击方向 |
+| W / A / S / D | 相对当前朝向前进、横移和后退 |
+| 左键 / 空格 | 射击，按住可连续开火 |
+| Esc | 暂停并释放鼠标，重新点击主 3D 视口继续 |
+| 结束本局 | 返回原视角并清理游戏资源 |
 
-## 潜在需要调整的点
+战败后等待 3 秒会自动准备下一局。机器人数量达到 3 台时会启用首领阵型。
 
-1. **`TxColor(r, g, b)` 构造签名**  
-   若报错，可能是 `TxColor(byte, byte, byte)` 或需要 alpha 参数，看编译错自行调。
+对战期间，鼠标移动和按键由游戏接管。场景拾取、框选、拖拽和滚轮操作在暂停或结束本局后恢复。
 
-2. **`TxJoint.CurrentValue` 赋值**  
-   `MechArenaHelpers.MechArenaRobotHelper.SetJointValues` 有三重降级，
-   跑一遍看哪条路生效 —— 直接把 `Console.WriteLine` 或
-   `TxApplication.SystemRootContext.WriteLine` 打到日志确认。
+## 产线游览
 
-3. **`Robot.TCPF`**  
-   如果场景里机器人未装工具，TCPF 可能为 null，`GetAttackTip()` 已回退到基座。
+点击面板里的「产线游览」，再点击主 3D 视口。TxTools 功能区也提供「产线游览」命令。游览从当前视口关注点附近开始，鼠标转动视角，W / A / S / D 移动，Esc 暂停，点击「结束游览」还原原视角。游览只控制视口相机，适用于没有机器人的工程。
 
-4. **`comp.EndModelingScope()`**  
-   SnakeGame 经验：可省略。反射调不到就跳过。
+## 干涉集
 
-5. **速度/幅度/半径**  
-   `MechArenaEngine.cs` 顶部常量区一键调优。
+每局建立临时干涉集。检测侧为玩家体和飞行中的子弹，目标侧为存活机器人。子弹每帧分段推进，每段直接查询该集的两侧对象。机器人只有在攻击阶段与玩家体发生干涉时才造成伤害。退出时会清理临时干涉集和几何，并恢复相机及机器人。
 
-## 已知限制
+镜头的场景 Z 坐标固定为 1700 mm。玩家碰撞体为 760 × 760 × 1450 mm，顶部低于镜头 250 mm，并在查询完成后隐藏。子弹接近镜头时隐藏弹迹，离开近距离区域后显示低亮度小点。
 
-- 每颗子弹独立 `TxComponent`，产量大时会影响性能。若卡顿，可加子弹池
-  （预建 N 个组件循环复用，仅改位置）。
-- 输入捕获必须窗体获焦，PS 3D 视图无法直接接收 WASD。
-- Boss 阵型只做了"血量翻倍 + 相位错开 120°"，没做本体位置调整。
-  想更 dramatic 可以在 `BossFormation.TryActivate` 里改机器人 `AbsoluteLocation`
-  排成三角形围绕原点（注意 Dispose 时恢复）。
-
-## 界面与构建
-
-本模块随 `TxTools.csproj` 构建。环境与注册方式见 [项目 README](../README.md)。
-
-## 撤销与恢复（2026-10-07）
-
-游戏的实体、机器人驱动与清理是实时场景操作，退出会尝试恢复原始姿态、位置及相机。一局游戏不能视作普通的一步撤销；运行期间与退出后的工程撤销栈需实机验收。
-
-详见 [统一撤销与恢复说明](../docs/undo-safety.md)。
+模块随 TxTools 构建，环境和注册方式见 [项目 README](../README.md)。实机场景操作和撤销范围见 [统一撤销与恢复说明](../docs/undo-safety.md)。

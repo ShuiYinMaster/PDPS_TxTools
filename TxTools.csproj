@@ -387,12 +387,17 @@
     </Compile>
     <Compile Include="AutoFance\FenceBuilderForm.Drawing.cs">
       <DependentUpon>FenceBuilderForm.cs</DependentUpon>
+      <SubType>Form</SubType>
     </Compile>
     <Compile Include="AutoFance\FenceDesign.cs" />
     <Compile Include="AutoFance\FenceDoubleGate.cs" />
-    <Compile Include="AutoFance\FenceDoubleGateForm.cs" />
+    <Compile Include="AutoFance\FenceDoubleGateForm.cs">
+      <SubType>Form</SubType>
+    </Compile>
     <Compile Include="AutoFance\FenceDxfReader.cs" />
-    <Compile Include="AutoFance\FenceEditForm.cs" />
+    <Compile Include="AutoFance\FenceEditForm.cs">
+      <SubType>Form</SubType>
+    </Compile>
     <Compile Include="AutoFance\FenceGeometryBuilder.cs" />
     <Compile Include="AutoFance\FenceLayoutPlanner.cs" />
     <Compile Include="AutoFance\FenceParameters.cs" />
@@ -419,13 +424,6 @@
     <Compile Include="AutoPath\WeldOrderOptimizer.cs" />
     <Compile Include="AutoPath\WeldPathPlanner.cs" />
     <Compile Include="AutoRecorder\AutoRecorderCmd.cs" />
-    <Compile Include="AutoRecorder\AutoRecorderForm.Web.cs">
-      <DependentUpon>AutoRecorderForm.cs</DependentUpon>
-    </Compile>
-    <Compile Include="AutoRecorder\CameraShotEditor.Web.cs">
-      <DependentUpon>CameraShotEditor.cs</DependentUpon>
-    </Compile>
-    <Compile Include="AutoRecorder\RecorderWebField.cs" />
     <Compile Include="AutoRecorder\AutoRecorderForm.cs">
       <SubType>Form</SubType>
     </Compile>
@@ -448,6 +446,7 @@
     <Compile Include="AutoRecorder\RecordingSettingsDialog.cs">
       <SubType>Form</SubType>
     </Compile>
+    <Compile Include="AutoRecorder\RecorderUi.cs" />
     <Compile Include="LibPathSync\LibPathTargets.cs" />
     <Compile Include="LibPathSync\SyncLibPathCommand.cs" />
     <Compile Include="LibPathSync\SyncToSelectedComponentCommand.cs" />
@@ -459,6 +458,7 @@
     </Compile>
     <Compile Include="LineToSolid\LineToSolidForm.Drawing.cs">
       <DependentUpon>LineToSolidForm.cs</DependentUpon>
+      <SubType>Form</SubType>
     </Compile>
     <Compile Include="LineToSolid\PolylineReader.cs" />
     <Compile Include="MechArena\MechArenaCommand.cs" />
@@ -467,6 +467,7 @@
       <SubType>Form</SubType>
     </Compile>
     <Compile Include="MechArena\MechArenaHelpers.cs" />
+    <Compile Include="MechArena\MechArenaViewportInput.cs" />
     <Compile Include="RobotBaseChecker\RobotBaseCheckerCommand.cs" />
     <Compile Include="RobotBaseChecker\RobotBaseCheckerForm.cs">
       <SubType>Form</SubType>
@@ -607,15 +608,7 @@
       <SubType>Form</SubType>
     </Compile>
     <EmbeddedResource Include="LinkageKinematics\Workbench.html" />
-    <EmbeddedResource Include="AutoRecorder\UI\Recorder.html">
-      <LogicalName>TxTools.AutoRecorder.Recorder.html</LogicalName>
-    </EmbeddedResource>
-    <EmbeddedResource Include="AutoRecorder\UI\Recorder.css">
-      <LogicalName>TxTools.AutoRecorder.Recorder.css</LogicalName>
-    </EmbeddedResource>
-    <EmbeddedResource Include="AutoRecorder\UI\Recorder.js">
-      <LogicalName>TxTools.AutoRecorder.Recorder.js</LogicalName>
-    </EmbeddedResource>
+    <EmbeddedResource Include="MechArena\Arena.html" />
     <EmbeddedResource Include="LinkageKinematics\Workbench.js" />
     <EmbeddedResource Include="LinkageKinematics\Solver.js" />
     <EmbeddedResource Include="LinkageKinematics\Plan.js" />
