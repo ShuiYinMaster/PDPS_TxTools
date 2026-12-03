@@ -141,6 +141,11 @@ namespace TxTools.ExportByColor
         }
         public static Mesh Read(string path,string source)
         {
+            return Read(path, source, out _);
+        }
+
+        internal static Mesh Read(string path, string source, out byte[] sourceHash)
+        {
             using(var r=new BinaryReader(File.OpenRead(path))) {
                 string magic=Encoding.ASCII.GetString(r.ReadBytes(8)); uint version=r.ReadUInt32();
                 bool rgba=magic=="JTMESH02"&&version==2;
@@ -149,6 +154,7 @@ namespace TxTools.ExportByColor
                 using(var h=SHA256.Create())using(var s=File.OpenRead(source))actual=h.ComputeHash(s);
                 if(expected.Length!=32)throw new InvalidDataException("摘要截断");
                 for(int i=0;i<32;i++)if(expected[i]!=actual[i])throw new InvalidDataException("JT 文件已变化或网格来源不匹配");
+                sourceHash = expected;
                 uint nv=r.ReadUInt32(),nf=r.ReadUInt32();
                 if(nv==0||nf==0||nv>int.MaxValue||nf>int.MaxValue||r.BaseStream.Length!=52L+nv*12L+nf*(rgba?32L:31L))
                     throw new InvalidDataException("JT 网格数量或长度无效：顶点=" + nv + "，三角面=" + nf);
@@ -168,6 +174,11 @@ namespace TxTools.ExportByColor
         }
         public static void Place(Mesh mesh,double[] m)
         {
+            Place(mesh,m,1,default);
+        }
+
+        internal static void Place(Mesh mesh,double[] m,double scale,System.Threading.CancellationToken cancellation)
+        {
             if(m==null||m.Length!=16)throw new ArgumentException("放置矩阵需 16 项");
             foreach(double v in m)if(double.IsNaN(v)||double.IsInfinity(v))throw new ArgumentException("放置矩阵非有限");
             if(Math.Abs(m[3])+Math.Abs(m[7])+Math.Abs(m[11])+Math.Abs(m[15]-1)>1e-8)throw new ArgumentException("非仿射放置矩阵");
@@ -176,11 +187,15 @@ namespace TxTools.ExportByColor
                 if(Math.Abs(dot-(i==j?1:0))>1e-5)throw new ArgumentException("放置矩阵暂仅支持刚体变换");
             }
             double det=m[0]*(m[5]*m[10]-m[6]*m[9])-m[1]*(m[4]*m[10]-m[6]*m[8])+m[2]*(m[4]*m[9]-m[5]*m[8]);
-            foreach(var p in mesh.Vertices) {
-                double x=p[0],y=p[1],z=p[2];
+            for(int i=0;i<mesh.Vertices.Count;i++) {
+                if((i&4095)==0)cancellation.ThrowIfCancellationRequested();
+                var p=mesh.Vertices[i];
+                double x=p[0]*scale,y=p[1]*scale,z=p[2]*scale;
                 for(int k=0;k<3;k++)p[k]=Finite((float)(x*m[k]+y*m[4+k]+z*m[8+k]+m[12+k]));
             }
-            foreach(var f in mesh.Faces) {
+            for(int i=0;i<mesh.Faces.Count;i++) {
+                if((i&4095)==0)cancellation.ThrowIfCancellationRequested();
+                var f=mesh.Faces[i];
                 double x=f.Normal[0],y=f.Normal[1],z=f.Normal[2];
                 for(int k=0;k<3;k++)f.Normal[k]=Finite((float)(x*m[k]+y*m[4+k]+z*m[8+k]));
                 // A reflection reverses the geometric winding, but the outward normal

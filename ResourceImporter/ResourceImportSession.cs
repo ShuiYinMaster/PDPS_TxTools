@@ -90,6 +90,7 @@ namespace TxTools.ResourceImporter
                 item.Warnings = Array.Empty<string>();
             }
             EnsureDocument();
+            var target = SelectedCompoundResource();
             var entries = PlanBatch(items, cancel);
             int completed = items.Count - entries.Count;
             var progressGate = new object();
@@ -111,7 +112,12 @@ namespace TxTools.ResourceImporter
                 cancel.ThrowIfCancellationRequested();
                 EnsureDocument();
                 var converted = entries.Where(entry => entry.StagedPackage != null).ToArray();
-                if (converted.Length != 0) ImportConverted(converted, sceneProgress);
+                if (converted.Length != 0)
+                {
+                    if (target != null && !target.IsValid())
+                        throw new InvalidOperationException("所选复合资源已失效，请重新选取后再导入。");
+                    ImportConverted(converted, target, sceneProgress);
+                }
             }
             catch (Exception error)
             {
@@ -126,6 +132,15 @@ namespace TxTools.ResourceImporter
             {
                 foreach (var entry in entries) CleanStage(entry);
             }
+        }
+
+        private static TxCompoundResource SelectedCompoundResource()
+        {
+            var selection = TxApplication.ActiveSelection?.GetItems();
+            if (selection == null) return null;
+            var targets = selection.OfType<TxCompoundResource>().Take(2).ToArray();
+            if (targets.Length > 1) throw new InvalidOperationException("请在 PS 树中只选择一个作为导入目标的复合资源。");
+            return targets.FirstOrDefault();
         }
 
         private List<BatchEntry> PlanBatch(IReadOnlyList<ResourceImportItem> items, CancellationToken cancel)
@@ -156,7 +171,7 @@ namespace TxTools.ResourceImporter
             return entries;
         }
 
-        private void ImportConverted(BatchEntry[] converted, Action<string> progress)
+        private void ImportConverted(BatchEntry[] converted, TxCompoundResource target, Action<string> progress)
         {
             progress("准备 COJT · " + converted.Length + " 个文件");
             var ready = new List<BatchEntry>(converted.Length);
@@ -186,6 +201,19 @@ namespace TxTools.ResourceImporter
                     ready[index].Item.SceneWriteAttempted = true;
                 }, allowRoot: true);
 
+                if (target != null)
+                {
+                    progress("移动到复合资源 · " + target.Name);
+                    for (int i = 0; i < loaded.Length; i++)
+                    {
+                        undo.EnsureDocument();
+                        var result = loaded[i];
+                        if (result.Instance == null || result.Error != null) continue;
+                        try { MoveInto(target, result.Instance); }
+                        catch (Exception error) { ready[i].Item.Error = "移动到复合资源失败：" + error.GetBaseException().Message; }
+                    }
+                }
+
                 progress("统一校验 · " + ready.Count + " 个资源");
                 for (int i = 0; i < ready.Count; i++)
                 {
@@ -195,11 +223,27 @@ namespace TxTools.ResourceImporter
                     {
                         ComponentIO.VerifyLoadedCojt(loaded[i], entry.Destination, Library);
                         VerifyPrototype(entry, loaded[i].Instance);
-                        entry.Item.Imported = true;
+                        if (entry.Item.Error == null && target != null && SceneAccess.Parent(loaded[i].Instance)?.Id != target.Id)
+                            throw new IOException("导入实例的父级与所选复合资源不一致。");
+                        entry.Item.Imported = entry.Item.Error == null;
                     }
-                    catch (Exception error) { entry.Item.Error = error.GetBaseException().Message; }
+                    catch (Exception error)
+                    {
+                        string detail = error.GetBaseException().Message;
+                        entry.Item.Error = entry.Item.Error == null ? detail : entry.Item.Error + Environment.NewLine + detail;
+                    }
                 }
             }
+        }
+
+        private static void MoveInto(TxCompoundResource target, ITxObject instance)
+        {
+            if (SceneAccess.Parent(instance)?.Id == target.Id) return;
+            var located = instance as ITxLocatableObject;
+            var world = located == null ? null : TxMath.WorldValues(located.AbsoluteLocation);
+            target.AddObject(instance);
+            if (world != null && !world.SequenceEqual(TxMath.WorldValues(located.AbsoluteLocation)))
+                located.AbsoluteLocation = TxMath.FromWorldValues(world);
         }
 
         private static void CleanStage(BatchEntry entry)

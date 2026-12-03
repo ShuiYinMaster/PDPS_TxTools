@@ -229,7 +229,10 @@ namespace TxTools.CatiaPartTree.Conversion
                 {
                     if (cgr || objFile != null || meshFile != null || meshHash != null)
                         throw new ArgumentException("STEP 网格参数不能与其他几何输入模式同时使用。");
-                    scene = StepMeshReader.Read(stepMesh, Path.GetFileNameWithoutExtension(args[1]), Path.GetFullPath(args[0]), args[2]);
+                    scene = StepMeshReader.Read(stepMesh, Path.GetFileNameWithoutExtension(args[1]), Path.GetFullPath(args[0]), args[2],
+                        out int skippedStepFaces);
+                    if (skippedStepFaces != 0)
+                        Console.WriteLine("STEP-WARNING 已忽略 " + skippedStepFaces + " 个无效或退化三角面。");
                 }
                 else if (cgr)
                 {
@@ -241,7 +244,8 @@ namespace TxTools.CatiaPartTree.Conversion
                         digest = BitConverter.ToString(sha.ComputeHash(data)).Replace("-", "").ToLowerInvariant();
                     if (digest != args[2]) throw new IOException("CGR 在转换前发生变化。");
                     string name = Path.GetFileNameWithoutExtension(source);
-                    var mesh = ReadCgr(data, name, source, digest);
+                    var mesh = ReadCgr(data, name, source, digest, out string warning);
+                    if (warning != null) Console.WriteLine("JT-WARNING " + warning);
                     scene = new SourceMeshScene { name = name, sourceFile = source, sourceSha256 = digest, shapes = new[] { mesh } };
                 }
                 else if (objFile != null) scene = ObjScene(objFile, args[0], args[2]);
@@ -286,14 +290,15 @@ namespace TxTools.CatiaPartTree.Conversion
             catch (Exception ex) { Console.Error.WriteLine(ex.Message); return 1; }
         }
 
-        private static MeshShape ReadCgr(byte[] data, string name, string source, string digest)
+        private static MeshShape ReadCgr(byte[] data, string name, string source, string digest, out string warning)
         {
             if (data.Length >= 8 && Encoding.ASCII.GetString(data, 0, 8) == "V5_CFV3\0")
-                return Cfv3MeshReader.Read(data, name, source, digest);
+                return Cfv3MeshReader.Read(data, name, source, digest, out warning);
             byte[] graph = NativeCadReader.CgrSceneGraph(data);
-            return graph.Length > 0 && graph[0] == 0x62
-                ? Cfv3MeshReader.ReadCompactCgr(graph, name, source, digest)
-                : NativeCadReader.MeshFromGraph(graph, name, "source/1", source, digest);
+            if (graph.Length > 0 && graph[0] == 0x62)
+                return Cfv3MeshReader.ReadCompactCgr(graph, name, source, digest, out warning);
+            warning = null;
+            return NativeCadReader.MeshFromGraph(graph, name, "source/1", source, digest);
         }
 
         private static SourceMeshScene ReadAssembly(string manifest, string source, string digest, bool skipHidden)
@@ -348,10 +353,20 @@ namespace TxTools.CatiaPartTree.Conversion
                             throw new IOException("CATPart 文件与装配索引不一致：" + path);
                     }
                     else if (step)
-                        meshes = StepMeshReader.Read(path, name, source, digest).shapes;
+                    {
+                        meshes = ReadStepDefinition(path, name, source, digest, out string stepIssue, out int skippedFaces);
+                        if (skippedFaces != 0)
+                            Console.WriteLine(warningPrefix + name + "：已忽略 " + skippedFaces + " 个无效或退化三角面。");
+                        if (stepIssue != null)
+                            skippedRepresentations.Add(path, (name, 0, stepIssue));
+                    }
                     else
                     {
-                        try { meshes = ReadRepresentation(path, name, source, digest, skipHidden); }
+                        try
+                        {
+                            meshes = ReadRepresentation(path, name, source, digest, skipHidden, out string warning);
+                            if (warning != null) Console.WriteLine(warningPrefix + name + "：" + warning);
+                        }
                         catch (Exception error) when (threeDXml && (error is InvalidDataException ||
                             error is NotSupportedException || error is InvalidOperationException ||
                             error is XmlException || error is FormatException || error is OverflowException))
@@ -381,7 +396,7 @@ namespace TxTools.CatiaPartTree.Conversion
             }
             if (SourceDigest.Hash(source) != digest) throw new IOException("装配源文件在转换期间发生变化。");
             foreach (var skipped in skippedRepresentations.Values)
-                Console.WriteLine("3DXML-WARNING 已跳过 " + skipped.Name + "（" + skipped.Count + " 个实例）：" + skipped.Reason);
+                Console.WriteLine(warningPrefix + "已跳过 " + skipped.Name + "（" + skipped.Count + " 个实例）：" + skipped.Reason);
             if (shapes.Count == 0) throw new InvalidDataException("装配没有可写入 JT 的面几何。");
             if (removed != 0) Console.WriteLine(warningPrefix + "已清理 " + removed + " 个在源网格或 JT 精度下退化的三角面。");
             return new SourceMeshScene { name = Path.GetFileNameWithoutExtension(source), sourceFile = source,
@@ -411,10 +426,20 @@ namespace TxTools.CatiaPartTree.Conversion
                     if (nativeProduct)
                         meshes = SourceMeshScene.ReadPart(path).shapes;
                     else if (step)
-                        meshes = StepMeshReader.Read(path, name, source, digest).shapes;
+                    {
+                        meshes = ReadStepDefinition(path, name, source, digest, out string stepIssue, out int skippedFaces);
+                        if (skippedFaces != 0)
+                            Console.WriteLine(warningPrefix + name + "：已忽略 " + skippedFaces + " 个无效或退化三角面。");
+                        if (stepIssue != null)
+                            skippedRepresentations.Add(path, (name, 0, stepIssue));
+                    }
                     else
                     {
-                        try { meshes = ReadRepresentation(path, name, source, digest, skipHidden); }
+                        try
+                        {
+                            meshes = ReadRepresentation(path, name, source, digest, skipHidden, out string warning);
+                            if (warning != null) Console.WriteLine(warningPrefix + name + "：" + warning);
+                        }
                         catch (Exception error) when (threeDXml && (error is InvalidDataException ||
                             error is NotSupportedException || error is InvalidOperationException ||
                             error is XmlException || error is FormatException || error is OverflowException))
@@ -454,20 +479,40 @@ namespace TxTools.CatiaPartTree.Conversion
             }
             if (SourceDigest.Hash(source) != digest) throw new IOException("装配源文件在转换期间发生变化。");
             foreach (var skipped in skippedRepresentations.Values)
-                Console.WriteLine("3DXML-WARNING 已跳过 " + skipped.Name + "（" + skipped.Count + " 个实例）：" + skipped.Reason);
+                Console.WriteLine(warningPrefix + "已跳过 " + skipped.Name + "（" + skipped.Count + " 个实例）：" + skipped.Reason);
             if (shapes.Count == 0) throw new InvalidDataException("装配没有可写入 JT 的面几何。");
             if (removed != 0) Console.WriteLine(warningPrefix + "已清理 " + removed + " 个在装配坐标或 JT 精度下退化的三角面。");
             return new SourceMeshScene { name = Path.GetFileNameWithoutExtension(source), sourceFile = source,
                 sourceSha256 = digest, shapes = shapes.ToArray(), structure = structure.Root, partShapes = partShapes.ToArray() };
         }
 
-        private static MeshShape[] ReadRepresentation(string path, string name, string source, string digest, bool skipHidden)
+        private static MeshShape[] ReadStepDefinition(string path, string name, string source, string digest,
+            out string issue, out int skippedFaces)
+        {
+            issue = null;
+            skippedFaces = 0;
+            try
+            {
+                return StepMeshReader.Read(path, name, source, digest, out skippedFaces).shapes;
+            }
+            catch (Exception error) when (!(error is OperationCanceledException) && !(error is OutOfMemoryException))
+            {
+                string message = error.GetBaseException().Message;
+                issue = (string.IsNullOrWhiteSpace(message) ? error.GetType().Name : message)
+                    .Replace('\r', ' ').Replace('\n', ' ');
+                return Array.Empty<MeshShape>();
+            }
+        }
+
+        private static MeshShape[] ReadRepresentation(string path, string name, string source, string digest, bool skipHidden,
+            out string warning)
         {
             var header = new byte[8];
             using (var file = File.OpenRead(path)) file.Read(header, 0, header.Length);
             string magic = Encoding.ASCII.GetString(header);
             if (magic == "V5_CFV2\0" || magic == "V5_CFV3\0")
-                return new[] { ReadCgr(File.ReadAllBytes(path), name, source, digest) };
+                return new[] { ReadCgr(File.ReadAllBytes(path), name, source, digest, out warning) };
+            warning = null;
             return ThreeDRepMeshReader.Read(path, name, source, digest, skipHidden);
         }
     }

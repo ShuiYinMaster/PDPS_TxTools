@@ -11,7 +11,7 @@ namespace TxTools.ExportByColor
         private const string DecoderName = "TxTools.JtDecoder.exe";
         private const string WorkerName = "TxTools.JtCgrWorker.exe";
 
-        internal static string ResolveDecoder(Assembly assembly)
+        internal static string ResolveDecoder(Assembly assembly, bool requireCgrWorker = true)
         {
             Uri original;
             string originalPath = Uri.TryCreate(assembly.CodeBase, UriKind.Absolute, out original) && original.IsFile
@@ -25,9 +25,9 @@ namespace TxTools.ExportByColor
                 string worker = Path.Combine(runtime, WorkerName);
                 bool hasDecoder = File.Exists(decoder);
                 bool hasWorker = File.Exists(worker);
-                if (hasDecoder && hasWorker) return decoder;
+                if (hasDecoder && (!requireCgrWorker || hasWorker)) return decoder;
                 if (requirement == null)
-                    requirement = !hasDecoder && !hasWorker ? runtime + "（缺少两个工作进程）" : hasDecoder ? worker : decoder;
+                    requirement = requireCgrWorker && !hasDecoder && !hasWorker ? runtime + "（缺少两个工作进程）" : hasDecoder ? worker : decoder;
             }
             throw new FileNotFoundException("JT 转换组件缺失。请使用同一构建的 TxTools.dll 和 JtDirectCs 目录。缺项：" + (requirement ?? "找不到插件部署目录"));
         }

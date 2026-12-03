@@ -20,6 +20,8 @@ namespace TxTools.Common
         {
             if (obj != null) _objects.Add(obj.Id);
         }
+
+        internal bool Contains(ITxObject obj) => obj != null && _objects.Contains(obj.Id);
         /// <summary>只登记本次新建的容器，复用的建模资源不能传入。</summary>
         public void AddNewContainer(ITxObject container)
         {

@@ -510,7 +510,14 @@ namespace TxTools.CatiaPartTree.Ps
                         throw new IOException(string.IsNullOrWhiteSpace(stderr.Result)
                             ? "转换程序未产出 JT（退出码 " + process.ExitCode + "）"
                             : stderr.Result.Trim());
-                    package.Warning = stderr.Result.Trim();
+                    const string cgrWarningPrefix = "JT-WARNING ";
+                    const string assemblyWarningPrefix = "3DXML-WARNING ";
+                    var warnings = stdout.Result.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries)
+                        .Where(line => line.StartsWith(cgrWarningPrefix, StringComparison.Ordinal) ||
+                            line.StartsWith(assemblyWarningPrefix, StringComparison.Ordinal))
+                        .Select(line => line.Substring(line.IndexOf(' ') + 1));
+                    package.Warning = string.Join(Environment.NewLine,
+                        new[] { stderr.Result.Trim() }.Concat(warnings).Where(line => line.Length != 0));
                     diagnostics.Complete("JT 已生成：" + package.Jt);
                 }
                 catch (Exception error) { diagnostics.Failure(error); throw; }

@@ -4,7 +4,7 @@
  <ItemGroup><Reference Include="System"/><Reference Include="System.Core"/><Reference Include="System.Numerics"/><Reference Include="System.IO.Compression"/><Reference Include="SharpCompress"><HintPath>$(TxToolsJtDependenciesDir)SharpCompress.dll</HintPath></Reference><Compile Include="Program.cs"/><Compile Include="Vendor\**\*.cs" Exclude="Vendor\obj\**;Vendor\bin\**;Vendor\Properties\AssemblyInfo.cs"/></ItemGroup>
  <ItemGroup><Reference Include="System.Xml"/><Reference Include="$(TxToolsJtDependenciesDir)System.*.dll"/><Reference Include="$(TxToolsJtDependenciesDir)Microsoft.Bcl.AsyncInterfaces.dll"/></ItemGroup>
  <ItemGroup><Content Include="LICENSE.JTReader;THIRD-PARTY-NOTICES.txt"><CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory></Content></ItemGroup>
- <ItemGroup><Compile Include="Program9.cs"/></ItemGroup>
+ <ItemGroup><Compile Include="Program9.cs"/><Compile Include="ProductTree.cs"/></ItemGroup>
  <PropertyGroup><Prefer32Bit>false</Prefer32Bit></PropertyGroup>
  <Import Project="$(MSBuildToolsPath)\Microsoft.CSharp.targets"/>
 </Project>

@@ -69,6 +69,9 @@ namespace TxTools.CatiaPartTree.Conversion
             private int _position, _end, _bitsLeft, _expanded;
             private uint _word;
             private int _leafCount, _faceCount, _emptyLeafCount;
+            private bool _packedStateLost;
+            private int _skippedMeshLeaves, _skippedAuxiliarySections;
+            private string _firstLeafIssue;
 
             internal Reader(byte[] data, bool packed) { _data = data; _packed = packed; _end = data.Length; }
 
@@ -105,7 +108,7 @@ namespace TxTools.CatiaPartTree.Conversion
                 return value;
             }
 
-            internal MeshShape Read(string name, string source, string hash)
+            internal MeshShape Read(string name, string source, string hash, out string warning)
             {
                 var root = Node(0);
                 int remaining = _end - _position;
@@ -140,9 +143,16 @@ namespace TxTools.CatiaPartTree.Conversion
                     foreach (var child in node.Children) Append(child, frame, depth + 1);
                 }
                 Append(root, null, 0);
+                string issue = LeafIssueDetails();
                 if (triangles.Count == 0)
+                {
+                    if (_skippedMeshLeaves != 0)
+                        throw new NotSupportedException("CFV3 网格未完整解码，无法确认是否有可转换的三角面。" + issue);
                     throw new NotSupportedException("CFV3 表示中没有可转换的三角面（叶=" + _leafCount +
-                        "，面=" + _faceCount + "，空叶=" + _emptyLeafCount + "）");
+                        "，面=" + _faceCount + "，空叶=" + _emptyLeafCount + "）" +
+                        (issue == null ? "" : "。" + issue));
+                }
+                warning = issue == null ? null : "CFV3 仅导出已解码的面几何。" + issue;
                 var result = new MeshShape { name = name, instanceId = "source/1", sourceFile = source, sourceSha256 = hash,
                     vertices = vertices.ToArray(), triangles = triangles.ToArray(), rgb = colors.ToArray(), normals = normals.ToArray(),
                     nativeNormalBindings = normals.All(value => value != null) };
@@ -150,6 +160,22 @@ namespace TxTools.CatiaPartTree.Conversion
                 result.FillMissingNormals();
                 return result;
             }
+
+            private string LeafIssueDetails()
+            {
+                if (_firstLeafIssue == null) return null;
+                return "跳过辅助区 " + _skippedAuxiliarySections +
+                    " 个、网格叶 " + _skippedMeshLeaves + " 个。首个问题：" + _firstLeafIssue;
+            }
+
+            private void RecordLeafIssue(Exception error)
+            {
+                if (_firstLeafIssue == null) _firstLeafIssue = error.Message;
+                if (_packed) _packedStateLost = true;
+            }
+
+            private static bool IsLeafFormatError(Exception error) =>
+                error is InvalidDataException || error is NotSupportedException || error is OverflowException;
 
             private SceneNode Node(int depth)
             {
@@ -283,107 +309,99 @@ namespace TxTools.CatiaPartTree.Conversion
                 if (Byte() != 0xff) throw new NotSupportedException("CFV3 网格叶头未适配");
                 int end = checked(start + 1 + (int)UInt32());
                 int sceneEnd = _end;
-                if (end > sceneEnd || end - _position < 43) throw new InvalidDataException("CFV3 网格叶范围无效");
+                if (end > sceneEnd || end < _position) throw new InvalidDataException("CFV3 网格叶范围无效");
                 _end = end;
+                MeshShape mesh = null;
+                // A leaf's byte envelope can be traversed without consuming packed bits.
+                // Later packed leaves depend on the previous index stream, so only their
+                // envelopes and scene references remain readable after losing that state.
+                if (_packedStateLost) _skippedMeshLeaves++;
+                else
+                {
+                    try { mesh = ReadLeaf(); }
+                    catch (Exception error) when (IsLeafFormatError(error))
+                    {
+                        _skippedMeshLeaves++;
+                        RecordLeafIssue(error);
+                    }
+                }
+                _position = end;
+                _end = sceneEnd;
+                Count(); // SurfacicReps pick offset.
+                return mesh;
+            }
+
+            private MeshShape ReadLeaf()
+            {
+                var mesh = ReadLeafFaces(out int vertexCount, out int indexWidth);
+                try
+                {
+                    if (_packed) ReadLineDomains(vertexCount, indexWidth);
+                    else if (_position < _end && Byte() != 1)
+                        throw new NotSupportedException("CFV3 网格叶附加数据未适配");
+                }
+                catch (Exception error) when (IsLeafFormatError(error))
+                {
+                    _skippedAuxiliarySections++;
+                    RecordLeafIssue(error);
+                }
+                return mesh;
+            }
+
+            private MeshShape ReadLeafFaces(out int vertexCount, out int indexWidth)
+            {
+                Need(43);
                 Skip(35);
                 if (Byte() != 0xff || Byte() != 0xff) throw new NotSupportedException("CFV3 网格叶标志未适配");
                 byte variant = Byte();
                 if ((variant != 0 && variant != 2) || Byte() != 0 || Byte() != 1)
                     throw new NotSupportedException("CFV3 网格叶类型未适配：" + variant);
                 int nv = Count(), nn = Count();
-                if (nv < 3 || nv > (end - _position) * 4L || nn > (end - _position) * 2L)
+                if (nv < 3 || nv > (_end - _position) * 4L || nn > (_end - _position) * 2L)
                     throw new InvalidDataException("CFV3 顶点或法向数量无效");
                 if (Byte() != 0 || Byte() != 0 || Byte() != 0) throw new NotSupportedException("CFV3 顶点前缀未适配");
                 int raw = _packed ? Bits(1) : Byte();
                 if (raw > 1) throw new NotSupportedException("CGR 顶点编码标志未适配");
                 var points = Coordinates(nv, raw != 0);
                 var vertexNormals = Normals(nn, !_packed && variant == 0);
-                if (Float() < 0 || Byte() != 0) throw new InvalidDataException("CFV3 图元过渡无效");
+                if (Float() < 0) throw new InvalidDataException("CFV3 图元过渡无效");
+                int width = 0;
+                if (_packed)
+                    for (int n = nv; n > 0; n >>= 1) width++;
+                else width = nv > 65535 ? 24 : nv > 255 ? 16 : 8;
+                vertexCount = nv;
+                indexWidth = width;
+
+                int alternateDomains = _packed ? Count() : Byte();
+                if (!_packed && alternateDomains != 0) throw new InvalidDataException("CFV3 图元过渡无效");
+                Need(alternateDomains);
+                for (int i = 0; i < alternateDomains; i++)
+                {
+                    // Alternate meshes precede the primary face domains and share the index bit stream.
+                    ReadFaceDomain(nv, width, out _, keepFaces: false);
+                    Skip(sizeof(float)); // Per-alternate parameter.
+                    ReadFaceColor();
+                }
                 byte transition = Byte();
                 if (transition < 1 || transition > 5 || Byte() != 2 || Byte() != 10)
                     throw new NotSupportedException("CGR 图元布局未适配");
                 int domains = Count();
                 Need(domains);
-                int width = 0;
-                if (_packed)
-                    for (int n = nv; n > 0; n >>= 1) width++;
-                else width = nv > 65535 ? 24 : nv > 255 ? 16 : 8;
-
-                var groups = new List<List<int[]>>();
-                var domainNormals = new List<double[]>();
+                var groups = new List<int[]>[domains];
+                var domainNormals = new double[domains][];
                 for (int i = 0; i < domains; i++)
                 {
-                    if (Byte() != 1) throw new NotSupportedException("CFV3 图元标志未适配");
-                    byte flags = Byte();
-                    // 0x40 is an empty face domain with an index count of zero and a style record.
-                    if (flags < (_packed ? 0x40 : 0x41) || flags > 0x4f)
-                        throw new NotSupportedException("CFV3 图元类型未适配：" + flags.ToString("X2"));
-                    int singles = (flags & 1) == 0 ? 0 : Count();
-                    int strips = (flags & 2) == 0 ? 0 : Count();
-                    int fans = (flags & 4) == 0 ? 0 : Count();
-                    int total = Count();
-                    var normal = (flags & 8) == 0 ? null : Unit(Float(), Float(), Float());
-                    if (total * (long)width > (_end - _position) * 8L + _bitsLeft ||
-                        singles * 3L + 3L * (strips + (long)fans) > total)
-                        throw new InvalidDataException("CFV3 图元计数无效");
-                    var lengths = new int[checked(strips + fans)];
-                    long consumed = singles * 3L;
-                    for (int j = 0; j < lengths.Length; j++)
-                    {
-                        lengths[j] = _packed ? Bits(width) : Count();
-                        if (lengths[j] < 3) throw new InvalidDataException("CFV3 三角条带过短");
-                        consumed += lengths[j];
-                    }
-                    if (total != consumed) throw new InvalidDataException("CFV3 三角索引计数不一致");
-                    var faces = new List<int[]>();
-                    int Index()
-                    {
-                        int index;
-                        if (_packed) index = Bits(width);
-                        else
-                        {
-                            index = Byte();
-                            for (int k = 8; k < width; k += 8) index = index << 8 | Byte();
-                        }
-                        if (index >= nv) throw new InvalidDataException("CFV3 三角索引超出顶点范围");
-                        return index;
-                    }
-                    for (int j = 0; j < singles; j++) faces.Add(new[] { Index(), Index(), Index() });
-                    for (int j = 0; j < lengths.Length; j++)
-                    {
-                        int a = Index(), b = Index();
-                        for (int k = 2; k < lengths[j]; k++)
-                        {
-                            int c = Index();
-                            faces.Add(j < strips && (k & 1) != 0 ? new[] { b, a, c } : new[] { a, b, c });
-                            if (j < strips) a = b;
-                            b = c;
-                        }
-                    }
-                    groups.Add(faces);
-                    domainNormals.Add(normal);
+                    groups[i] = ReadFaceDomain(nv, width, out domainNormals[i]);
+                    _faceCount += groups[i].Count;
                 }
-                _faceCount += groups.Sum(faces => faces.Count);
                 var vertices = new List<double[]>();
                 var normals = new List<double[]>();
                 var triangles = new List<int[]>();
                 var colors = new List<byte[]>();
                 var byCorner = new Dictionary<(int Point, int NormalDomain), int>();
-                for (int i = 0; i < groups.Count; i++)
+                for (int i = 0; i < groups.Length; i++)
                 {
-                    int styleStart = _position;
-                    byte style = Byte();
-                    if ((style != 0x20 && style != 0x30 && style != 0xa0 && style != 0xb0) ||
-                        Byte() != 4 || Byte() != 4 || Byte() != 255)
-                        throw new NotSupportedException("CFV3 面颜色布局未适配：" + style.ToString("X2") +
-                            "（offset=" + styleStart + "）");
-                    byte opacity = Byte();
-                    // 0xA0 repeats the same record layout with a non-opaque value;
-                    // the JT mesh stores RGB only, so opacity is ignored like 0xB0.
-                    if (style != 0xa0 && style != 0xb0 && opacity != 255)
-                        throw new NotSupportedException("CFV3 面颜色的透明度布局未适配");
-                    byte b = Byte(), g = Byte(), r = Byte();
-                    var color = new[] { r, g, b };
+                    var color = ReadFaceColor();
                     var normal = domainNormals[i];
                     foreach (var face in groups[i])
                     {
@@ -406,20 +424,85 @@ namespace TxTools.CatiaPartTree.Conversion
                         colors.Add(color);
                     }
                 }
-                if (_packed) ReadLineDomains(nv, width);
-                else if (_position < end)
-                {
-                    if (Byte() != 1) throw new NotSupportedException("CFV3 网格叶附加数据未适配");
-                    _position = end;
-                }
-                _end = sceneEnd;
-                Count(); // SurfacicReps pick offset.
                 if (triangles.Count == 0) { _emptyLeafCount++; return null; }
                 var leaf = new MeshShape { instanceId = "leaf", vertices = vertices.ToArray(),
                     triangles = triangles.ToArray(), rgb = colors.ToArray(), normals = normals.ToArray() };
                 var filtered = leaf.RemoveDegenerateTriangles();
                 if (filtered == null) _emptyLeafCount++;
                 return filtered;
+            }
+
+            private List<int[]> ReadFaceDomain(int vertexCount, int width, out double[] normal, bool keepFaces = true)
+            {
+                if (Byte() != 1) throw new NotSupportedException("CFV3 图元标志未适配");
+                byte flags = Byte();
+                // 0x40 is an empty face domain with an index count of zero and a style record.
+                if (flags < (_packed ? 0x40 : 0x41) || flags > 0x4f)
+                    throw new NotSupportedException("CFV3 图元类型未适配：" + flags.ToString("X2"));
+                int singles = (flags & 1) == 0 ? 0 : Count();
+                int strips = (flags & 2) == 0 ? 0 : Count();
+                int fans = (flags & 4) == 0 ? 0 : Count();
+                int total = Count();
+                normal = (flags & 8) == 0 ? null : Unit(Float(), Float(), Float());
+                if (total * (long)width > (_end - _position) * 8L + _bitsLeft ||
+                    singles * 3L + 3L * (strips + (long)fans) > total)
+                    throw new InvalidDataException("CFV3 图元计数无效");
+                var lengths = new int[checked(strips + fans)];
+                long consumed = singles * 3L;
+                for (int j = 0; j < lengths.Length; j++)
+                {
+                    lengths[j] = _packed ? Bits(width) : Count();
+                    if (lengths[j] < 3) throw new InvalidDataException("CFV3 三角条带过短");
+                    consumed += lengths[j];
+                }
+                if (total != consumed) throw new InvalidDataException("CFV3 三角索引计数不一致");
+                int Index()
+                {
+                    int index;
+                    if (_packed) index = Bits(width);
+                    else
+                    {
+                        index = Byte();
+                        for (int k = 8; k < width; k += 8) index = index << 8 | Byte();
+                    }
+                    if (index >= vertexCount) throw new InvalidDataException("CFV3 三角索引超出顶点范围");
+                    return index;
+                }
+                if (!keepFaces)
+                {
+                    for (int j = 0; j < total; j++) Index();
+                    return null;
+                }
+                var faces = new List<int[]>();
+                for (int j = 0; j < singles; j++) faces.Add(new[] { Index(), Index(), Index() });
+                for (int j = 0; j < lengths.Length; j++)
+                {
+                    int a = Index(), b = Index();
+                    for (int k = 2; k < lengths[j]; k++)
+                    {
+                        int c = Index();
+                        faces.Add(j < strips && (k & 1) != 0 ? new[] { b, a, c } : new[] { a, b, c });
+                        if (j < strips) a = b;
+                        b = c;
+                    }
+                }
+                return faces;
+            }
+
+            private byte[] ReadFaceColor()
+            {
+                int styleStart = _position;
+                byte style = Byte();
+                if ((style != 0x20 && style != 0x30 && style != 0xa0 && style != 0xb0) ||
+                    Byte() != 4 || Byte() != 4 || Byte() != 255)
+                    throw new NotSupportedException("CFV3 面颜色布局未适配：" + style.ToString("X2") +
+                        "（offset=" + styleStart + "）");
+                byte opacity = Byte();
+                // The JT mesh stores RGB only; 0xA0 and 0xB0 may carry a non-opaque value.
+                if (style != 0xa0 && style != 0xb0 && opacity != 255)
+                    throw new NotSupportedException("CFV3 面颜色的透明度布局未适配");
+                byte b = Byte(), g = Byte(), r = Byte();
+                return new[] { r, g, b };
             }
 
             private void ReadLineDomains(int vertexCount, int indexWidth)
@@ -439,6 +522,14 @@ namespace TxTools.CatiaPartTree.Conversion
                             int points = Count();
                             if (Byte() != 1) throw new NotSupportedException("CFV3 轮廓线坐标布局未适配（offset=" + (_position - 1) + "）");
                             Skip(checked(points * 3 * sizeof(float)));
+                            continue;
+                        }
+                        if (kind == 5)
+                        {
+                            // A point primitive stores XYZ directly and consumes no packed indices.
+                            if (Byte() != 8 || Byte() != 1)
+                                throw new NotSupportedException("CFV3 点记录布局未适配（offset=" + (_position - 1) + "）");
+                            Skip(3 * sizeof(float));
                             continue;
                         }
                         if (kind != 2) throw new NotSupportedException("CFV3 轮廓线类型未适配：" + kind +
@@ -529,16 +620,16 @@ namespace TxTools.CatiaPartTree.Conversion
             }
         }
 
-        internal static MeshShape Read(byte[] data, string name, string source, string digest)
+        internal static MeshShape Read(byte[] data, string name, string source, string digest, out string warning)
         {
             if (data.Length < 80 || Encoding.ASCII.GetString(data, 0, 8) != "V5_CFV3\0")
                 throw new InvalidDataException("输入不是 V5_CFV3 CGR");
-            return new Reader(Skeleton(data), true).Read(name, source, digest);
+            return new Reader(Skeleton(data), true).Read(name, source, digest, out warning);
         }
 
-        internal static MeshShape ReadCompactCgr(byte[] graph, string name, string source, string digest)
+        internal static MeshShape ReadCompactCgr(byte[] graph, string name, string source, string digest, out string warning)
         {
-            return new Reader(graph, false).Read(name, source, digest);
+            return new Reader(graph, false).Read(name, source, digest, out warning);
         }
     }
 }

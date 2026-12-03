@@ -189,7 +189,35 @@ namespace TxTools.ResourceImporter
             {
                 var groups = candidates.GroupBy(pair => pair.Value.StepDefinition).ToArray();
                 var meshable = groups.Where(group => group.First().Value.ConversionIssue == null).Select(group => group.Key).ToArray();
-                if (meshable.Length != 0) StepSource.PrepareMeshes(file, meshable, workspace, cancel, skipHidden);
+                if (meshable.Length != 0)
+                {
+                    try { StepSource.PrepareMeshes(file, meshable, workspace, cancel, skipHidden); }
+                    catch (Exception error) when (!(error is OperationCanceledException) && !(error is OutOfMemoryException))
+                    {
+                        warnings.Add("STEP 网格批量读取失败，改为逐零件读取：" + error.GetBaseException().Message);
+                        int consecutive = 0;
+                        foreach (string definition in meshable)
+                        {
+                            cancel.ThrowIfCancellationRequested();
+                            string mesh = Path.Combine(workspace, definition + ".mesh");
+                            if (File.Exists(mesh) || File.Exists(Path.ChangeExtension(mesh, ".error"))) continue;
+                            try
+                            {
+                                StepSource.PrepareMeshes(file, new[] { definition }, workspace, cancel, skipHidden);
+                                consecutive = 0;
+                            }
+                            catch (Exception single) when (!(single is OperationCanceledException) && !(single is OutOfMemoryException))
+                            {
+                                warnings.Add("STEP 零件 " + definition + " 读取器失败：" + single.GetBaseException().Message);
+                                if (++consecutive >= 3)
+                                {
+                                    warnings.Add("STEP 读取器连续失败，停止逐零件重试。");
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
                 foreach (var group in groups)
                 {
                     cancel.ThrowIfCancellationRequested();

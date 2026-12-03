@@ -588,12 +588,17 @@ namespace TxTools.CatiaPartTree.Conversion
                     rounded=new MeshShape{name=mesh.name,instanceId=mesh.instanceId,sourceFile=mesh.sourceFile,sourceSha256=mesh.sourceSha256,
                         vertices=mesh.vertices.Select(v=>v.Select(x=>(double)F(x)).ToArray()).ToArray(),triangles=mesh.triangles,rgb=mesh.rgb,normals=mesh.normals};
                     rounded=CompactRecords(rounded);
-                    rounded.Validate(); // reject triangles that collapse after float32 storage
+                    // One CAD face can collapse below JT's float32 resolution.
+                    // Drop only that triangle; the remaining part still exports.
+                    var filtered=rounded.RemoveDegenerateTriangles();
+                    if(filtered==null)continue;
+                    rounded=filtered;
+                    rounded.Validate();
                     roundedCache.Add(mesh,rounded);
                 }
-                foreach(var group in Enumerable.Range(0,mesh.triangles.Length).GroupBy(i=>BitConverter.ToString(mesh.rgb[i])))
+                foreach(var group in Enumerable.Range(0,rounded.triangles.Length).GroupBy(i=>BitConverter.ToString(rounded.rgb[i])))
                 {
-                    var p=new Piece{Mesh=rounded,Faces=group.ToArray(),Color=mesh.rgb[group.First()]};
+                    var p=new Piece{Mesh=rounded,Faces=group.ToArray(),Color=rounded.rgb[group.First()]};
                     pieces.Add(p);part.Pieces.Add(p);
                 }
             }

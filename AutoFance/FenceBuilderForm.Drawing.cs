@@ -14,6 +14,10 @@ namespace TxTools.FenceBuilder
         private readonly List<FencePath> _drawingPaths = new List<FencePath>();
         private FencePath _drawingPath;
         private FenceParameters _loadedDrawingParameters;
+        private TxComponent _drawingTarget;
+        private FenceDesign _originalDrawing;
+        private TxTransformation _drawingTargetPose;
+        private bool _drawingParametersChanged;
         private readonly Timer _drawingTimer = new Timer { Interval = 80 };
         private TabPage _drawingPage;
         private TabControl _sourceTabs;
@@ -31,6 +35,7 @@ namespace TxTools.FenceBuilder
         private bool _drawingActive, _drawingDirty, _drawingFrameInvalid, _drawingPressed;
         private IDisposable _drawingEscape;
         private bool _previewErrorLogged;
+        private FenceEditForm _fenceEditor;
 
         private bool DrawingTabSelected => _sourceTabs.SelectedTab == _drawingPage;
 
@@ -75,17 +80,21 @@ namespace TxTools.FenceBuilder
             _drawingStatus = new Label { Dock = DockStyle.Top, Height = 36, TextAlign = ContentAlignment.MiddleLeft };
             AddDrawingRow(rows, _drawingStatus);
 
-            var saved = new TableLayoutPanel { Dock = DockStyle.Top, Height = 31, ColumnCount = 3, RowCount = 1 };
+            var saved = new TableLayoutPanel { Dock = DockStyle.Top, Height = 31, ColumnCount = 4, RowCount = 1 };
             saved.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             saved.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            saved.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             saved.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             saved.Controls.Add(new Label { Text = "已有围栏", AutoSize = true, Anchor = AnchorStyles.Left }, 0, 0);
             _savedFence = new TxObjEditBoxCtrl { Dock = DockStyle.Fill, Font = _baseFont, ListenToPick = true, AccessibleName = "选择已有围栏" };
             PickFocus.Wire(_savedFence);
             saved.Controls.Add(_savedFence, 1, 0);
-            _loadFence = NewFlatButton("载入路径", 86);
+            _loadFence = NewFlatButton("编辑路径", 86);
             _loadFence.Click += (s, e) => LoadDrawing();
             saved.Controls.Add(_loadFence, 2, 0);
+            var edit = NewFlatButton("编辑网片/门…", 100);
+            edit.Click += (s, e) => OpenFenceEditor();
+            saved.Controls.Add(edit, 3, 0);
             AddDrawingRow(rows, saved);
 
             _drawingTimer.Tick += UpdateDrawingPreview;
@@ -113,6 +122,84 @@ namespace TxTools.FenceBuilder
             int index = table.RowCount++;
             table.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             table.Controls.Add(control, 0, index);
+        }
+
+        private void OpenFenceEditor()
+        {
+            if (_fenceEditor != null && !_fenceEditor.IsDisposed)
+            {
+                _fenceEditor.Activate();
+                return;
+            }
+            StopDrawing();
+            RemoveDrawingPreview();
+            _drawingDirty = false;
+            var editor = new FenceEditForm(BeginFromPost, OnFencePanelEdited, TrackFenceReplacement, Log);
+            _fenceEditor = editor;
+            void SuspendDraftPickers(bool suspended)
+            {
+                PickFocus.SetSuspended(_drawingFrame, suspended);
+                PickFocus.SetSuspended(_savedFence, suspended);
+                PickFocus.SetSuspended(_baselineGrid, suspended);
+            }
+            SuspendDraftPickers(true);
+            _fenceEditor.FormClosed += (s, e) =>
+            {
+                _fenceEditor = null;
+                SuspendDraftPickers(false);
+                if (!IsDisposed && !Disposing)
+                    UpdateDrawingControls(editor.SceneEdited ? "修改已应用到原围栏，可在 PS 中撤销。" : null);
+            };
+            UpdateDrawingControls("正在编辑原围栏。移动、删除和门设置会直接生效。");
+            editor.Show(this);
+        }
+
+        private void OnFencePanelEdited(FencePanelEdit panel)
+        {
+            if (panel != null && _lastBatch != null && panel.Solids.Any(_lastBatch.Contains))
+                foreach (TxSolid solid in panel.Solids) _lastBatch.Add(solid);
+        }
+
+        private Action<IEnumerable<ITxObject>> TrackFenceReplacement(IEnumerable<ITxObject> originals)
+        {
+            var batch = _lastBatch;
+            if (batch == null || !originals.All(batch.Contains)) return null;
+            return created =>
+            {
+                foreach (var item in created)
+                {
+                    if (item is TxGroup) batch.AddNewContainer(item);
+                    else batch.Add(item);
+                }
+            };
+        }
+
+        private void BeginFromPost(TxSolid post)
+        {
+            if (!FencePanelEdit.TryPost(post, out _, out TxVector point))
+                throw new InvalidOperationException("所选立柱已不可用，请重新拾取。");
+            if (_drawingDocument != null && !DrawingDocumentIsCurrent()) ClearDrawing();
+            var owner = FencePanelEdit.ComponentOf(post);
+            if (owner == null) throw new InvalidOperationException("无法确定立柱所属的围栏资源。");
+            if (_drawingPaths.Count > 0 && owner.Id != _drawingTarget?.Id)
+                throw new InvalidOperationException("请先完成或清除当前路径草稿，再从这根立柱续画。");
+            if (_drawingTarget == null)
+            {
+                var design = FenceDesign.ReadSource(owner) == null ? null : FenceDesign.Load(owner);
+                if (design != null && Math.Abs(design.Paths[0].Nodes[0].Z - point.Z) > 0.01)
+                    throw new InvalidOperationException("所选立柱与原围栏路径标高不同。");
+                BindDrawingTarget(owner, design);
+            }
+            if (_drawingPaths.Any(path => path.CanBuild) && Math.Abs(_drawingZ - point.Z) > 0.01)
+                throw new InvalidOperationException("立柱与当前草稿标高不同，请先生成或清空草稿。");
+            BreakDrawing();
+            if (_drawingDocument == null) BindDrawingDocument();
+            _drawingZ = point.Z;
+            _drawingPath = new FencePath { StartPost = post };
+            _drawingPath.Nodes.Add(new FencePathNode(Guid.NewGuid(), point));
+            _drawingPaths.Add(_drawingPath);
+            _sourceTabs.SelectedTab = _drawingPage;
+            BeginInvoke((MethodInvoker)(() => { if (!IsDisposed && !_drawingActive) StartDrawing(); }));
         }
 
         private static FlowLayoutPanel DrawingButtons() => new FlowLayoutPanel
@@ -144,13 +231,16 @@ namespace TxTools.FenceBuilder
         {
             try
             {
+                _fenceEditor?.Close();
                 if (_drawingDocument != null && !DrawingDocumentIsCurrent()) ClearDrawing();
-                if (_drawingFrameInvalid && _drawingPaths.Count == 0)
+                if (_drawingFrameInvalid && _drawingPaths.Count == 0 && _drawingTarget == null)
                     throw new InvalidOperationException("请重新拾取有效的参考坐标系。");
-                if (_drawingPaths.Count == 0)
+                if (_drawingPaths.Count == 0 && _drawingTarget == null)
                     _drawingZ = _drawingFrame.GetLocation()?.Translation.Z ?? 0;
                 if (!FenceDesign.IsFinite(_drawingZ)) throw new InvalidOperationException("绘制标高无效。");
                 if (_drawingDocument == null) BindDrawingDocument();
+                if (!ViewportDrawing.TryBegin(this))
+                    throw new InvalidOperationException("请先完成另一个工具中的视口绘制。");
                 _drawingActive = true;
                 PickFocus.SetSuspended(_drawingFrame, true);
                 PickFocus.SetSuspended(_savedFence, true);
@@ -181,6 +271,7 @@ namespace TxTools.FenceBuilder
                 TxGraphicViewer.MouseDoubleClick -= OnDrawingDoubleClick;
                 _drawingEscape?.Dispose();
                 _drawingEscape = null;
+                ViewportDrawing.End(this);
                 PickFocus.SetSuspended(_drawingFrame, false);
                 PickFocus.SetSuspended(_savedFence, false);
                 PickFocus.SetSuspended(_baselineGrid, false);
@@ -220,6 +311,10 @@ namespace TxTools.FenceBuilder
             _drawingPaths.Clear();
             _drawingPath = null;
             _loadedDrawingParameters = null;
+            _originalDrawing = null;
+            _drawingTarget = null;
+            _drawingTargetPose = null;
+            _drawingParametersChanged = false;
             _drawingDocument = null;
             _drawingViewer = null;
             _previewErrorLogged = false;
@@ -302,7 +397,7 @@ namespace TxTools.FenceBuilder
             _drawingDirty = true;
             try
             {
-                TxVector point = DrawingPoint();
+                TxVector point = DrawingPoint(out TxSolid startPost);
                 if (point == null)
                 {
                     UpdateDrawingControls("当前位置无法投影到绘制标高，请旋转视角后再选点。");
@@ -315,7 +410,8 @@ namespace TxTools.FenceBuilder
                 }
                 if (_drawingPath == null)
                 {
-                    _drawingPath = new FencePath();
+                    if (startPost != null && _drawingPaths.Count == 0) _drawingZ = point.Z;
+                    _drawingPath = new FencePath { StartPost = startPost };
                     _drawingPaths.Add(_drawingPath);
                 }
                 _drawingPath.Nodes.Add(new FencePathNode(Guid.NewGuid(), point));
@@ -370,10 +466,18 @@ namespace TxTools.FenceBuilder
             base.OnKeyDown(e);
         }
 
-        private TxVector DrawingPoint()
+        private TxVector DrawingPoint(out TxSolid startPost)
         {
+            startPost = null;
             if (!_drawingActive || !_drawingPixel.HasValue || _drawingViewer == null) return null;
-            TxVector point = FenceViewport.PointOnGround(_drawingViewer, _drawingPixel.Value, _drawingZ, _drawingSnap.Checked);
+            if (_drawingPath == null && _drawingSnap.Checked)
+            {
+                TxVector center = FencePanelEdit.PickPost(_drawingViewer, _drawingPixel.Value, out startPost);
+                if (center != null && (_drawingPaths.Count == 0 || Math.Abs(center.Z - _drawingZ) <= 0.01) &&
+                    (_drawingTarget == null || FencePanelEdit.ComponentOf(startPost)?.Id == _drawingTarget.Id)) return center;
+                startPost = null;
+            }
+            TxVector point = ViewportDrawing.PointOnGround(_drawingViewer, _drawingPixel.Value, _drawingZ, _drawingSnap.Checked);
             if (point == null || !_drawingOrthogonal.Checked || _drawingPath == null) return point;
             FencePathNode last = _drawingPath.Nodes.Last();
             return Math.Abs(point.X - last.X) >= Math.Abs(point.Y - last.Y)
@@ -398,8 +502,19 @@ namespace TxTools.FenceBuilder
 
         private List<BaseSegmentChain> DrawingChains(TxVector candidate)
         {
-            return _drawingPaths.Select(path => FenceDesign.CreateChain(path.Nodes, _drawingZ, path.IsClosed,
-                path == _drawingPath ? candidate : null)).ToList();
+            var chains = new List<BaseSegmentChain>(_drawingPaths.Count);
+            foreach (FencePath path in _drawingPaths)
+            {
+                var chain = FenceDesign.CreateChain(path.Nodes, _drawingZ, path.IsClosed, path == _drawingPath ? candidate : null);
+                if (path.StartPost != null)
+                {
+                    TxVector start = path.Nodes[0].Point();
+                    chain.ReuseStartPost = path.StartPost.IsValid() && FencePanelEdit.TryPost(path.StartPost, out _, out TxVector post) &&
+                        FencePanelEdit.Length(start, post) <= 0.01 && Math.Abs(start.Z - post.Z) <= 0.01;
+                }
+                chains.Add(chain);
+            }
+            return chains;
         }
 
         private void UpdateDrawingPreview(object sender, EventArgs e)
@@ -412,12 +527,12 @@ namespace TxTools.FenceBuilder
                 UpdateDrawingControls("工程已切换。请在当前工程重新开始绘制。");
                 return;
             }
-            if (!DrawingTabSelected || !_drawingDirty) return;
+            if (_fenceEditor != null || !DrawingTabSelected || !_drawingDirty) return;
             _drawingDirty = false;
             try
             {
                 var parameters = DrawingParameters();
-                TxVector candidate = DrawingPoint();
+                TxVector candidate = DrawingPoint(out _);
                 var chains = DrawingChains(candidate);
                 var startPoints = _drawingPaths.Select(path => path.Nodes[0].Point()).ToList();
                 if (_drawingPath == null && candidate != null) startPoints.Add(candidate);
@@ -460,6 +575,9 @@ namespace TxTools.FenceBuilder
             if (_drawingActive)
                 return _drawingPath == null ? "在 PS 三维视口任意位置左键选取新起点。"
                     : "继续左键选点，Esc 断开另起，双击或点击完成本次绘制。";
+            if (_drawingTarget != null)
+                return HasDrawingChanges() ? "已修改路径。点击「更新已有围栏」应用到当前资源。"
+                    : "正在编辑已有围栏路径，可继续绘制或撤销路径末点。";
             if (_drawingPaths.Count == 0) return "选定标高后开始绘制，可直接在当前工程的空白处落点。";
             return "可继续绘制或生成新围栏，每条路径至少需要两个节点。";
         }
@@ -468,19 +586,22 @@ namespace TxTools.FenceBuilder
         {
             if (_drawingStatus == null || _loadFence == null) return;
             bool hasPaths = _drawingPaths.Count > 0;
+            bool editingPath = _drawingTarget != null;
+            bool editingParts = _fenceEditor != null;
             FencePath lastPath = _drawingPath ?? _drawingPaths.LastOrDefault();
-            _drawingFrame.Enabled = !_drawingActive && !hasPaths;
-            _startDrawing.Enabled = !_drawingActive && (!_drawingFrameInvalid || hasPaths);
+            _drawingFrame.Enabled = !editingParts && !editingPath && !_drawingActive && !hasPaths;
+            _startDrawing.Enabled = !editingParts && !_drawingActive && (!_drawingFrameInvalid || hasPaths || editingPath);
             _startDrawing.Text = !hasPaths ? "开始绘制" : _drawingPath == null ? "绘制新路径" : "继续绘制";
-            _undoNode.Enabled = hasPaths;
+            _undoNode.Enabled = !editingParts && hasPaths;
             _breakDrawing.Enabled = _drawingActive && _drawingPath != null;
             _finishDrawing.Enabled = _drawingActive;
-            _closePath.Enabled = lastPath?.Nodes.Count >= 3;
+            _closePath.Enabled = !editingParts && lastPath?.Nodes.Count >= 3;
             _closePath.Text = lastPath?.IsClosed == true ? "打开闭环" : "闭合路径";
-            _clearDrawing.Enabled = _drawingActive || hasPaths;
-            _savedFence.Enabled = _loadFence.Enabled = !_drawingActive;
-            _btnGenerate.Text = DrawingTabSelected ? "生成新围栏" : "生成围栏";
-            _btnGenerate.Enabled = !DrawingTabSelected || (!_drawingActive && _drawingPaths.Any(path => path.CanBuild));
+            _clearDrawing.Text = editingPath ? "退出路径编辑" : "清空草稿";
+            _clearDrawing.Enabled = !editingParts && (_drawingActive || hasPaths || editingPath);
+            _savedFence.Enabled = _loadFence.Enabled = !editingParts && !_drawingActive;
+            _btnGenerate.Text = !DrawingTabSelected ? "生成围栏" : editingPath ? "更新已有围栏" : "生成新围栏";
+            _btnGenerate.Enabled = !editingParts && (!DrawingTabSelected || (!_drawingActive && HasDrawingChanges()));
             _drawingStatus.Text = message ?? DrawingInstruction();
         }
 
@@ -489,22 +610,47 @@ namespace TxTools.FenceBuilder
             try
             {
                 var design = FenceDesign.Load(_savedFence.Object);
+                if (HasDrawingChanges()) throw new InvalidOperationException("请先提交或清除当前草稿，再编辑另一条路径。");
                 ClearDrawing();
-                BindDrawingDocument();
-                _drawingPaths.AddRange(design.Paths);
+                BindDrawingTarget(design.Owner, design);
                 _drawingPath = _drawingPaths.Last().IsClosed ? null : _drawingPaths.Last();
-                _drawingZ = _drawingPaths[0].Nodes[0].Z;
-                _loadedDrawingParameters = design.Parameters;
+                _savedFence.Object = design.Owner;
                 _savedFence.LoseFocus();
                 _drawingDirty = true;
-                UpdateDrawingControls("已载入路径和参数，可以继续绘制或生成新围栏。");
+                UpdateDrawingControls($"正在编辑「{design.Owner.Name}」的路径。修改后点击「更新已有围栏」。");
             }
             catch (Exception ex) { UpdateDrawingControls("载入失败。" + ex.Message); }
         }
 
+        private void BindDrawingTarget(TxComponent owner, FenceDesign design)
+        {
+            var pose = design?.OwnerPose ?? new TxTransformation(owner.AbsoluteLocation);
+            BindDrawingDocument();
+            _drawingTarget = owner;
+            _drawingTargetPose = pose;
+            _originalDrawing = design;
+            _loadedDrawingParameters = design?.Parameters;
+            if (design == null) return;
+            _drawingZ = design.Paths[0].Nodes[0].Z;
+            _drawingPaths.AddRange(design.Paths.Select(path => new FencePath
+            {
+                Nodes = new List<FencePathNode>(path.Nodes), IsClosed = path.IsClosed,
+                StartPost = path.StartPost, StartPostId = path.StartPostId
+            }));
+        }
+
+        private bool HasDrawingChanges()
+        {
+            var paths = _drawingPaths.Where(path => path.CanBuild).ToList();
+            if (paths.Count == 0) return false;
+            if (_originalDrawing == null || _drawingParametersChanged || paths.Count != _originalDrawing.Paths.Count) return true;
+            return paths.Where((path, i) => path.IsClosed != _originalDrawing.Paths[i].IsClosed ||
+                !path.Nodes.Select(node => node.Id).SequenceEqual(_originalDrawing.Paths[i].Nodes.Select(node => node.Id))).Any();
+        }
+
         private void GenerateDrawing()
         {
-            if (_drawingActive || !_drawingPaths.Any(path => path.CanBuild)) return;
+            if (_drawingActive || !HasDrawingChanges()) return;
             if (!DrawingDocumentIsCurrent())
             {
                 ClearDrawing();
@@ -518,6 +664,14 @@ namespace TxTools.FenceBuilder
                 return;
             }
             var chains = DrawingChains(null);
+            for (int i = 0; i < chains.Count; i++)
+            {
+                if (_drawingPaths[i].CanBuild && (_drawingPaths[i].StartPost != null || _drawingPaths[i].StartPostId != null) && !chains[i].ReuseStartPost)
+                {
+                    UpdateDrawingControls("续画起点的原立柱已移动或删除，请撤销该路径后重新拾取。");
+                    return;
+                }
+            }
             if (chains.SelectMany(chain => chain.Segments).Any(segment => !UsableSegment(segment.Start, segment.End, parameters)))
             {
                 UpdateDrawingControls("路径含有太短的区段，请调整参数或撤销末点。");
@@ -530,6 +684,11 @@ namespace TxTools.FenceBuilder
             try
             {
                 FenceLayout layout = FenceLayoutPlanner.PlanDrawing(chains, _drawingZ, parameters, Log);
+                if (_drawingTarget != null)
+                {
+                    ApplyDrawingChanges(layout, parameters);
+                    return;
+                }
                 var build = new BuildResult();
                 batch = new SceneCreationBatch();
                 using (var undo = SceneUndoScope.Begin(_drawingDocument, "生成绘制围栏"))
@@ -543,16 +702,11 @@ namespace TxTools.FenceBuilder
                         }
                         finally
                         {
-                            foreach (var solid in build.CreatedSolids) batch.Add(solid);
-                            foreach (var group in build.PanelGroups) batch.AddNewContainer(group);
-                            foreach (var group in build.PostGroups) batch.AddNewContainer(group);
+                            TrackDrawingBuild(batch, build);
                             batch.AddNewContainer(build.Container);
                         }
                         undo.EnsureDocument();
-                        int expectedBaseplates = parameters.BaseplateMode == BaseplateMode.WithBaseplate ? layout.Posts.Count : 0;
-                        if (build.Container == null || build.PostCount != layout.Posts.Count ||
-                            build.FrameRailCount != layout.Panels.Count * 4 || build.BaseplateCount != expectedBaseplates ||
-                            build.MeshPanelCount != layout.Panels.Count)
+                        if (build.Container == null || !CompleteDrawingBuild(layout, parameters, build))
                             throw new InvalidOperationException("围栏实体未全部生成。");
                         FenceDesign.Save(build.Container, _drawingPaths, parameters);
                     }
@@ -573,14 +727,80 @@ namespace TxTools.FenceBuilder
             catch (Exception ex)
             {
                 _drawingDirty = true;
-                Log("[绘制] 生成失败：" + ex.Message);
+                Log("[绘制] " + ex);
                 if (batch != null && batch.Count > 0 && DrawingDocumentIsCurrent())
                 {
                     _lastBatch = batch;
                     UpdateDrawingControls("生成失败，仍有生成物。可用「清理上次生成」移除。");
                 }
-                else UpdateDrawingControls("生成失败，路径草稿仍可调整。详情见日志。");
+                else UpdateDrawingControls((_drawingTarget == null ? "生成失败。" : "更新失败。") + ex.Message);
             }
         }
+
+        private void ApplyDrawingChanges(FenceLayout layout, FenceParameters parameters)
+        {
+            var owner = _drawingTarget;
+            if (!owner.IsValid() || FenceDesign.ReadSource(owner) != _originalDrawing?.Source)
+                throw new InvalidOperationException("该围栏路径已在场景中变更，请退出后重新编辑。");
+            var pose = owner.AbsoluteLocation;
+            foreach (var probe in new[] { new TxVector(), new TxVector(1000, 0, 0), new TxVector(0, 0, 1000) })
+            {
+                var before = _drawingTargetPose.Transform(probe);
+                var now = pose.Transform(probe);
+                if (FencePanelEdit.Length(before, now) > 0.01 || Math.Abs(before.Z - now.Z) > 0.01)
+                    throw new InvalidOperationException("原围栏资源已移动，请退出后重新编辑路径。");
+            }
+
+            var anchors = _drawingPaths.Where(path => path.CanBuild && path.StartPost != null).Select(path => path.StartPost).ToList();
+            var change = new FencePathUpdate(owner, _originalDrawing, layout, parameters, anchors, Log);
+            var anchor = anchors.FirstOrDefault(post => _lastBatch?.Contains(post) == true);
+            var track = change.Removed.Count > 0 ? TrackFenceReplacement(change.Removed) :
+                anchor == null ? null : TrackFenceReplacement(new[] { anchor });
+            var batch = new SceneCreationBatch();
+            var build = new BuildResult();
+            bool removed = false;
+            using (var undo = SceneUndoScope.Begin(_drawingDocument, "更新已有围栏"))
+            {
+                try
+                {
+                    try { FenceGeometryBuilder.Build(change.Added, parameters, Log, build, true, owner); }
+                    finally { TrackDrawingBuild(batch, build); }
+                    undo.EnsureDocument();
+                    if (!CompleteDrawingBuild(change.Added, parameters, build))
+                        throw new InvalidOperationException("更新所需的网片或立柱未完整生成。");
+                    foreach (var part in change.Removed)
+                    {
+                        undo.EnsureDocument();
+                        part.Delete();
+                        removed = true;
+                    }
+                    FenceDesign.Save(owner, _drawingPaths, parameters);
+                    foreach (var group in change.Groups) FencePanelEdit.RemoveEmptyGroup(group, Log);
+                }
+                catch (Exception ex)
+                {
+                    if (!removed && batch.Count > 0 && DrawingDocumentIsCurrent()) batch.RemoveCreated(Log);
+                    if (removed || batch.Count > 0)
+                        throw new InvalidOperationException("原资源已部分更新，可在 PS 中撤销本次更新。", ex);
+                    throw;
+                }
+            }
+
+            track?.Invoke(build.CreatedSolids.Cast<ITxObject>().Concat(build.PanelGroups).Concat(build.PostGroups));
+            ClearDrawing();
+            _savedFence.Object = owner;
+            UpdateDrawingControls($"已更新「{owner.Name}」，修改已应用到原围栏，可在 PS 中撤销。");
+        }
+
+        private static void TrackDrawingBuild(SceneCreationBatch batch, BuildResult build)
+        {
+            foreach (var solid in build.CreatedSolids) batch.Add(solid);
+            foreach (var group in build.PanelGroups.Concat(build.PostGroups)) batch.AddNewContainer(group);
+        }
+
+        private static bool CompleteDrawingBuild(FenceLayout layout, FenceParameters parameters, BuildResult build) =>
+            build.PostCount == layout.Posts.Count && build.FrameRailCount == layout.Panels.Count * 4 &&
+            build.MeshPanelCount == layout.Panels.Count &&
+            build.BaseplateCount == (parameters.BaseplateMode == BaseplateMode.WithBaseplate ? layout.Posts.Count : 0);
     }
 }

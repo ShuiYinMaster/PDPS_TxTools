@@ -36,19 +36,22 @@ namespace TxTools.ExportByColor
             PrepareSurfaces(ref vertices,ref faces,progress,true,false,cancellation:cancellation);
         }
 
-        internal static List<Face> PrepareJtLineFaceWinding(List<float[]> vertices, List<Face> faces, Action<string> progress)
+        internal static List<Face> PrepareJtLineFaceWinding(List<float[]> vertices, List<Face> faces, Action<string> progress,
+            CancellationToken cancellation = default)
         {
             // The decoder emits each JT Shape as a contiguous run with its own indices.
             // Keep the edge graph limited to one Shape and leave coincident sheets separate.
             for (int start = 0; start < faces.Count;)
             {
+                cancellation.ThrowIfCancellationRequested();
                 int surface = faces[start].Surface;
                 int end = start + 1;
                 while (end < faces.Count && faces[end].Surface == surface) end++;
                 if (end - start > 1)
                 {
                     var shape = faces.GetRange(start, end - start);
-                    PrepareSurfaces(ref vertices, ref shape, progress, preserveSurfaces: false, addBackfaces: false, repairJtWinding: true);
+                    PrepareSurfaces(ref vertices, ref shape, progress, preserveSurfaces: false, addBackfaces: false,
+                        repairJtWinding: true, cancellation: cancellation);
                     for (int i = start; i < end; i++) faces[i] = shape[i - start];
                 }
                 start = end;

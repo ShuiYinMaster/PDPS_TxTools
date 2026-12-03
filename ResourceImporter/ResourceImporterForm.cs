@@ -65,7 +65,7 @@ namespace TxTools.ResourceImporter
             _prototype = FormUiKit.MkFuncButton("批量设原型 ▾", FormUiKit.Theme.BtnSecondary);
             _remove = FormUiKit.MkFuncButton("移除", FormUiKit.Theme.BtnMuted);
             _assign = FormUiKit.MkFuncButton("分配到所选目录", FormUiKit.Theme.BtnSecondary);
-            _import = FormUiKit.MkFuncButton("导入根树", FormUiKit.Theme.BtnPrimary);
+            _import = FormUiKit.MkFuncButton("导入资源", FormUiKit.Theme.BtnPrimary);
             _cancel = FormUiKit.MkFuncButton("取消导入", FormUiKit.Theme.BtnMuted);
             _folderSearch = FormUiKit.MkTextBox("", 140);
             _folderSearch.Dock = DockStyle.Fill;

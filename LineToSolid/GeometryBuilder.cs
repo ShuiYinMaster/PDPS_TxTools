@@ -1,7 +1,8 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using Tecnomatix.Engineering;
 using Tecnomatix.Engineering.DataTypes;
+using TxTools.Common;
 
 namespace TxTools.LineToSolid
 {
@@ -46,6 +47,24 @@ namespace TxTools.LineToSolid
         public double BendRadius { get; set; } = 0;
     }
 
+    internal sealed class GeometryPath
+    {
+        internal GeometryPath(List<LineSegment> segments, bool isClosed = false)
+        {
+            Segments = segments;
+            IsClosed = isClosed;
+        }
+
+        internal List<LineSegment> Segments { get; }
+        internal bool IsClosed { get; }
+
+        internal void GetNeighbors(int index, out LineSegment previous, out LineSegment next)
+        {
+            previous = index > 0 ? Segments[index - 1] : IsClosed ? Segments[Segments.Count - 1] : null;
+            next = index + 1 < Segments.Count ? Segments[index + 1] : IsClosed ? Segments[0] : null;
+        }
+    }
+
     /// <summary>
     /// 已验证 PS 2402 API：
     ///   CreateResource / SetModelingScope / EndModeling
@@ -67,16 +86,20 @@ namespace TxTools.LineToSolid
 
         public static BuildResult BuildForSegments(List<LineSegment> segments, GeometryParams p)
         {
-            using (var undoScope = TxTools.Common.SceneUndoScope.Begin("线转实体"))
+            if (segments == null || segments.Count == 0)
+                return new BuildResult { Messages = { "无可用线段" } };
+            return BuildPaths(TxApplication.ActiveDocument,
+                new[] { new GeometryPath(segments) }, p, null);
+        }
+
+        internal static BuildResult BuildPaths(TxDocument doc, IReadOnlyList<GeometryPath> paths,
+            GeometryParams p, SceneCreationBatch batch)
+        {
+            using (var undoScope = SceneUndoScope.Begin(doc, "生成线槽、水管"))
             {
                 var result = new BuildResult();
-                if (segments == null || segments.Count == 0)
-                {
-                    result.Messages.Add("无可用线段"); return result;
-                }
                 if (p == null) { result.Messages.Add("参数为空"); return result; }
 
-                var doc = TxApplication.ActiveDocument;
                 if (doc == null || doc.PhysicalRoot == null)
                 {
                     result.Messages.Add("ActiveDocument 或 PhysicalRoot 不可用"); return result;
@@ -92,67 +115,72 @@ namespace TxTools.LineToSolid
                     result.Messages.Add("Resource 创建失败：" + ex.Message); return result;
                 }
                 if (comp == null) { result.Messages.Add("Resource 创建返回 null"); return result; }
+                batch?.AddNewContainer(comp);
 
                 try
                 {
+                    undoScope.EnsureDocument();
                     if (!comp.CanOpenForModeling)
-                    { result.Messages.Add("CanOpenForModeling=false");
-                    try { ((ITxObject)comp).Delete(); } catch (Exception ex) { result.Messages.Add("清理空容器失败: " + ex.Message); }
-                    return result; }
+                        throw new InvalidOperationException("无法打开新资源进行建模。");
                     comp.SetModelingScope();
                 }
                 catch (Exception ex)
                 {
-                    result.Messages.Add("SetModelingScope 失败：" + ex.Message);
-                    try { ((ITxObject)comp).Delete(); } catch (Exception cleanup) { result.Messages.Add("清理空容器失败: " + cleanup.Message); }
+                    result.Messages.Add("打开建模资源失败：" + ex.Message);
+                    try { undoScope.EnsureDocument(); comp.Delete(); }
+                    catch (Exception cleanup) { result.Messages.Add("清理空容器失败：" + cleanup.Message); }
                     return result;
                 }
 
                 var tc = comp as TxComponent;
                 int idx = 0;
-                int total = segments.Count;
-                foreach (var seg in segments)
+                foreach (var path in paths)
                 {
-                    idx++;
-                    string baseName = string.Format("seg_{0:D4}", idx);
-                    var prev = (idx > 1) ? segments[idx - 2] : null;
-                    var next = (idx < total) ? segments[idx] : null;
-                    try
+                    for (int i = 0; i < path.Segments.Count; i++)
                     {
-                        int created;
-                        if (p.Section == CrossSectionType.Rectangle)
+                        undoScope.EnsureDocument();
+                        var seg = path.Segments[i];
+                        idx++;
+                        string baseName = string.Format("seg_{0:D4}", idx);
+                        path.GetNeighbors(i, out LineSegment prev, out LineSegment next);
+                        try
                         {
-                            double extra = ComputeBoxExtension(seg, next, p.Width);
-                            created = CreateBox(tc, seg, p, baseName, extra) ? 1 : 0;
-                        }
-                        else
-                        {
-                            // 圆柱：考虑相邻段做核减
-                            created = CreateCylinders(tc, seg, prev, next, p, baseName);
-
-                            // 拐角填补：单根用球，多根用同心环
-                            if (p.RoundCornerForCylinder && next != null)
+                            int created;
+                            if (p.Section == CrossSectionType.Rectangle)
                             {
-                                int tCreated;
-                                if (p.PipeCount <= 1)
-                                    tCreated = CreateCornerSpheres(tc, seg, next, p,
-                                        string.Format("corner_{0:D4}", idx));
-                                else
-                                    tCreated = CreateCornerTori(tc, seg, next, p,
-                                        string.Format("corner_{0:D4}", idx));
-                                created += tCreated;
+                                created = CreateBox(tc, seg, next, p, baseName, batch) ? 1 : 0;
+                            }
+                            else
+                            {
+                                // 圆柱：考虑相邻段做核减
+                                created = CreateCylinders(tc, seg, prev, next, p, baseName, batch);
+                            }
+
+                            result.SuccessCount += created;
+                            int expected = p.Section == CrossSectionType.Rectangle ? 1 : Math.Max(1, p.PipeCount);
+                            if (created < expected)
+                            {
+                                result.FailCount++;
+                                result.Messages.Add($"段 {idx}：已生成 {created}/{expected} 个直段实体。");
+                            }
+
+                            if (p.Section == CrossSectionType.Circle && p.RoundCornerForCylinder && next != null)
+                            {
+                                undoScope.EnsureDocument();
+                                string cornerName = $"corner_{idx:D4}";
+                                result.SuccessCount += p.PipeCount <= 1
+                                    ? CreateCornerSpheres(tc, seg, next, p, cornerName, batch)
+                                    : CreateCornerTori(tc, seg, next, p, cornerName, batch);
                             }
                         }
-
-                        if (created > 0) result.SuccessCount += created;
-                        else { result.FailCount++; result.Messages.Add(string.Format("段{0}：未创建", idx)); }
-                    }
-                    catch (Exception ex)
-                    {
-                        result.FailCount++;
-                        result.Messages.Add(string.Format("段{0}：异常 {1}", idx, ex.Message));
+                        catch (Exception ex)
+                        {
+                            result.FailCount++;
+                            result.Messages.Add(string.Format("段{0}：异常 {1}", idx, ex.Message));
+                        }
                     }
                 }
+                undoScope.EnsureDocument();
 
                 // 注意：不调 EndModeling。
                 // EndModeling 要求传 .cojt 路径将 Resource 保存到磁盘，
@@ -212,22 +240,23 @@ namespace TxTools.LineToSolid
             return extra;
         }
 
-        private static bool CreateBox(
-            TxComponent comp, LineSegment seg, GeometryParams p, string name, double extra)
+        internal static TxTransformation PlaceBox(LineSegment seg, LineSegment next, GeometryParams p, out TxVector size)
         {
-            double length = seg.Length + extra;
-            if (length < 1e-6) return false;
+            TxVector direction = seg.Direction;
+            ComputeLocalAxes(direction, out TxVector localX, out TxVector localY);
+            TxVector start = ApplyOffset(seg.Start, localX, localY, p.OffsetX, p.OffsetY);
+            size = new TxVector(p.Width, p.Height, seg.Length + ComputeBoxExtension(seg, next, p.Width));
+            return new TxTransformation(start, direction);
+        }
 
-            TxVector localX, localY;
-            ComputeLocalAxes(seg.Direction, out localX, out localY);
-            TxVector startWithOffset = ApplyOffset(seg.Start, localX, localY, p.OffsetX, p.OffsetY);
-
-            var edgeSizes = new TxVector(p.Width, p.Height, length);
-            var xform = new TxTransformation(startWithOffset, seg.Direction);
-            var offset = new TxVector(0, 0, 0);
-
-            var data = new TxBoxCreationData(name, xform, edgeSizes, offset);
+        private static bool CreateBox(TxComponent comp, LineSegment seg, LineSegment next, GeometryParams p,
+            string name, SceneCreationBatch batch)
+        {
+            TxTransformation location = PlaceBox(seg, next, p, out TxVector size);
+            if (size.Z < 1e-6) return false;
+            var data = new TxBoxCreationData(name, location, size, new TxVector(0, 0, 0));
             var r = comp.CreateSolidBox(data);
+            batch?.Add(r);
             return r != null;
         }
 
@@ -236,21 +265,20 @@ namespace TxTools.LineToSolid
         /// <summary>
         /// 创建段对应的 N 根圆柱。
         /// 如果勾选了拐角过渡且 PipeCount > 1（多根管），每根管两端按拐弯半径核减：
-        ///   核减长度 = R_i / tan(θ/2)
-        ///   R_i = MainBendRadius - s_i  （s_i = 该根侧向偏移量，凹侧为正）
+        ///   核减长度 = R × tan(θ/2)，其中 R 为中心管的拐弯半径。
         /// 单根管不核减（拐角用球体填缝，不需要让出圆环空间）。
         /// </summary>
-        private static int CreateCylinders(
-            TxComponent comp, LineSegment seg, LineSegment prev, LineSegment next,
-            GeometryParams p, string baseName)
+        internal static IEnumerable<(TxVector Start, TxVector End, int Index)> PlaceCylinders(
+            LineSegment seg, LineSegment prev, LineSegment next, GeometryParams p)
         {
             int n = Math.Max(1, p.PipeCount);
-            if (p.Diameter <= 0 || seg.Length < 1e-6) return 0;
-            double radius = p.Diameter * 0.5;
+            double length = seg.Length;
+            if (p.Diameter <= 0 || length < 1e-6) yield break;
             double spacing = Math.Max(0, p.PipeSpacing);
+            TxVector direction = seg.Direction;
 
             TxVector localX_world, localY_world;
-            ComputeLocalAxes(seg.Direction, out localX_world, out localY_world);
+            ComputeLocalAxes(direction, out localX_world, out localY_world);
             // 多根 spacing 偏移方向：在 d1-d2 平面内（让圆柱和圆环群对齐）
             TxVector spacingAxis = ChooseSpacingAxis(seg, prev, next);
 
@@ -258,9 +286,15 @@ namespace TxTools.LineToSolid
             TxVector startBase = ApplyOffset(seg.Start, localX_world, localY_world, p.OffsetX, p.OffsetY);
             TxVector endBase = ApplyOffset(seg.End, localX_world, localY_world, p.OffsetX, p.OffsetY);
 
-            double mainBend = ResolveMainBendRadius(p);
+            double cutStart = 0, cutEnd = 0;
+            if (p.RoundCornerForCylinder && n > 1)
+            {
+                double mainBend = ResolveMainBendRadius(p);
+                if (prev != null) cutStart = ComputeCutLength(prev, seg, mainBend);
+                if (next != null) cutEnd = ComputeCutLength(seg, next, mainBend);
+            }
+            if (length - cutStart - cutEnd < 1e-3) yield break;
 
-            int ok = 0;
             for (int i = 0; i < n; i++)
             {
                 double s_i;
@@ -269,31 +303,33 @@ namespace TxTools.LineToSolid
                 else
                     s_i = (i - (n - 1) / 2.0) * spacing;
 
-                double cutStart = 0;
-                if (p.RoundCornerForCylinder && n > 1 && prev != null)
-                    cutStart = ComputeCutLength(prev, seg, mainBend, s_i, isStartSide: true);
-                double cutEnd = 0;
-                if (p.RoundCornerForCylinder && n > 1 && next != null)
-                    cutEnd = ComputeCutLength(seg, next, mainBend, s_i, isStartSide: false);
-
                 // 各根管的起点/终点：先按 spacingAxis 侧向偏移 s_i，再沿段方向核减
                 TxVector start = new TxVector(
-                    startBase.X + spacingAxis.X * s_i + seg.Direction.X * cutStart,
-                    startBase.Y + spacingAxis.Y * s_i + seg.Direction.Y * cutStart,
-                    startBase.Z + spacingAxis.Z * s_i + seg.Direction.Z * cutStart);
+                    startBase.X + spacingAxis.X * s_i + direction.X * cutStart,
+                    startBase.Y + spacingAxis.Y * s_i + direction.Y * cutStart,
+                    startBase.Z + spacingAxis.Z * s_i + direction.Z * cutStart);
                 TxVector end = new TxVector(
-                    endBase.X + spacingAxis.X * s_i - seg.Direction.X * cutEnd,
-                    endBase.Y + spacingAxis.Y * s_i - seg.Direction.Y * cutEnd,
-                    endBase.Z + spacingAxis.Z * s_i - seg.Direction.Z * cutEnd);
+                    endBase.X + spacingAxis.X * s_i - direction.X * cutEnd,
+                    endBase.Y + spacingAxis.Y * s_i - direction.Y * cutEnd,
+                    endBase.Z + spacingAxis.Z * s_i - direction.Z * cutEnd);
 
-                double dx = end.X - start.X, dy = end.Y - start.Y, dz = end.Z - start.Z;
-                if (Math.Sqrt(dx * dx + dy * dy + dz * dz) < 1e-3) continue;
+                yield return (start, end, i + 1);
+            }
+        }
 
-                string name = (n == 1) ? baseName : string.Format("{0}_{1:D2}", baseName, i + 1);
+        private static int CreateCylinders(TxComponent comp, LineSegment seg, LineSegment prev, LineSegment next,
+            GeometryParams p, string baseName, SceneCreationBatch batch)
+        {
+            int ok = 0;
+            foreach (var run in PlaceCylinders(seg, prev, next, p))
+            {
+                SceneUndoScope.EnsureActiveDocument();
+                string name = p.PipeCount <= 1 ? baseName : $"{baseName}_{run.Index:D2}";
                 try
                 {
-                    var data = new TxCylinderCreationData(name, start, end, radius);
+                    var data = new TxCylinderCreationData(name, run.Start, run.End, p.Diameter / 2);
                     var r = comp.CreateSolidCylinder(data);
+                    batch?.Add(r);
                     if (r != null) ok++;
                 }
                 catch { }
@@ -375,12 +411,11 @@ namespace TxTools.LineToSolid
         }
 
         /// <summary>
-        /// 所有管的缩短长度统一为 T_0 = R / tan(θ/2)，与 s_i 无关。
+        /// 所有管的缩短长度统一为 T = R × tan(θ/2)。
         /// 这是为了保证平行的多根管长度一致（用户硬约束）。
         /// 环大半径 R_i 不同由 spacing 偏移天然形成同心环。
         /// </summary>
-        private static double ComputeCutLength(LineSegment a, LineSegment b,
-            double mainBend, double s_i, bool isStartSide)
+        private static double ComputeCutLength(LineSegment a, LineSegment b, double mainBend)
         {
             TxVector d1 = a.Direction, d2 = b.Direction;
             double dot = d1.X * d2.X + d1.Y * d2.Y + d1.Z * d2.Z;
@@ -406,7 +441,8 @@ namespace TxTools.LineToSolid
         ///   TxComponent.CreateSolidSphere(TxSphereCreationData) → TxSolid
         /// </summary>
         private static int CreateCornerSpheres(
-            TxComponent comp, LineSegment cur, LineSegment next, GeometryParams p, string baseName)
+            TxComponent comp, LineSegment cur, LineSegment next, GeometryParams p, string baseName,
+            SceneCreationBatch batch)
         {
             double radius = p.Diameter * 0.5;
             if (radius <= 0) return 0;
@@ -425,6 +461,7 @@ namespace TxTools.LineToSolid
             {
                 var data = new TxSphereCreationData(baseName, apex, radius);
                 var r = comp.CreateSolidSphere(data);
+                batch?.Add(r);
                 return r != null ? 1 : 0;
             }
             catch
@@ -437,7 +474,7 @@ namespace TxTools.LineToSolid
 
         /// <summary>
         /// 多根管拐角圆环（按用户确认的几何）：
-        ///   1. 缩短长度：所有管统一 T = R / tan(θ/2)
+        ///   1. 缩短长度：所有管统一 T = R × tan(θ/2)
         ///   2. 圆心 C：用中间管(s=0)缩短后端点作 cur 段法线（在 d1-d2 平面内、
         ///      指向凹侧的 spacingAxis 方向），延伸 R 到达
         ///      C = apex - d1×T + spacingAxis×R
@@ -446,7 +483,8 @@ namespace TxTools.LineToSolid
         ///   4. 切除盒：端面中心在 C，分别沿 -d1 和 +d2 延伸
         /// </summary>
         private static int CreateCornerTori(
-            TxComponent comp, LineSegment cur, LineSegment next, GeometryParams p, string baseName)
+            TxComponent comp, LineSegment cur, LineSegment next, GeometryParams p, string baseName,
+            SceneCreationBatch batch)
         {
             int n = Math.Max(1, p.PipeCount);
             double radius = p.Diameter * 0.5;
@@ -510,56 +548,78 @@ namespace TxTools.LineToSolid
                 box1 = comp.CreateSolidBox(box1Data);
 
                 // 盒2：端面中心 = C，Z 方向沿 +d2
+                SceneUndoScope.EnsureActiveDocument();
                 var box2Xform = new TxTransformation(center, d2);
                 var box2Data = new TxBoxCreationData(baseName + "_cut2", box2Xform, boxSizes, zeroOffset);
                 box2 = comp.CreateSolidBox(box2Data);
             }
             catch { }
 
-            if (box1 == null || box2 == null) return 0;
+            if (box1 == null || box2 == null)
+            {
+                DeleteTemporary(box1, batch);
+                DeleteTemporary(box2, batch);
+                return 0;
+            }
 
             // N 个同心圆环
             int ok = 0;
-            for (int i = 0; i < n; i++)
+            try
             {
-                double s_i;
-                if (p.PipeLayout == MultiPipeLayout.OffsetFromStart)
-                    s_i = i * spacing;
-                else
-                    s_i = (i - (n - 1) / 2.0) * spacing;
-
-                // R_i：s_i 同向 spacingAxis（凹侧）→ R_i 小（内侧管）
-                //      s_i 反向 spacingAxis（凸侧）→ R_i 大（外侧管）
-                double R_i = R - s_i;
-                if (R_i <= radius * 1.1) continue;  // 内侧管过窄、跳过
-
-                string name = (n == 1) ? baseName : string.Format("{0}_{1:D2}", baseName, i + 1);
-                try
+                for (int i = 0; i < n; i++)
                 {
-                    var torusData = new TxTorusCreationData(
-                        name + "_torus", center, R_i, radius, torusAxis);
-                    TxSolid torus = comp.CreateSolidTorus(torusData);
-                    if (torus == null) continue;
+                    SceneUndoScope.EnsureActiveDocument();
+                    double s_i;
+                    if (p.PipeLayout == MultiPipeLayout.OffsetFromStart)
+                        s_i = i * spacing;
+                    else
+                        s_i = (i - (n - 1) / 2.0) * spacing;
 
-                    var subData = new TxSolidSubtractCreationData();
-                    subData.Name = name;
-                    subData.SolidToSubtractFrom = torus;
-                    subData.DeleteEntities = false;  // 保留盒子供下一根管复用
-                    subData.SolidsToSubtract = new TxSolid[] { box1, box2 };
-                    var r = comp.CreateSolidBySubtract(subData);
-                    if (r != null) ok++;
+                    // R_i：s_i 同向 spacingAxis（凹侧）→ R_i 小（内侧管）
+                    //      s_i 反向 spacingAxis（凸侧）→ R_i 大（外侧管）
+                    double R_i = R - s_i;
+                    if (R_i <= radius * 1.1) continue;  // 内侧管过窄、跳过
 
-                    // 手动删除原始完整圆环（DeleteEntities=false 是为了保留盒子复用，
-                    // 但原圆环也不会自动删，需要这里清掉）
-                    try { ((ITxObject)torus).Delete(); } catch { }
+                    string name = (n == 1) ? baseName : string.Format("{0}_{1:D2}", baseName, i + 1);
+                    TxSolid torus = null;
+                    try
+                    {
+                        var torusData = new TxTorusCreationData(
+                            name + "_torus", center, R_i, radius, torusAxis);
+                        torus = comp.CreateSolidTorus(torusData);
+                        if (torus == null) continue;
+
+                        SceneUndoScope.EnsureActiveDocument();
+                        var subData = new TxSolidSubtractCreationData();
+                        subData.Name = name;
+                        subData.SolidToSubtractFrom = torus;
+                        subData.DeleteEntities = false;  // 保留盒子供下一根管复用
+                        subData.SolidsToSubtract = new TxSolid[] { box1, box2 };
+                        var r = comp.CreateSolidBySubtract(subData);
+                        batch?.Add(r);
+                        if (r != null) ok++;
+                    }
+                    catch { }
+                    finally { DeleteTemporary(torus, batch); }
                 }
-                catch { }
             }
-
-            // 全部环裁剪完毕后清理两个切除盒
-            try { ((ITxObject)box1).Delete(); } catch { }
-            try { ((ITxObject)box2).Delete(); } catch { }
+            finally
+            {
+                DeleteTemporary(box1, batch);
+                DeleteTemporary(box2, batch);
+            }
             return ok;
+        }
+
+        private static void DeleteTemporary(TxSolid solid, SceneCreationBatch batch)
+        {
+            if (solid == null) return;
+            try
+            {
+                SceneUndoScope.EnsureActiveDocument();
+                solid.Delete();
+            }
+            catch { batch?.Add(solid); }
         }
 
         // ---------- 向量小工具 ----------

@@ -19,25 +19,33 @@ namespace TxTools.ExportByColor
             internal string MemberName;
             internal string Identity;
             internal string[] ParentPath;
+            internal string[] ParentKeys;
+            internal int ProductIndex = -1;
             internal bool Added;
         }
 
         private sealed class AssemblyNode
         {
             internal readonly string Name;
+            internal readonly bool PreserveInstanceName;
             internal readonly List<AssemblyNode> Children = new List<AssemblyNode>();
             internal readonly Dictionary<string, AssemblyNode> ChildrenByName =
                 new Dictionary<string, AssemblyNode>(StringComparer.Ordinal);
             internal readonly List<PartTicket> Parts = new List<PartTicket>();
+            internal PartTicket Geometry;
 
-            internal AssemblyNode(string name) { Name = name; }
+            internal AssemblyNode(string name, bool preserveInstanceName = false)
+            {
+                Name = name;
+                PreserveInstanceName = preserveInstanceName;
+            }
 
-            internal AssemblyNode GetOrAdd(string name)
+            internal AssemblyNode GetOrAdd(string name, string key)
             {
                 AssemblyNode value;
-                if (ChildrenByName.TryGetValue(name, out value)) return value;
+                if (ChildrenByName.TryGetValue(key, out value)) return value;
                 value = new AssemblyNode(name);
-                ChildrenByName.Add(name, value);
+                ChildrenByName.Add(key, value);
                 Children.Add(value);
                 return value;
             }
@@ -59,9 +67,13 @@ namespace TxTools.ExportByColor
         private ZipArchive _archive;
         private readonly Dictionary<string, int> _memberCounts =
             new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        private readonly HashSet<string> _memberNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         private readonly HashSet<ushort> _usedDiscriminators = new HashSet<ushort>();
         private readonly HashSet<uint> _usedTokens = new HashSet<uint>();
         private readonly List<PartTicket> _parts = new List<PartTicket>();
+        private readonly List<AssemblyNode> _productNodes = new List<AssemblyNode>();
+        private AssemblyNode _root;
+        private bool _includesJtTree;
         private bool _completed;
         private bool _disposed;
 
@@ -72,6 +84,7 @@ namespace TxTools.ExportByColor
             if (string.IsNullOrWhiteSpace(outputPath)) throw new ArgumentNullException("outputPath");
             _outputPath = Path.GetFullPath(outputPath);
             _title = string.IsNullOrWhiteSpace(title) ? "DirectCGRAssembly" : title.Trim();
+            _root = new AssemblyNode(_title);
             _rootMember = ArchiveStem(_title) + ".3dxml";
             _memberPrefix = "R" + _identitySeed.Substring(0, 8) + "_";
             string directory = Path.GetDirectoryName(_outputPath);
@@ -85,14 +98,19 @@ namespace TxTools.ExportByColor
         public int PartCount { get { return _parts.Count; } }
         public string OutputPath { get { return _outputPath; } }
 
-        internal PartTicket PreparePart(string exportName, IList<string> parentPath)
+        internal PartTicket PreparePart(string exportName, IList<string> parentPath, IList<string> parentKeys = null)
         {
             ThrowIfClosed();
             string stem = ArchiveStem(exportName);
             int count;
             _memberCounts.TryGetValue(stem, out count);
-            _memberCounts[stem] = count + 1;
-            string unique = count == 0 ? stem : stem + "_" + (count + 1).ToString(CultureInfo.InvariantCulture);
+            string unique;
+            do
+            {
+                count++;
+                unique = count == 1 ? stem : stem + "_" + count.ToString(CultureInfo.InvariantCulture);
+            } while (!_memberNames.Add(unique));
+            _memberCounts[stem] = count;
             // CATIA caches associated representation names for the entire session.
             // Package-local prefixes prevent two simultaneously open 3DXML files
             // with the same Process Simulate device names from aliasing each other.
@@ -122,8 +140,72 @@ namespace TxTools.ExportByColor
                 DisplayName = string.IsNullOrWhiteSpace(exportName) ? unique : exportName.Trim(),
                 MemberName = member,
                 Identity = identity,
-                ParentPath = path
+                ParentPath = path,
+                ParentKeys = parentKeys == null ? null : new List<string>(parentKeys).ToArray()
             };
+        }
+
+        internal void SetProductTree(IList<(int Parent, string Name)> products)
+        {
+            ThrowIfClosed();
+            if (_productNodes.Count != 0 || _parts.Count != 0) throw new InvalidOperationException("3DXML 产品树已初始化");
+            _root = new AssemblyNode(products[0].Name, preserveInstanceName: true);
+            AppendTree(products, _root, isJt: true);
+        }
+
+        internal int AppendResourceTree(IList<(int Parent, string Name)> products, string name, IList<string> parentPath,
+            IList<string> parentKeys, bool isJt)
+        {
+            ThrowIfClosed();
+            var parent = FindParent(parentPath, parentKeys);
+            var root = new AssemblyNode(name, preserveInstanceName: true);
+            parent.Children.Add(root);
+            return AppendTree(products, root, isJt);
+        }
+
+        private int AppendTree(IList<(int Parent, string Name)> products, AssemblyNode root, bool isJt)
+        {
+            int offset = _productNodes.Count;
+            _includesJtTree |= isJt;
+            _productNodes.Add(root);
+            for (int i = 1; i < products.Count; i++)
+            {
+                var product = products[i];
+                var node = new AssemblyNode(product.Name, preserveInstanceName: true);
+                _productNodes[offset + product.Parent].Children.Add(node);
+                _productNodes.Add(node);
+            }
+            return offset;
+        }
+
+        private AssemblyNode FindParent(IList<string> path, IList<string> keys)
+        {
+            var node = _root;
+            if (path == null) return node;
+            for (int i = 0; i < path.Count; i++)
+                node = node.GetOrAdd(path[i], keys == null ? path[i] : keys[i]);
+            return node;
+        }
+
+        internal PartTicket PrepareProductPart(int productIndex)
+        {
+            var node = _productNodes[productIndex];
+            if (node.Geometry != null || node.Parts.Count != 0) throw new InvalidOperationException("3DXML 零件已有几何表示");
+            // V5 may hide descendants of a product with its own representation.
+            string name = node.Children.Count == 0 ? node.Name : node.Name + " Geometry";
+            PartTicket part = PreparePart(name, null);
+            part.ProductIndex = productIndex;
+            return part;
+        }
+
+        internal void AddProductPart(int productIndex, Func<string, byte[]> encode)
+        {
+            PartTicket part = PrepareProductPart(productIndex);
+            byte[] representation = encode(part.Identity);
+            _cancellation.ThrowIfCancellationRequested();
+            ZipArchiveEntry entry = _archive.CreateEntry(part.MemberName, CompressionLevel.Optimal);
+            using (Stream stream = entry.Open()) stream.Write(representation, 0, representation.Length);
+            AttachPart(part);
         }
 
         internal void AddEncodedPart(PartTicket ticket, string representationPath)
@@ -144,8 +226,17 @@ namespace TxTools.ExportByColor
                     target.Write(buffer, 0, count);
                 }
             }
+            AttachPart(ticket);
+        }
+
+        private void AttachPart(PartTicket ticket)
+        {
             ticket.Added = true;
             _parts.Add(ticket);
+            if (ticket.ProductIndex < 0) return;
+            var node = _productNodes[ticket.ProductIndex];
+            if (node.Children.Count == 0) node.Geometry = ticket;
+            else node.Parts.Add(ticket);
         }
 
         public void Complete()
@@ -187,13 +278,9 @@ namespace TxTools.ExportByColor
 
         private byte[] BuildProductXml()
         {
-            var rootNode = new AssemblyNode(_title);
             foreach (PartTicket part in _parts)
-            {
-                AssemblyNode node = rootNode;
-                foreach (string segment in part.ParentPath) node = node.GetOrAdd(segment);
-                node.Parts.Add(part);
-            }
+                if (part.ProductIndex < 0) FindParent(part.ParentPath, part.ParentKeys).Parts.Add(part);
+            var rootNode = _root;
 
             return WriteXml(delegate(XmlWriter writer)
             {
@@ -203,15 +290,16 @@ namespace TxTools.ExportByColor
                 writer.WriteStartElement("Header", Namespace3DXml);
                 writer.WriteElementString("SchemaVersion", Namespace3DXml, "4.3");
                 writer.WriteElementString("Title", Namespace3DXml, _title);
-                writer.WriteElementString("Author", Namespace3DXml, "TxTools CFV3 encoder");
-                writer.WriteElementString("Generator", Namespace3DXml, "TxTools direct CGR to 3DXML");
+                writer.WriteElementString("Author", Namespace3DXml, "TxTools");
+                writer.WriteElementString("Generator", Namespace3DXml, _includesJtTree ? "TxTools JT to 3DXML" : "TxTools direct CGR to 3DXML");
                 writer.WriteElementString("Created", Namespace3DXml, DateTime.Today.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
                 writer.WriteEndElement();
 
                 writer.WriteStartElement("ProductStructure", Namespace3DXml);
                 writer.WriteAttributeString("root", "1");
-                WriteReference3D(writer, 1, _title);
+                WriteReference3D(writer, 1, rootNode.Name);
                 int nextId = 2;
+                if (rootNode.Geometry != null) EmitRepresentation(writer, 1, rootNode.Geometry, ref nextId);
                 foreach (AssemblyNode child in rootNode.Children) EmitNode(writer, 1, child, ref nextId);
                 foreach (PartTicket part in rootNode.Parts) EmitPart(writer, 1, part, ref nextId);
                 writer.WriteEndElement();
@@ -223,8 +311,9 @@ namespace TxTools.ExportByColor
         {
             int instanceId = nextId++;
             int referenceId = nextId++;
-            WriteInstance3D(writer, instanceId, node.Name + ".1", parentId, referenceId);
+            WriteInstance3D(writer, instanceId, node.PreserveInstanceName ? node.Name : node.Name + ".1", parentId, referenceId);
             WriteReference3D(writer, referenceId, node.Name);
+            if (node.Geometry != null) EmitRepresentation(writer, referenceId, node.Geometry, ref nextId);
             foreach (AssemblyNode child in node.Children) EmitNode(writer, referenceId, child, ref nextId);
             foreach (PartTicket part in node.Parts) EmitPart(writer, referenceId, part, ref nextId);
         }
@@ -233,12 +322,16 @@ namespace TxTools.ExportByColor
         {
             int instanceId = nextId++;
             int referenceId = nextId++;
+            WriteInstance3D(writer, instanceId, part.DisplayName + ".1", parentId, referenceId);
+            WriteReference3D(writer, referenceId, part.DisplayName);
+            EmitRepresentation(writer, referenceId, part, ref nextId);
+        }
+
+        private static void EmitRepresentation(XmlWriter writer, int referenceId, PartTicket part, ref int nextId)
+        {
             int instanceRepId = nextId++;
             int referenceRepId = nextId++;
             string repName = part.DisplayName + "_ReferenceRep";
-            WriteInstance3D(writer, instanceId, part.DisplayName + ".1", parentId, referenceId);
-            WriteReference3D(writer, referenceId, part.DisplayName);
-
             writer.WriteStartElement("InstanceRep", Namespace3DXml);
             writer.WriteAttributeString("xsi", "type", NamespaceXsi, "InstanceRepType");
             writer.WriteAttributeString("id", instanceRepId.ToString(CultureInfo.InvariantCulture));

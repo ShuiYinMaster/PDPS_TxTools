@@ -11,8 +11,8 @@ namespace TxTools.ExportByColor
 
         public override string Name { get { return ".直出3DXML / CGR / 网格"; } }
         public override string Category { get { return "TxTools"; } }
-        public override string Tooltip { get { return "从 Process Simulate 直出保留装配层级的 3DXML，也可使用 CGR→CATIA 或通用网格兼容模式"; } }
-        public override string Description { get { return "选中设备或组合，直接生成包含独立 CFV3 3DRep 与 PS 装配层级的 3DXML，无需 CATIA 中转"; } }
+        public override string Tooltip { get { return "从所选 PS 资源导出 3DXML、CGR 或通用网格"; } }
+        public override string Description { get { return "按 PS 场景或资源 JT 的层级导出 3DXML，支持面域和边线选择记录"; } }
 
         public override void Execute(object cmdParams)
         {

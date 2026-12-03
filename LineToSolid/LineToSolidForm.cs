@@ -1,6 +1,7 @@
 ﻿using System;
 using System.Collections.Generic;
 using System.Drawing;
+using System.Linq;
 using System.Windows.Forms;
 using Tecnomatix.Engineering;
 using Tecnomatix.Engineering.Ui;
@@ -9,22 +10,8 @@ using Theme = TxTools.Common.FormUiKit.Theme;
 
 namespace TxTools.LineToSolid
 {
-    /// <summary>
-    /// 线生成实体 — 从 3D 曲线特征生成矩形截面或圆柱截面的几何体。
-    ///
-    /// GUI v3（本次重构）：
-    ///   · 左列：特征列表卡（TxObjGridCtrl 原生拾取）+ 共享采样参数（曲线弦高）+ 段统计行。
-    ///     弦高本质是"曲线离散采样精度"，与截面形状无关，原来矩形/圆柱卡各放一份
-    ///     且实际只有圆柱那份被读取（矩形那份是死参数）——合并为一处，消除歧义。
-    ///   · 右列：单张"截面参数"卡 + TabControl（矩形 / 圆柱），不再两卡常驻堆叠滚动；
-    ///     底部一个生成按钮，文案随选项卡切换，点击按当前选项卡分发。
-    ///   · 参数行全部基于 TableLayoutPanel（标签列 AutoSize + 内容列 100%），
-    ///     替换原 FlowLayoutPanel + 固定宽 Label 的写法（AutoSize 与 Width 冲突，
-    ///     高 DPI 下标签列对不齐）。
-    ///   · 状态联动：拐弯半径仅在勾选"拐角过渡"时可编辑；间距/排列仅在根数 > 1 时可编辑。
-    ///   · 底部日志卡保持可折叠。
-    /// </summary>
-    public class LineToSolidForm : PickAwareTxForm
+    /// <summary>在 PS 视口绘制或拾取基线，按选定截面预览并生成实体。</summary>
+    public partial class LineToSolidForm : PickAwareTxForm
     {
         // ── 工具条 ──────────────────────────────────────────────────────
         private TxToolStrip _toolStrip;
@@ -33,6 +20,8 @@ namespace TxTools.LineToSolid
 
         // ── 左列：基线特征列表 + 共享采样参数 ───────────────────────────
         private TxObjGridCtrl _featureGrid;
+        private TabControl _sourceTabs;
+        private TabPage _drawingPage;
         private Label _lblSegInfo;
         private NumericUpDown _numSagitta;     // 共享曲线弦高（采样精度）
 
@@ -41,6 +30,10 @@ namespace TxTools.LineToSolid
         private TabPage _tabRect;
         private TabPage _tabCyl;
         private FormUiKit.FlatColorButton _btnBuild;
+        private FormUiKit.FlatColorButton _btnCleanup;
+        private Label _buildStatus;
+        private bool _building;
+        private SceneCreationBatch _lastBatch;
 
         // 矩形参数
         private NumericUpDown _numWidth;
@@ -71,10 +64,12 @@ namespace TxTools.LineToSolid
         private bool _fittingSection;
 
         // ── 数据 ────────────────────────────────────────────────────────
-        private List<LineSegment> _currentSegments = new List<LineSegment>();
+        private readonly List<GeometryPath> _featurePaths = new List<GeometryPath>();
+        private bool _featuresDirty = true;
+        private string _featureSummary;
 
         // ── DPI ─────────────────────────────────────────────────────────
-        private static readonly Size _designSize = new Size(720, 460);
+        private static readonly Size _designSize = new Size(792, 500);
         private bool _dpiApplied;
 
         // =================================================================
@@ -83,29 +78,52 @@ namespace TxTools.LineToSolid
         public LineToSolidForm()
         {
             SemiModal = false;
-            FormUiKit.InitStandardForm(this, "线生成实体 - TxTools.LineToSolid",
-                _designSize, new Size(680, 420));
+            FormUiKit.InitStandardForm(this, "创建线槽、水管", _designSize, new Size(720, 440));
             this.Padding = new Padding(4);
 
             BuildToolStrip();
             BuildBody();
             BuildLogPanel();
+            _bodyLayout.BringToFront();
 
-
-
-
-            Log("插件已加载。在场景中选中曲线特征（Polyline/Line/Curve）或资源/零件容器，");
-            Log("然后在网格中用 PS 标准拾取方式添加，选择右侧截面选项卡后点 [生成几何体]。");
+            _sourceTabs.SelectedIndexChanged += OnSourceChanged;
+            _sceneTimer.Tick += UpdateScene;
+            UpdateWorkflowControls();
         }
 
         protected override void OnLoad(EventArgs e)
         {
             base.OnLoad(e);
-            FormUiKit.ApplyDpiScaling(this, ref _dpiApplied, _designSize);
+            FormUiKit.ApplyDpiScaling(this, ref _dpiApplied, _designSize, FitFeatureGrid);
             FitSectionLayout();
+            UpdatePickerAvailability();
+            UpdateScene(this, EventArgs.Empty);
+            _sceneTimer.Start();
+        }
 
-            // TxObjGridCtrl 拾取焦点统一管理：启动抢焦点 + 点击重获焦点 + ESC 取消焦点
-            FormUiKit.GridPickFocus.Wire(_featureGrid);
+        private void FitFeatureGrid(float scale)
+        {
+            int height = (int)Math.Ceiling(32 * scale + 5 * Math.Max(27 * scale, _featureGrid.Font.Height + 10 * scale));
+            _featureGrid.MinimumSize = new Size(0, height);
+        }
+
+        public override void OnInitTxForm()
+        {
+            base.OnInitTxForm();
+            if (_featureGrid == null) return;
+            _featureGrid.EnableMultipleSelection = true;
+            _featureGrid.EnableRecurringObjects = false;
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                StopDrawing();
+                _sceneTimer.Dispose();
+                RemovePreview();
+            }
+            base.Dispose(disposing);
         }
 
         // =================================================================
@@ -120,13 +138,12 @@ namespace TxTools.LineToSolid
             };
 
             _btnRefresh = new ToolStripButton("刷新段信息");
-            _btnRefresh.Click += (s, e) => RefreshSegmentInfo();
+            _btnRefresh.Click += (s, e) => _featuresDirty = true;
 
             _btnToggleLog = new ToolStripButton("展开日志");
             _btnToggleLog.Click += (s, e) => ToggleLog();
 
             _toolStrip.Items.Add(_btnRefresh);
-            _toolStrip.Items.Add(new ToolStripSeparator());
             _toolStrip.Items.Add(_btnToggleLog);
             this.Controls.Add(_toolStrip);
         }
@@ -148,92 +165,51 @@ namespace TxTools.LineToSolid
             body.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 340F));
             body.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
 
-            body.Controls.Add(BuildLeftColumn(), 0, 0);
+            _sourceTabs = new TabControl { Dock = DockStyle.Fill, Font = FormUiKit.BaseFont };
+            _drawingPage = new TabPage("交互绘制") { UseVisualStyleBackColor = true };
+            var featurePage = new TabPage("拾取曲线") { UseVisualStyleBackColor = true };
+            _sourceTabs.TabPages.Add(_drawingPage);
+            _sourceTabs.TabPages.Add(featurePage);
+            BuildDrawingPage();
+            BuildFeaturePage(featurePage);
+            body.Controls.Add(_sourceTabs, 0, 0);
             body.Controls.Add(BuildRightColumn(), 1, 0);
             _bodyLayout = body;
             this.Controls.Add(body);
         }
 
-        // ── 左列：特征列表 + 共享采样参数 + 段信息 ────────────────────
-        private Control BuildLeftColumn()
+        private void BuildFeaturePage(TabPage page)
         {
-            var col = new Panel { Dock = DockStyle.Fill, Padding = new Padding(0, 0, 4, 0) };
-
-            var card = new FormUiKit.ColoredGroupBox
+            var layout = new TableLayoutPanel
             {
-                Text = "基线特征列表（PS 原生拾取）",
-                Dock = DockStyle.Fill,
-                HeaderColor = Theme.CardTitle,
-                ForeColor = Theme.CardTitle,
-                Padding = new Padding(8, 18, 8, 8)
+                Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 3,
+                Padding = new Padding(8), AutoScroll = true
             };
+            PluginUiPolicy.AllowListScrolling(layout);
+            layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+            layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
+            layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
-            _featureGrid = new TxObjGridCtrl { Dock = DockStyle.Fill };
-            // TxObjGridCtrl 拾取焦点统一管理见 OnLoad（FormUiKit.GridPickFocus.Wire）
-            try { _featureGrid.EnableMultipleSelection = true; } catch { }
-            try { _featureGrid.EnableRecurringObjects = false; } catch { }
-            try { _featureGrid.ObjectInserted += (s, e) => RefreshSegmentInfo(); } catch { }
-            try { _featureGrid.RowDeleted += (s, e) => RefreshSegmentInfo(); } catch { }
-
-            // 底部：曲线弦高（共享采样参数）+ 段统计
-            var bottom = new TableLayoutPanel
+            _featureGrid = new TxObjGridCtrl
             {
-                Dock = DockStyle.Bottom,
-                AutoSize = true,
-                AutoSizeMode = AutoSizeMode.GrowAndShrink,
-                ColumnCount = 3,
-                Padding = new Padding(0, 4, 0, 0)
+                Dock = DockStyle.Fill, MinimumSize = new Size(0, 167), Font = FormUiKit.BaseFont,
+                AccessibleName = "在当前 PS 工程拾取基线曲线"
             };
-            bottom.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-            bottom.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-            bottom.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+            FormUiKit.GridPickFocus.Wire(_featureGrid);
+            _featureGrid.ObjectInserted += (s, e) => _featuresDirty = true;
+            _featureGrid.RowDeleted += (s, e) => _featuresDirty = true;
+            layout.Controls.Add(_featureGrid, 0, 0);
 
-            var lblSag = new Label
-            {
-                Text = "曲线弦高（mm）",
-                AutoSize = true,
-                Font = FormUiKit.BaseFont,
-                ForeColor = SystemColors.GrayText,
-                Anchor = AnchorStyles.Left,
-                Margin = new Padding(0, 4, 6, 0)
-            };
+            var sampling = MkParamTable();
             _numSagitta = MkNud(0.5m, 0.001m, 100m, 3);
-            _numSagitta.Width = 90;
-            _numSagitta.Anchor = AnchorStyles.Left;
-            _numSagitta.ValueChanged += (s, e) => RefreshSegmentInfo();
+            _numSagitta.ValueChanged += (s, e) => _featuresDirty = true;
+            AddRow(sampling, "曲线弦高（mm）", _numSagitta);
+            layout.Controls.Add(sampling, 0, 1);
 
-            var lblSagHint = new Label
-            {
-                Text = "（曲线离散采样精度，越小越精细，对矩形/圆柱均生效）",
-                AutoSize = true,
-                Font = FormUiKit.BaseFont,
-                ForeColor = SystemColors.GrayText,
-                Anchor = AnchorStyles.Left,
-                Margin = new Padding(6, 4, 0, 0)
-            };
-
-            _lblSegInfo = new Label
-            {
-                Text = "特征数：0    段数：-    总长度：-",
-                AutoSize = true,
-                Font = FormUiKit.BaseFont,
-                Anchor = AnchorStyles.Left,
-                Margin = new Padding(0, 6, 0, 0)
-            };
-
-            bottom.RowCount = 2;
-            bottom.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            bottom.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            bottom.Controls.Add(lblSag, 0, 0);
-            bottom.Controls.Add(_numSagitta, 1, 0);
-            bottom.Controls.Add(lblSagHint, 2, 0);
-            bottom.Controls.Add(_lblSegInfo, 0, 1);
-            bottom.SetColumnSpan(_lblSegInfo, 3);
-
-            card.Controls.Add(_featureGrid);
-            card.Controls.Add(bottom);
-            col.Controls.Add(card);
-            return col;
+            _lblSegInfo = NewStatusLabel(72);
+            layout.Controls.Add(_lblSegInfo, 0, 2);
+            page.Controls.Add(layout);
         }
 
         // ── 右列：截面参数卡（TabControl + 生成按钮）──────────────────
@@ -271,31 +247,34 @@ namespace TxTools.LineToSolid
 
             _tabs.TabPages.Add(_tabRect);
             _tabs.TabPages.Add(_tabCyl);
-            _tabs.SelectedIndexChanged += (s, e) => { UpdateBuildButtonText(); FitSectionLayout(); };
+            _tabs.SelectedIndexChanged += (s, e) =>
+            {
+                _previewDirty = true;
+                UpdateWorkflowControls();
+                FitSectionLayout();
+            };
 
-            // 底部生成按钮（随选项卡切换文案，点击按选项卡分发）
-            var btnHost = new Panel
+            var footer = new TableLayoutPanel
             {
-                Dock = DockStyle.Bottom,
-                Height = 42,
-                Padding = new Padding(0, 8, 0, 0)
+                Dock = DockStyle.Bottom, AutoSize = true, ColumnCount = 2, RowCount = 2,
+                Padding = new Padding(0, 4, 0, 0)
             };
-            _btnBuild = new FormUiKit.FlatColorButton
-            {
-                Dock = DockStyle.Fill,
-                FlatStyle = FlatStyle.Flat,
-                BgColor = Theme.BtnPrimary,
-                BorderColor = FormUiKit.Theme.BtnBorder,
-                HoverColor = FormUiKit.Theme.BtnHover,
-                ForeColor = Theme.BtnFore,
-                Font = FormUiKit.BaseFont
-            };
-            _btnBuild.Click += (s, e) => OnBuild();
-            btnHost.Controls.Add(_btnBuild);
+            footer.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 56F));
+            footer.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 44F));
+            footer.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            footer.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            _buildStatus = NewStatusLabel(48);
+            footer.Controls.Add(_buildStatus, 0, 0);
+            footer.SetColumnSpan(_buildStatus, 2);
+            _btnBuild = NewActionButton("生成线槽", OnBuild, primary: true);
+            _btnBuild.Dock = DockStyle.Fill;
+            footer.Controls.Add(_btnBuild, 0, 1);
+            _btnCleanup = NewActionButton("清理上次生成", CleanLastBuild);
+            _btnCleanup.Dock = DockStyle.Fill;
+            footer.Controls.Add(_btnCleanup, 1, 1);
 
             card.Controls.Add(_tabs);
-            card.Controls.Add(btnHost);
-            UpdateBuildButtonText();
+            card.Controls.Add(footer);
             return card;
         }
 
@@ -311,20 +290,12 @@ namespace TxTools.LineToSolid
                 int parameters = page.Controls[0].GetPreferredSize(new Size(Math.Max(1, page.ClientSize.Width), 0)).Height;
                 int frame = _sectionCard.Height - page.ClientSize.Height;
                 int outside = Height - _bodyLayout.Height;
-                int minimum = (int)Math.Round(280 * FormUiKit.GetLayoutScale(this));
+                int minimum = (int)Math.Round(330 * FormUiKit.GetLayoutScale(this));
                 int target = outside + Math.Max(minimum, parameters + page.Padding.Vertical + frame);
                 int maxHeight = Screen.FromControl(this).WorkingArea.Height - 16;
                 Height = Math.Min(maxHeight, Math.Max(MinimumSize.Height, target));
             }
             finally { _fittingSection = false; }
-        }
-
-        private void UpdateBuildButtonText()
-        {
-            if (_btnBuild == null || _tabs == null) return;
-            _btnBuild.Text = (_tabs.SelectedTab == _tabCyl)
-                ? "生成圆柱几何体"
-                : "生成矩形几何体";
         }
 
         // =================================================================
@@ -382,7 +353,7 @@ namespace TxTools.LineToSolid
 
         private NumericUpDown MkNud(decimal val, decimal min, decimal max, int dec)
         {
-            return new NumericUpDown
+            var input = new NumericUpDown
             {
                 Minimum = min,
                 Maximum = max,
@@ -390,6 +361,8 @@ namespace TxTools.LineToSolid
                 Value = val,
                 Font = FormUiKit.BaseFont
             };
+            input.ValueChanged += (s, e) => _previewDirty = true;
+            return input;
         }
 
         // =================================================================
@@ -462,6 +435,7 @@ namespace TxTools.LineToSolid
             _cmbPipeLayout.Items.Add("对称中线");
             _cmbPipeLayout.Items.Add("起点偏移");
             _cmbPipeLayout.SelectedIndex = 0;
+            _cmbPipeLayout.SelectedIndexChanged += (s, e) => _previewDirty = true;
             AddRow(t, "排列方式", _cmbPipeLayout);
 
             _numCylOffsetX = MkNud(0, -100000m, 100000m, 2);
@@ -488,7 +462,11 @@ namespace TxTools.LineToSolid
                 AutoSize = true,
                 Font = FormUiKit.BaseFont
             };
-            _chkRoundCorner.CheckedChanged += (s, e) => UpdateCylEnabledState();
+            _chkRoundCorner.CheckedChanged += (s, e) =>
+            {
+                UpdateCylEnabledState();
+                _previewDirty = true;
+            };
             AddSpanRow(t, _chkRoundCorner);
 
             _numBendRadius = MkNud(0, 0m, 100000m, 2);
@@ -575,28 +553,34 @@ namespace TxTools.LineToSolid
 
         private void RefreshSegmentInfo()
         {
-            _currentSegments.Clear();
-            var features = GetGridObjects();
+            _featuresDirty = false;
+            _previewDirty = true;
+            _featurePaths.Clear();
+            _featureSummary = "在当前 PS 工程用列表拾取曲线，或拾取包含曲线的资源、零件。";
+            var selected = GetGridObjects();
+            if (selected.Count == 0) return;
 
-            if (features.Count == 0)
+            var features = ExpandContainersToCurves(selected);
+            var result = PolylineReader.ExtractAll(features,
+                new PolylineReader.ReadOptions { MaxSagitta = (double)_numSagitta.Value });
+            foreach (var message in result.Diagnostics) Log(message);
+
+            GeometryPath path = null;
+            foreach (var segment in result.Segments)
             {
-                _lblSegInfo.Text = "特征数：0    段数：-    总长度：-";
-                return;
+                // 段编号在每个特征内从零开始，与特征名称是否重复无关。
+                if (segment.IndexInSource == 0 || path == null)
+                {
+                    path = new GeometryPath(new List<LineSegment>());
+                    _featurePaths.Add(path);
+                }
+                path.Segments.Add(segment);
             }
 
-            double sagitta = 0.5;
-            try { sagitta = (double)_numSagitta.Value; } catch { }
-
-            var opts = new PolylineReader.ReadOptions { MaxSagitta = sagitta };
-            var curveFeats = ExpandContainersToCurves(features);
-            var res = PolylineReader.ExtractAll(curveFeats, opts);
-            foreach (var m in res.Diagnostics) Log(m);
-
-            _currentSegments = res.Segments;
-            double total = 0;
-            foreach (var s in res.Segments) total += s.Length;
-            _lblSegInfo.Text = string.Format("特征数：{0}    段数：{1}    总长度：{2:F3} mm",
-                res.FeatureCount, res.Segments.Count, total);
+            _featureSummary = result.Segments.Count == 0
+                ? "所选对象没有可用曲线，请重新拾取。"
+                : $"{_featurePaths.Count} 条基线 · {result.Segments.Count} 段 · {result.Segments.Sum(seg => seg.Length):F1} mm\n" +
+                    "检查视口预览和截面参数后，点击生成。";
         }
 
         private List<ITxObject> ExpandContainersToCurves(List<ITxObject> input)
@@ -655,56 +639,84 @@ namespace TxTools.LineToSolid
             };
         }
 
-        /// <summary>按当前选项卡分发生成。</summary>
+        private GeometryParams CollectParams() =>
+            _tabs.SelectedTab == _tabCyl ? CollectCylParams() : CollectRectParams();
+
         private void OnBuild()
         {
+            if (_building || _drawingActive || !EnsureCurrentScene()) return;
+            _building = true;
+            UpdateWorkflowControls();
+            SceneCreationBatch batch = null;
+            bool completed = false;
             try
             {
-                if (_tabs.SelectedTab == _tabCyl) OnBuildCyl();
-                else OnBuildRect();
+                bool drawn = DrawingTabSelected;
+                if (!drawn) RefreshSegmentInfo();
+                var paths = drawn ? DrawingPaths(null, out _) : _featurePaths;
+                if (paths.All(path => path.Segments.Count == 0))
+                {
+                    _buildStatus.Text = "请先确认至少一段路径。";
+                    return;
+                }
+
+                _buildStatus.Text = "正在当前 PS 工程生成…";
+                UpdatePickerAvailability();
+                RemovePreview();
+                batch = new SceneCreationBatch();
+                var result = GeometryBuilder.BuildPaths(_sceneDocument, paths, CollectParams(), batch);
+                foreach (var message in result.Messages) Log(message);
+                if (result.SuccessCount == 0)
+                {
+                    _buildStatus.Text = "生成失败，请检查路径、截面参数和日志。";
+                    return;
+                }
+
+                completed = result.FailCount == 0;
+                _buildStatus.Text = completed
+                    ? $"已生成 {result.SuccessCount} 个实体。可在 PS 中 Ctrl+Z 撤销。"
+                    : $"已生成 {result.SuccessCount} 个实体，{result.FailCount} 段未完整生成。详情见日志。";
+                Log(_buildStatus.Text);
+                if (completed && drawn) ResetPaths();
             }
             catch (Exception ex)
             {
-                Log("[失败] " + ex.Message + "；如有部分变更，请在当前 PS 工程 Ctrl+Z 撤销。");
+                Log("[生成] " + ex.Message);
+                _buildStatus.Text = "生成失败。可查看日志，或清理已生成的对象。";
             }
-        }
-
-        private void OnBuildRect()
-        {
-            RefreshSegmentInfo();
-            if (_currentSegments == null || _currentSegments.Count == 0)
+            finally
             {
-                Log("[警告] 没有可用段数据。");
-                return;
+                if (batch?.Count > 0) _lastBatch = batch;
+                _building = false;
+                _previewDirty = !completed;
+                UpdatePickerAvailability();
+                UpdateWorkflowControls();
             }
-            var p = CollectRectParams();
-            Log(string.Format("[开始] 矩形 {0}x{1}，共 {2} 段",
-                p.Width, p.Height, _currentSegments.Count));
-            var result = GeometryBuilder.BuildForSegments(_currentSegments, p);
-            ReportResult(result);
         }
 
-        private void OnBuildCyl()
+        private void CleanLastBuild()
         {
-            RefreshSegmentInfo();
-            if (_currentSegments == null || _currentSegments.Count == 0)
+            if (_lastBatch == null || _building || _drawingActive || !EnsureCurrentScene()) return;
+            _building = true;
+            UpdatePickerAvailability();
+            UpdateWorkflowControls();
+            try
             {
-                Log("[警告] 没有可用段数据。");
-                return;
+                bool complete = _lastBatch.RemoveCreated(Log);
+                if (complete) _lastBatch = null;
+                _buildStatus.Text = complete ? "已清理上次生成的对象。" : "有生成物未清理，可查看日志并重试。";
             }
-            var p = CollectCylParams();
-            string desc = string.Format("圆柱 D={0}", p.Diameter);
-            if (p.PipeCount > 1) desc += string.Format("，{0}根@{1}", p.PipeCount, p.PipeSpacing);
-            if (p.RoundCornerForCylinder) desc += "，拐角过渡";
-            Log(string.Format("[开始] {0}，共 {1} 段", desc, _currentSegments.Count));
-            var result = GeometryBuilder.BuildForSegments(_currentSegments, p);
-            ReportResult(result);
-        }
-
-        private void ReportResult(GeometryBuilder.BuildResult result)
-        {
-            Log(string.Format("[完成] 成功 {0}，失败 {1}", result.SuccessCount, result.FailCount));
-            foreach (var msg in result.Messages) Log("  · " + msg);
+            catch (Exception ex)
+            {
+                Log("[清理] " + ex.Message);
+                _buildStatus.Text = "清理失败，详情见日志。";
+            }
+            finally
+            {
+                _building = false;
+                UpdatePickerAvailability();
+                UpdateWorkflowControls();
+            }
         }
 
         // =================================================================

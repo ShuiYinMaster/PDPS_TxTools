@@ -389,10 +389,16 @@
       <DependentUpon>FenceBuilderForm.cs</DependentUpon>
     </Compile>
     <Compile Include="AutoFance\FenceDesign.cs" />
+    <Compile Include="AutoFance\FenceDoubleGate.cs" />
+    <Compile Include="AutoFance\FenceDoubleGateForm.cs" />
     <Compile Include="AutoFance\FenceDxfReader.cs" />
+    <Compile Include="AutoFance\FenceEditForm.cs" />
     <Compile Include="AutoFance\FenceGeometryBuilder.cs" />
     <Compile Include="AutoFance\FenceLayoutPlanner.cs" />
     <Compile Include="AutoFance\FenceParameters.cs" />
+    <Compile Include="AutoFance\FencePanelEdit.cs" />
+    <Compile Include="AutoFance\FencePathUpdate.cs" />
+    <Compile Include="AutoFance\FencePlacement.cs" />
     <Compile Include="AutoFance\FencePreferences.cs" />
     <Compile Include="AutoFance\FenceSettingsForm.cs">
       <SubType>Form</SubType>
@@ -439,9 +445,13 @@
     <Compile Include="LibPathSync\SyncLibPathCommand.cs" />
     <Compile Include="LibPathSync\SyncToSelectedComponentCommand.cs" />
     <Compile Include="LineToSolid\GeometryBuilder.cs" />
+    <Compile Include="LineToSolid\GeometryPreview.cs" />
     <Compile Include="LineToSolid\LineToSolidCommand.cs" />
     <Compile Include="LineToSolid\LineToSolidForm.cs">
       <SubType>Form</SubType>
+    </Compile>
+    <Compile Include="LineToSolid\LineToSolidForm.Drawing.cs">
+      <DependentUpon>LineToSolidForm.cs</DependentUpon>
     </Compile>
     <Compile Include="LineToSolid\PolylineReader.cs" />
     <Compile Include="MechArena\MechArenaCommand.cs" />
@@ -543,6 +553,7 @@
     <Compile Include="ExportByColor\CgrFeatureCfv3Adapter.cs" />
     <Compile Include="ExportByColor\Cfv3Encoder.cs" />
     <Compile Include="ExportByColor\ThreeDXmlWriter.cs" />
+    <Compile Include="ExportByColor\JtThreeDXmlExport.cs" />
     <Compile Include="ExportByColor\CgrSceneRecords.cs" />
     <Compile Include="ExportByColor\CgrContainer.cs" />
     <Compile Include="ExportByColor\CgrSurfaceOrientation.cs" />
@@ -554,6 +565,7 @@
     <Compile Include="SRC\PluginLog.cs" />
     <Compile Include="SRC\PickFocus.cs" />
     <Compile Include="SRC\SceneUndoScope.cs" />
+    <Compile Include="SRC\ViewportDrawing.cs" />
     <Compile Include="SRC\SceneCreationBatch.cs" />
     <Compile Include="SRC\StudySnapshot.cs" />
     <Compile Include="SRC\PickAwareTxForm.cs">

@@ -1,5 +1,6 @@
 ﻿using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Reflection;
 using Tecnomatix.Engineering;
 
@@ -37,7 +38,11 @@ namespace TxTools.FenceBuilder
         public static BuildResult Build(
             FenceLayout layout,
             FenceParameters p,
-            Action<string> log, BuildResult result = null, bool orientBoxes = false)
+            Action<string> log, BuildResult result = null, bool orientBoxes = false) =>
+            Build(layout, p, log, result, orientBoxes, null);
+
+        internal static BuildResult Build(FenceLayout layout, FenceParameters p, Action<string> log,
+            BuildResult result, bool orientBoxes, TxComponent target)
         {
             result = result ?? new BuildResult();
             if (layout == null || layout.Posts.Count + layout.Panels.Count == 0)
@@ -51,9 +56,9 @@ namespace TxTools.FenceBuilder
             //   - 如果 CreateUnderActiveModeling 启用,先尝试找"当前正在建模"的 component 作为父级
             //     (该 component 的 IsOpenForModeling=true,围栏几何直接挂在它内部)
             //   - 否则在 PhysicalRoot 下 CreateResource 新建独立容器
-            TxComponent topComp = null;
+            TxComponent topComp = target;
 
-            if (p.CreateUnderActiveModeling)
+            if (topComp == null && p.CreateUnderActiveModeling)
             {
                 topComp = TryFindActiveModelingComponent(log);
                 if (topComp != null)
@@ -112,12 +117,27 @@ namespace TxTools.FenceBuilder
                 }
             }
 
+            if (target != null)
+            {
+                result.Container = target;
+                result.UsedActiveModeling = true;
+                target.SetModelingScope();
+            }
             // 2) 所有几何统一建在 topComp 内
             //    如果是新建的 Resource,需要先 SetModelingScope;
             //    如果使用了当前正在建模的资源,已经在建模状态,可以省略 SetModelingScope,但调用一次也无害
-            try { topComp.SetModelingScope(); }
+            try { if (target == null) topComp.SetModelingScope(); }
             catch (Exception ex) { log?.Invoke("[Builder] WARN SetModelingScope: " + ex.Message); }
 
+            var groupNames = target == null ? null : new HashSet<string>(FencePanelEdit.Owned<TxGroup>(topComp)
+                .Select(group => group.Name), StringComparer.OrdinalIgnoreCase);
+            string AvailableGroupName(string name)
+            {
+                if (groupNames == null) return name;
+                string candidate = name;
+                for (int i = 2; !groupNames.Add(candidate); i++) candidate = name + "_" + i;
+                return candidate;
+            }
             try
             {
                 // 立柱(含可选底板): 每根立柱创建完后,把"立柱+底板"打包成一个 TxGroup
@@ -133,10 +153,15 @@ namespace TxTools.FenceBuilder
 
                     if (postSolids.Count > 0)
                     {
+                        if (postSolids[0].Name.StartsWith("FencePost", StringComparison.Ordinal))
+                        {
+                            try { FencePanelEdit.RegisterPost(postSolids[0], layout.GroundZ); }
+                            catch (Exception ex) { log?.Invoke("[Builder] WARN 写入立柱标高失败：" + ex.Message); }
+                        }
                         // 命名: Post_si_pi (段 -1 = 拐角)
                         string segTag = (post.SegmentIndex >= 0) ? ("S" + post.SegmentIndex) : "Corner";
                         string groupName = "Post_" + segTag + "_" + postIdx;
-                        ITxObject group = TryCreateGroup(topComp, groupName, postSolids, log);
+                        ITxObject group = TryCreateGroup(topComp, AvailableGroupName(groupName), postSolids, log);
                         if (group != null) result.PostGroups.Add(group);
                         postIdx++;
                     }
@@ -157,8 +182,10 @@ namespace TxTools.FenceBuilder
                     if (panelSolids.Count > 0)
                     {
                         string groupName = "Panel_" + panel.SegmentIndex + "_" + panel.IndexInSegment;
-                        ITxObject group = TryCreateGroup(topComp, groupName, panelSolids, log);
+                        ITxObject group = TryCreateGroup(topComp, AvailableGroupName(groupName), panelSolids, log);
                         if (group != null) result.PanelGroups.Add(group);
+                        try { FencePanelEdit.Register(topComp, group as TxGroup, panelSolids, panel, layout, p); }
+                        catch (Exception ex) { log?.Invoke("[Builder] WARN 写入单片围栏记录失败：" + ex.Message); }
                     }
                 }
             }
@@ -184,7 +211,7 @@ namespace TxTools.FenceBuilder
         /// 用反射构造 TxGroupCreationData(兼容不同 PS 版本的命名空间布局)。
         /// 创建后把 members 加入 group(成员需在同一 component 内)。
         /// </summary>
-        private static ITxObject TryCreateGroup(
+        internal static ITxObject TryCreateGroup(
             TxComponent parent, string name, List<TxSolid> members, Action<string> log)
         {
             try
@@ -454,34 +481,42 @@ namespace TxTools.FenceBuilder
         private static void BuildOnePanel(TxComponent comp, MeshPanelPlacement pan, FenceParameters p,
             FenceLayout layout, BuildResult result, Action<string> log, bool orientBoxes)
         {
+            double z = layout.GroundZ + p.GroundClearance;
+            TxVector edge = AddXY(new TxVector(pan.LeftPostCenter.X, pan.LeftPostCenter.Y, z), pan.DirAlong, p.PostWidth / 2 + p.PostGap);
+            BuildPanelGeometry(comp, edge, pan.DirAlong, pan.DirNormal, pan.ActualWidth, p, result, log, orientBoxes);
+        }
+
+        internal static void BuildPanelGeometry(TxComponent comp, TxVector leftEdge, TxVector dirAlong, TxVector normal,
+            double panelW, FenceParameters p, BuildResult result, Action<string> log, bool orientBoxes, string prefix = "Fence",
+            Action<TxSolid> registered = null)
+        {
             double frameDim = Math.Max(p.MeshFrameWidth, p.MeshFrameThickness);
-            double meshBotZ = layout.GroundZ + p.GroundClearance;
+            double meshBotZ = leftEdge.Z;
             double meshTopZ = meshBotZ + p.MeshHeight;
-            double panelW = pan.ActualWidth;
             double innerH = p.MeshHeight - 2.0 * frameDim;
             double innerW = panelW - 2.0 * frameDim;
 
-            TxVector dirAlong = pan.DirAlong;
-            TxVector horizontalBoxX = orientBoxes ? pan.DirNormal : null;
+            TxVector horizontalBoxX = orientBoxes ? normal : null;
             TxVector verticalBoxX = orientBoxes ? dirAlong : null;
-            TxVector leftEdge = AddXY(pan.LeftPostCenter, dirAlong, p.PostWidth / 2.0 + p.PostGap);
 
             // 1) 下沿: zDir=dirAlong, 截面 X=nrm 方向, Y=世界Z 方向
             TxVector botLoc = new TxVector(leftEdge.X, leftEdge.Y, meshBotZ + frameDim / 2.0);
-            TxSolid bot = CreateBoxCore(comp, "FenceFrameBottom", botLoc, dirAlong,
+            TxSolid bot = CreateBoxCore(comp, prefix + "FrameBottom", botLoc, dirAlong,
                 frameDim, frameDim, panelW, log, horizontalBoxX);
             if (bot != null)
             {
+                registered?.Invoke(bot);
                 AppearanceHelper.TrySetColor(bot, p.FrameColor, log);
                 result.CreatedSolids.Add(bot); result.FrameRailCount++;
             }
 
             // 2) 上沿: 同下沿,Z 移到 meshTopZ - frame/2
             TxVector topLoc = new TxVector(leftEdge.X, leftEdge.Y, meshTopZ - frameDim / 2.0);
-            TxSolid top = CreateBoxCore(comp, "FenceFrameTop", topLoc, dirAlong,
+            TxSolid top = CreateBoxCore(comp, prefix + "FrameTop", topLoc, dirAlong,
                 frameDim, frameDim, panelW, log, horizontalBoxX);
             if (top != null)
             {
+                registered?.Invoke(top);
                 AppearanceHelper.TrySetColor(top, p.FrameColor, log);
                 result.CreatedSolids.Add(top); result.FrameRailCount++;
             }
@@ -492,10 +527,11 @@ namespace TxTools.FenceBuilder
                 TxVector leftLoc = AddXY(
                     new TxVector(leftEdge.X, leftEdge.Y, meshBotZ + frameDim),
                     dirAlong, frameDim / 2.0);
-                TxSolid leftRail = CreateBoxCore(comp, "FenceFrameLeft", leftLoc, new TxVector(0, 0, 1),
+                TxSolid leftRail = CreateBoxCore(comp, prefix + "FrameLeft", leftLoc, new TxVector(0, 0, 1),
                     frameDim, frameDim, innerH, log, verticalBoxX);
                 if (leftRail != null)
                 {
+                    registered?.Invoke(leftRail);
                     AppearanceHelper.TrySetColor(leftRail, p.FrameColor, log);
                     result.CreatedSolids.Add(leftRail); result.FrameRailCount++;
                 }
@@ -504,10 +540,11 @@ namespace TxTools.FenceBuilder
                 TxVector rightLoc = AddXY(
                     new TxVector(leftEdge.X, leftEdge.Y, meshBotZ + frameDim),
                     dirAlong, panelW - frameDim / 2.0);
-                TxSolid rightRail = CreateBoxCore(comp, "FenceFrameRight", rightLoc, new TxVector(0, 0, 1),
+                TxSolid rightRail = CreateBoxCore(comp, prefix + "FrameRight", rightLoc, new TxVector(0, 0, 1),
                     frameDim, frameDim, innerH, log, verticalBoxX);
                 if (rightRail != null)
                 {
+                    registered?.Invoke(rightRail);
                     AppearanceHelper.TrySetColor(rightRail, p.FrameColor, log);
                     result.CreatedSolids.Add(rightRail); result.FrameRailCount++;
                 }
@@ -522,7 +559,7 @@ namespace TxTools.FenceBuilder
             //    PS 自选 X/Y 时,二者都在 dirAlong-Z 平面里,都是大尺寸,X/Y 谁朝哪边视觉上一致
             if (innerW > 1.0 && innerH > 1.0)
             {
-                TxVector nrm = pan.DirNormal;
+                TxVector nrm = normal;
                 // 中央点 (在网片几何中央)
                 TxVector meshCenter = AddXY(
                     new TxVector(leftEdge.X, leftEdge.Y, meshBotZ + frameDim + innerH / 2.0),
@@ -532,10 +569,11 @@ namespace TxTools.FenceBuilder
                     meshCenter.X - nrm.X * p.MeshThickness / 2.0,
                     meshCenter.Y - nrm.Y * p.MeshThickness / 2.0,
                     meshCenter.Z);
-                TxSolid mesh = CreateBoxCore(comp, "FenceMesh", meshLoc, nrm,
+                TxSolid mesh = CreateBoxCore(comp, prefix + "Mesh", meshLoc, nrm,
                     innerW, innerH, p.MeshThickness, log, verticalBoxX);
                 if (mesh != null)
                 {
+                    registered?.Invoke(mesh);
                     AppearanceHelper.TrySetColor(mesh, p.MeshColor, log);
                     AppearanceHelper.TrySetTransparency(mesh, 0.5, log);
                     result.CreatedSolids.Add(mesh);
@@ -555,7 +593,7 @@ namespace TxTools.FenceBuilder
         // 为规避 X/Y 朝向不可控:
         //   - 所有方管和立柱采用正方形截面(W=H), X/Y 朝向无视觉差
         //   - 薄板 zDir=nrm, X/Y 都是大尺寸(innerW×innerH), X/Y 朝向也无视觉差
-        private static TxSolid CreateBoxCore(TxComponent comp, string name,
+        internal static TxSolid CreateBoxCore(TxComponent comp, string name,
             TxVector basePoint, TxVector zDir,
             double edgeX, double edgeY, double edgeAlong, Action<string> log, TxVector xDir)
         {

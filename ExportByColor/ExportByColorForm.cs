@@ -29,10 +29,13 @@ namespace TxTools.ExportByColor
         private ExportMode _cgrMode;
         private ExportMode _meshFormat;
         private CheckBox _reconstructCylinders;
+        private CheckBox _omitPsParents;
         private CheckBox _mergeMeshes;
         private RichTextBox _rtbLog;
         private Button _btnRun;
         private Button _btnEndModeling;
+        private Button _btnEnumerate;
+        private Button _btnClear;
         private ProgressBar _progress;
         private volatile bool _closing;
         private CancellationTokenSource _exportCancellation;
@@ -45,7 +48,8 @@ namespace TxTools.ExportByColor
         {
             internal readonly string Id, Label, Format;
             internal readonly CgrBackend Backend;
-            internal bool SupportsCylinders => Format == "CGR" || Format == "JT_CGR";
+            internal bool UsesJt => Format == "JT_CGR" || Format == "JT_3DXML";
+            internal bool SupportsCylinders => UsesJt || Format == "CGR" || (Format == "3DXML" && Backend == CgrBackend.LineFace);
             internal ExportMode(string id, string label, string format, CgrBackend backend = CgrBackend.Compact)
             { Id = id; Label = label; Format = format; Backend = backend; }
         }
@@ -212,7 +216,14 @@ namespace TxTools.ExportByColor
             FlowLayoutPanel content;
             var card = FormUiKit.MkCard("参数", 320, 280, out content);
             card.Dock = DockStyle.Fill;
-            content.AutoScroll = false;
+            var layout = new TableLayoutPanel
+            {
+                Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2,
+                Padding = content.Padding, Margin = Padding.Empty
+            };
+            layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
 
             var rowOrigin = FormUiKit.MkRowFlow();
             rowOrigin.Controls.Add(FormUiKit.MkFieldLabel("参考坐标:"));
@@ -227,19 +238,26 @@ namespace TxTools.ExportByColor
             };
             PickFocus.Wire(_frameOrigin);
             rowOrigin.Controls.Add(_frameOrigin);
-            content.Controls.Add(rowOrigin);
+            layout.Controls.Add(rowOrigin, 0, 0);
 
-            _exportTabs = new TabControl { Width = 290, Height = 216, Font = FormUiKit.BaseFont };
+            _exportTabs = new TabControl { Dock = DockStyle.Fill, Font = FormUiKit.BaseFont };
             var cgrTab = new TabPage("3DXML / CGR");
-            var cgrOptions = BuildOptionPanel(cgrTab);
             _reconstructCylinders = new CheckBox { Text = "内外圆柱重建", AutoSize = true,
-                Checked = ReadPreference("ReconstructCylinders") == "1", Margin = new Padding(3, 6, 3, 2) };
+                Checked = ReadPreference("ReconstructCylinders") == "1" };
             _reconstructCylinders.CheckedChanged += (s, e) =>
                 WritePreference("ReconstructCylinders", _reconstructCylinders.Checked ? "1" : "0");
-            AddExclusiveOptions(cgrOptions, "CgrMode", new[]
+            _omitPsParents = new CheckBox { Text = "无层级导出", AutoSize = true,
+                AccessibleDescription = "忽略导出资源在 PS 中的外部父级",
+                Checked = ReadPreference("OmitPsParents") == "1" };
+            _omitPsParents.CheckedChanged += (s, e) => WritePreference("OmitPsParents", _omitPsParents.Checked ? "1" : "0");
+            var cgrOptions = new FlowLayoutPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = false };
+            cgrOptions.Controls.Add(_reconstructCylinders);
+            cgrOptions.Controls.Add(_omitPsParents);
+            AddExclusiveOptions(BuildOptionPanel(cgrTab, cgrOptions), "CgrMode", new[]
             {
                 new ExportMode("3dxml", "直出 3DXML", "3DXML"),
-                new ExportMode("3dxml-line", "直出 3DXML（R38 线面几何）", "3DXML", CgrBackend.LineFace),
+                new ExportMode("3dxml-line", "直出 3DXML（线面选择）", "3DXML", CgrBackend.LineFace),
+                new ExportMode("jt-3dxml", "资源 JT → 3DXML（简化树与线面）", "JT_3DXML", CgrBackend.LineFace),
                 new ExportMode("ps-cgr", "PS 三角面 → CGR → CATIA", "CGR"),
                 new ExportMode("ps-line", "PS 线面压缩 → CGR → CATIA", "CGR", CgrBackend.LineFace),
                 new ExportMode("jt-cgr", "JT → CGR → CATIA", "JT_CGR"),
@@ -250,7 +268,6 @@ namespace TxTools.ExportByColor
                 _reconstructCylinders.Enabled = mode.SupportsCylinders;
                 UpdateEndModelingAction();
             });
-            cgrOptions.Controls.Add(_reconstructCylinders);
             var meshTab = new TabPage("STL / OBJ / PLY / FBX");
             var meshOptions = BuildOptionPanel(meshTab);
             AddExclusiveOptions(meshOptions, "MeshFormat", new[]
@@ -273,17 +290,32 @@ namespace TxTools.ExportByColor
                 WritePreference("ExportTab", _exportTabs.SelectedIndex == 1 ? "mesh" : "cgr");
                 UpdateEndModelingAction();
             };
-            content.Controls.Add(_exportTabs);
-            FormUiKit.FillWidthInFlow(content, _exportTabs);
+            layout.Controls.Add(_exportTabs, 0, 1);
+            card.Controls.Remove(content);
+            card.Controls.Add(layout);
+            card.Controls.SetChildIndex(layout, 0);
+            content.Dispose();
 
             return card;
         }
 
-        private static FlowLayoutPanel BuildOptionPanel(TabPage page)
+        private static FlowLayoutPanel BuildOptionPanel(TabPage page, Control footer = null)
         {
             var panel = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown,
                 WrapContents = false, AutoScroll = true, Padding = new Padding(8, 5, 4, 4) };
-            page.Controls.Add(panel);
+            if (footer == null) page.Controls.Add(panel);
+            else
+            {
+                var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2 };
+                layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+                layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+                layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+                layout.Controls.Add(panel, 0, 0);
+                footer.Margin = new Padding(8, 1, 3, 1);
+                footer.Anchor = AnchorStyles.Left;
+                layout.Controls.Add(footer, 0, 1);
+                page.Controls.Add(layout);
+            }
             return panel;
         }
 
@@ -350,12 +382,12 @@ namespace TxTools.ExportByColor
             actions.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             actions.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
 
-            var btnEnum = FormUiKit.MkFuncButton("枚举可见资源", Theme.BtnPrimary);
-            btnEnum.Click += (s, e) => EnumerateVisible();
-            var btnClear = FormUiKit.MkFuncButton("清空列表", Theme.BtnSecondary);
-            btnClear.Click += (s, e) => ClearGrid();
-            actions.Controls.Add(btnEnum, 0, 0);
-            actions.Controls.Add(btnClear, 1, 0);
+            _btnEnumerate = FormUiKit.MkFuncButton("枚举可见资源", Theme.BtnPrimary);
+            _btnEnumerate.Click += (s, e) => EnumerateVisible();
+            _btnClear = FormUiKit.MkFuncButton("清空列表", Theme.BtnSecondary);
+            _btnClear.Click += (s, e) => ClearGrid();
+            actions.Controls.Add(_btnEnumerate, 0, 0);
+            actions.Controls.Add(_btnClear, 1, 0);
             _btnEndModeling = FormUiKit.MkFuncButton("结束建模", Theme.BtnSecondary);
             _btnEndModeling.Click += (s, e) => EndSelectedModeling();
             actions.Controls.Add(_btnEndModeling, 2, 0);
@@ -427,9 +459,10 @@ namespace TxTools.ExportByColor
         private void UpdateEndModelingAction()
         {
             if (_btnEndModeling == null) return;
-            bool jt = _exportTabs.SelectedIndex == 0 && _cgrMode?.Format == "JT_CGR";
+            bool jt = _exportTabs.SelectedIndex == 0 && _cgrMode?.UsesJt == true;
             _btnEndModeling.Visible = jt;
             _btnEndModeling.Enabled = jt && _btnRun.Enabled;
+            SuspendPicking(!_btnRun.Enabled);
         }
 
         private bool TryGetExportResources(out List<ITxObject> picked)
@@ -499,10 +532,10 @@ namespace TxTools.ExportByColor
 
         private void RunExport()
         {
-            if (!TryGetExportResources(out var picked)) return;
             var route = _exportTabs.SelectedIndex == 0 ? _cgrMode : _meshFormat;
             string format = route.Format;
-            if (format == "JT_CGR")
+            if (!TryGetExportResources(out var picked)) return;
+            if (route.UsesJt)
             {
                 try
                 {
@@ -528,9 +561,10 @@ namespace TxTools.ExportByColor
             }
             string origin = originLocation == null ? "" : _frameOrigin.Text.Trim();
             bool reconstructCylinders = route.SupportsCylinders && _reconstructCylinders.Checked;
+            bool includePsParents = _exportTabs.SelectedIndex != 0 || !_omitPsParents.Checked;
             CgrBackend cgrBackend = reconstructCylinders ? CgrBackend.LineFace : route.Backend;
             string output = null;
-            if (format == "3DXML")
+            if (format == "3DXML" || format == "JT_3DXML")
             {
                 using (var dialog = new SaveFileDialog
                 {
@@ -539,7 +573,7 @@ namespace TxTools.ExportByColor
                     DefaultExt = "3dxml",
                     AddExtension = true,
                     OverwritePrompt = true,
-                    FileName = "TxTools_Direct_" + DateTime.Now.ToString("yyyyMMdd_HHmmss") + ".3dxml"
+                    FileName = (route.UsesJt ? "TxTools_JT_" : "TxTools_Direct_") + DateTime.Now.ToString("yyyyMMdd_HHmmss") + ".3dxml"
                 })
                 {
                     if (dialog.ShowDialog(this) != DialogResult.OK) return;
@@ -563,6 +597,7 @@ namespace TxTools.ExportByColor
             _lastProgressBucket = -1;
             Log("=== 开始导出 " + format + " ===");
             Log("资源: " + picked.Count + " 个, 原点: " + (origin.Length > 0 ? origin : "世界坐标"));
+            if (!includePsParents) Log("[无层级导出] 导出资源直接置于输出装配根节点。");
             if (reconstructCylinders && route.Backend != cgrBackend)
                 Log("[CGR] 内外圆柱重建已启用，使用支持圆柱面和圆边的线面编码。");
             Action<bool, string> complete = (ok, msg) =>
@@ -586,21 +621,28 @@ namespace TxTools.ExportByColor
             };
             try
             {
-                if (format == "JT_CGR")
+                if (format == "JT_3DXML")
+                {
+                    _svc.RunJtToThreeDXmlAsync(picked, output, reconstructCylinders, originLocation,
+                        Log, SetProgress, complete, cancellation.Token, includePsParents);
+                }
+                else if (format == "JT_CGR")
                 {
                     Log("JT 模式：从资源解析 JT 文件生成 CGR；外观读取关联零件三角面并变换到外观位置，再插入 CATIA。");
-                    _svc.RunJtToCgrAsync(picked, Log, SetProgress, complete, cgrBackend, reconstructCylinders, originLocation, cancellation.Token);
+                    _svc.RunJtToCgrAsync(picked, Log, SetProgress, complete, cgrBackend, reconstructCylinders, originLocation,
+                        cancellation.Token, includePsParents);
                 }
                 else
                 {
                     _svc.RunAsync(picked, origin, format, output, _exportTabs.SelectedIndex == 1 && _mergeMeshes.Checked,
-                        Log, SetProgress, complete, cgrBackend, reconstructCylinders, originLocation, cancellation.Token);
+                        Log, SetProgress, complete, cgrBackend, reconstructCylinders, originLocation, cancellation.Token, includePsParents);
                 }
             }
             catch (Exception ex)
             {
                 _exportCancellation = null;
                 cancellation.Dispose();
+                if (_closing || IsDisposed) return;
                 _btnRun.Enabled = true;
                 SuspendPicking(false);
                 UpdateEndModelingAction();

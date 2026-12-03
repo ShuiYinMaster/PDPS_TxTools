@@ -217,7 +217,10 @@ namespace TxTools.FenceBuilder
                     _preferences = saved;
                     if (DrawingTabSelected)
                     {
-                        _loadedDrawingParameters = null;
+                        _loadedDrawingParameters = _drawingTarget == null ? null : saved.Parameters;
+                        if (_originalDrawing != null)
+                            _drawingParametersChanged = Newtonsoft.Json.JsonConvert.SerializeObject(DrawingParameters()) !=
+                                Newtonsoft.Json.JsonConvert.SerializeObject(_originalDrawing.Parameters);
                         _drawingDirty = true;
                         UpdateDrawingControls("围栏参数已保存。");
                     }
@@ -341,6 +344,7 @@ namespace TxTools.FenceBuilder
 
         private void OnGenerate(object sender, EventArgs e)
         {
+            if (_fenceEditor != null) return;
             if (DrawingTabSelected)
             {
                 GenerateDrawing();

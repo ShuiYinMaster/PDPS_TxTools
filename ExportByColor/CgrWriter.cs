@@ -199,7 +199,8 @@ namespace TxTools.ExportByColor
             faces=FilterZeroArea(vertices,faces,null);
             BuildStreams(vertices,faces,FirstId,out scene,out packet,out nextId);WriteContainer(scene,packet,outPath,vertices);
         }
-        private static List<Face> FilterZeroArea(List<float[]> vertices,List<Face> faces,Action<string> progress,CancellationToken cancellation=default)
+        internal static List<Face> FilterZeroArea(List<float[]> vertices,List<Face> faces,Action<string> progress,
+            CancellationToken cancellation=default,bool allowEmpty=false)
         {
             var kept=new List<Face>(faces.Count);int checkedFaces=0;int removed=0;
             foreach(var f in faces)
@@ -221,7 +222,7 @@ namespace TxTools.ExportByColor
                 kept.Add(f);
             }
             if(progress!=null) progress("[CGR] 零面积检查：输入 "+faces.Count+"，保留 "+kept.Count+"，排除 "+removed+" 个重合/共线退化面（不设面积阈值）");
-            if(kept.Count==0) throw new ArgumentException("No nonzero-area triangles remain");
+            if(kept.Count==0&&!allowEmpty) throw new ArgumentException("No nonzero-area triangles remain");
             return kept;
         }
         private static void BuildStreams(List<float[]> vertices,List<Face> faces,uint firstId,out byte[] scene,out byte[] packet,out uint nextId,uint pickOffset=0)

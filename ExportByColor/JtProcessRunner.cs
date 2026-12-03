@@ -11,7 +11,7 @@ namespace TxTools.ExportByColor
     // no global process-name kill and no parameterless WaitForExit are used.
     internal static class JtProcessRunner
     {
-        internal static string DescribeFailure(string process, int exitCode, string logPath)
+        internal static string DescribeFailure(string process, int exitCode, string logPath, bool includeLogPath = true)
         {
             string reason = null;
             try
@@ -27,7 +27,7 @@ namespace TxTools.ExportByColor
             catch (IOException) { }
             catch (UnauthorizedAccessException) { }
             return process + "，退出码=" + exitCode + (string.IsNullOrEmpty(reason) ? "" : "；原因=" + reason)
-                + "；日志=" + logPath;
+                + (includeLogPath ? "；日志=" + logPath : "");
         }
 
         internal static string Quote(string value)

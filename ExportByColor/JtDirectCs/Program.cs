@@ -12,8 +12,8 @@ using Reader = DLAT.JTReader.StreamReader;
 partial class Program
 {
     sealed class Segment { public Guid Id; public int Ordinal, Type; public byte[] Data; public Element Legacy; }
-    sealed class Node { public string Type, Text; public int Id; public int[] Attributes = new int[0], Children = new int[0]; public Guid Segment; public double[] Matrix, RGBA; public uint Inhibit, Final; public byte State; }
-    sealed class Binding { public Segment Segment; public double[] Matrix, RGBA; public bool Mirrored; }
+    sealed class Node { public string Type, Text, Name, ExternalId, Usage, Units; public int Id; public int[] Attributes = new int[0], Children = new int[0]; public Guid Segment; public double[] Matrix, RGBA; public uint Inhibit, Final; public byte State; }
+    sealed class Binding { public Segment Segment; public double[] Matrix, RGBA; public bool Mirrored; public int Product; }
     sealed class Face { public int[] Ids; public byte[] RGB; public byte Alpha; public int Surface; public double[] Normal; }
     static int sourceMajor, sourceMinor, defaultMaterialShapes;
     static Dictionary<int, Node> nodes = new Dictionary<int, Node>();
@@ -128,7 +128,14 @@ partial class Program
         using (var r = R(data))
         {
             for (int seq = 0; seq < 2; seq++) { while (true) { long p = r.BaseStream.Position; int len = r.ReadInt32(); Guid g = GuidAt(r); r.BaseStream.Position = p; if (g == new Guid("ffffffff-ffff-ffff-ffff-ffffffffffff")) { if (len != 16) throw new InvalidDataException("Invalid end marker"); r.BaseStream.Position = p + 20; break; } ParseElement(r); } }
-            if (r.ReadUInt16() != 1) throw new InvalidDataException("Property table version"); int count = Count(r, 8); for (int i = 0; i < count; i++) { int id = r.ReadInt32(); while (true) { int key = r.ReadInt32(); if (key == 0) break; int value = r.ReadInt32(); if (nodes[key].Text == "JT_LLPROP_SHAPEIMPL") nodes[id].Segment = nodes[value].Segment; } }
+            if (r.ReadUInt16() != 1) throw new InvalidDataException("Property table version");
+            int count = Count(r, 8);
+            for (int i = 0; i < count; i++)
+            {
+                int id = r.ReadInt32();
+                for (int key; (key = r.ReadInt32()) != 0;)
+                    ApplyProperty(id, nodes[key].Text, r.ReadInt32());
+            }
             if (r.BaseStream.Position != r.BaseStream.Length) throw new InvalidDataException("Trailing LSG bytes");
         }
     }
@@ -168,11 +175,14 @@ partial class Program
         foreach (int child in node.Children) MarkAlternateTriangles(child, depth + 1);
     }
 
-    static void Walk(int id, double[] matrix, double[] rgba, uint final, HashSet<int> path)
+    static void Walk(int id, double[] matrix, double[] rgba, uint final, HashSet<int> path,
+        int product = -1, bool representation = false, bool definition = false)
     {
         if (path.Count > 1000 || !path.Add(id)) throw new InvalidDataException("Cyclic JT graph"); var n = nodes[id]; rgba = (double[])rgba.Clone();
+        if (products != null)
+            product = SelectProduct(n, product, definition, ref representation);
         foreach (int attr in n.Attributes) { var a = nodes[attr]; if (a.RGBA != null && (a.State & 4) == 0) { uint allowed = ~a.Inhibit & ((a.State & 2) != 0 ? uint.MaxValue : ~final); if ((allowed & 64) != 0) Array.Copy(a.RGBA, rgba, 3); if ((allowed & 128) != 0) rgba[3] = a.RGBA[3]; final |= a.Final & allowed; } if (a.Matrix != null) { if (sourceMajor > 9 && n.Type != "10dd102a") throw new InvalidDataException("Transform on non-instance node"); matrix = Multiply(a.Matrix, matrix); } }
-        if (n.Type == "10dd1077") { Segment s; if (n.Segment == Guid.Empty || !segments.TryGetValue(n.Segment, out s)) throw new InvalidDataException("Missing shape binding"); if (rgba.Take(3).Any(double.IsNaN)) { for(int i=0;i<3;i++)if(double.IsNaN(rgba[i]))rgba[i]=0.8; defaultMaterialShapes++; Console.WriteLine("MATERIAL_DEFAULT node="+id+" RGB=204,204,204; application neutral default for undefined diffuse RGB"); } bindings.Add(new Binding { Segment = s, Matrix = matrix, RGBA = rgba, Mirrored = IsMirroredRigidTransform(matrix) }); }
+        if (n.Type == "10dd1077") { Segment s; if (n.Segment == Guid.Empty || !segments.TryGetValue(n.Segment, out s)) throw new InvalidDataException("Missing shape binding"); if (rgba.Take(3).Any(double.IsNaN)) { for(int i=0;i<3;i++)if(double.IsNaN(rgba[i]))rgba[i]=0.8; defaultMaterialShapes++; Console.WriteLine("MATERIAL_DEFAULT node="+id+" RGB=204,204,204; application neutral default for undefined diffuse RGB"); } bindings.Add(new Binding { Segment = s, Matrix = matrix, RGBA = rgba, Mirrored = IsMirroredRigidTransform(matrix), Product = product }); }
         var selectedChildren = n.Children;
         if (n.Type == "10dd104c" && n.Children.Length > 1)
         {
@@ -185,7 +195,11 @@ partial class Program
             Console.WriteLine("LOD node=" + id + " alternatives=" + n.Children.Length +
                 " selected=" + (closest < 0 ? "non-triangle" : n.Children[closest] + " index=" + closest));
         }
-        foreach (int child in selectedChildren) Walk(child, matrix, rgba, final, path);
+        bool childIsDefinition = product >= 0 && (n.Type == "10dd102a" ||
+            (definition && n.Type == "10dd103e" && selectedChildren.Length == 1 &&
+             ProductName(nodes[selectedChildren[0]]) == products[product].Name));
+        foreach (int child in selectedChildren)
+            Walk(child, matrix, rgba, final, path, product, representation, childIsDefinition);
         path.Remove(id);
     }
     static void Decode(Binding binding, int surface, JTFile file)
@@ -332,7 +346,7 @@ partial class Program
         if(file.propertyTable.versionNumber!=1)throw new NotSupportedException("JT8 property table version");
         foreach(var table in file.propertyTable.nodePropertyTable)
             foreach(var property in table.Value.propertyAtomObjectID)
-                if(nodes[property.Key].Text=="JT_LLPROP_SHAPEIMPL")nodes[table.Key].Segment=nodes[property.Value].Segment;
+                ApplyProperty(table.Key, nodes[property.Key].Text, property.Value);
         Console.WriteLine("JT_LEGACY_GRAPH major="+sourceMajor+" segments="+segments.Count+" types="+string.Join(",",segments.Values.GroupBy(s=>s.Type).Select(g=>g.Key+":"+g.Count()))+" nodes="+nodes.Count+" partitions="+nodes.Values.Count(n=>n.Type=="10dd103e"));
         if(sourceMajor==9)Console.WriteLine("JT9_NODE_TYPES "+string.Join(",",nodes.Values.GroupBy(n=>n.Type).Select(g=>g.Key+":"+g.Count())));
     }
@@ -450,14 +464,17 @@ partial class Program
         }
     }
 
-    static void Run(string input, string output)
+    static void Run(string input, string output, string treeOutput)
     {
+        if (treeOutput != null) products = new List<Product>();
         byte[] bytes = File.ReadAllBytes(input), hash;
         using (var h = SHA256.Create()) hash = h.ComputeHash(bytes);
         using (var reader = R(bytes)) ValidateHeader(reader, input);
         if (sourceMajor <= 9) ParseLegacyFile(input);
         else ParseModernFile(bytes);
-        var lsg = segments.Values.Single(s => s.Type == 1); if(sourceMajor>9)ParseLSG(lsg.Data); var root = sourceMajor==9 ? Root9() : nodes.Values.Single(n => n.Type == "10dd103e"); Walk(root.Id, Identity(), new[] { double.NaN, double.NaN, double.NaN, 1.0 }, 0, new HashSet<int>());
+        var lsg = segments.Values.Single(s => s.Type == 1); if(sourceMajor>9)ParseLSG(lsg.Data); var root = sourceMajor==9 ? Root9() : nodes.Values.Single(n => n.Type == "10dd103e");
+        int rootProduct = products == null ? -1 : AddProduct(-1, ProductName(root) ?? Path.GetFileNameWithoutExtension(input));
+        Walk(root.Id, Identity(), new[] { double.NaN, double.NaN, double.NaN, 1.0 }, 0, new HashSet<int>(), rootProduct, definition: true);
         var selected = new HashSet<Guid>(bindings.Select(b => b.Segment.Id));
         var expected = new HashSet<Guid>(segments.Values.Where(TriangleSegment).Select(s => s.Id));
         if (!selected.IsSubsetOf(expected) || expected.Any(id => !selected.Contains(id) && !alternateTriangleSegments.Contains(id)))
@@ -466,7 +483,8 @@ partial class Program
         Console.WriteLine("MATERIAL_ALPHA " + string.Join("; ", bindings.GroupBy(b => (byte)Math.Round(b.RGBA[3] * 255)).OrderBy(g => g.Key).Select(g => "alpha=" + g.Key + " shapes=" + g.Count()))); var file = Blank<JTFile>(); file.majorVersion = sourceMajor; file.minorVersion = sourceMinor; int surface = 0; foreach (var b in bindings.OrderBy(b => b.Segment.Ordinal)) { if(sourceMajor==8)DecodeLegacy(b, ++surface); else if(sourceMajor==9)Decode9(b, ++surface); else Decode(b, ++surface, file); } if (vertices.Count == 0 || faces.Count == 0) throw new InvalidDataException("Empty JT mesh"); using (var h = SHA256.Create()) using (var s = File.OpenRead(input)) if (!hash.SequenceEqual(h.ComputeHash(s))) throw new InvalidDataException("JT changed during conversion");
         Console.WriteLine("MIRRORED_SHAPES " + bindings.Count(binding => binding.Mirrored));
         string tmp = output + ".tmp"; try { using (var w = new BinaryWriter(File.Create(tmp))) { w.Write(Encoding.ASCII.GetBytes("JTMESH02")); w.Write(2); w.Write(hash); w.Write(vertices.Count); w.Write(faces.Count); foreach (var p in vertices) foreach (double v in p) w.Write(F(v)); foreach (var f in faces) { foreach (int i in f.Ids) w.Write(i); w.Write(f.RGB); w.Write(f.Alpha); w.Write(f.Surface); foreach (double v in f.Normal) w.Write(F(v)); } } File.Move(tmp, output); } finally { if (File.Exists(tmp)) File.Delete(tmp); }
+        if (treeOutput != null) WriteProductTree(treeOutput, hash);
         Console.WriteLine("PASS defaultMaterialShapes=" + defaultMaterialShapes + " vertices=" + vertices.Count + " faces=" + faces.Count + " shapes=" + surface + " colors=" + faces.Select(f => BitConverter.ToString(f.RGB)).Distinct().Count());
     }
-    static int Main(string[] args) { Console.OutputEncoding = new UTF8Encoding(false); try { if (args.Length != 2) throw new ArgumentException("Usage: TxTools.JtDecoder input.jt output.jtmesh"); Run(Path.GetFullPath(args[0]), Path.GetFullPath(args[1])); return 0; } catch (NotSupportedException e) { Console.WriteLine("COMPAT_REQUIRED "+e.Message); return 2; } catch (Exception e) { Console.Error.WriteLine(e); return 1; } }
+    static int Main(string[] args) { Console.OutputEncoding = new UTF8Encoding(false); try { if (args.Length != 2 && args.Length != 3) throw new ArgumentException("Usage: TxTools.JtDecoder input.jt output.jtmesh [output.jttree]"); Run(Path.GetFullPath(args[0]), Path.GetFullPath(args[1]), args.Length == 3 ? Path.GetFullPath(args[2]) : null); return 0; } catch (NotSupportedException e) { Console.WriteLine("COMPAT_REQUIRED "+e.Message); return 2; } catch (Exception e) { Console.Error.WriteLine(e); return 1; } }
 }

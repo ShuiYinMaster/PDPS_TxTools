@@ -1,20 +1,21 @@
 # LineToSolid — Curve-to-Solid Geometry / 曲线转实体
 
-Create rectangular or circular solids from line, polyline and arc features in Process Simulate.
+Draw paths or pick line, polyline and arc features to create rectangular or circular solids in Process Simulate.
 
-以场景中已有的曲线特征（**TxPolylineFeature / TxLineFeature / TxArcFeature**）为基线，按用户指定的截面参数（矩形宽×高 / 圆形直径）为每个直线段生成一个独立的长方体或圆柱体。几何体的长度方向自动与所在段方向对齐。
+在三维视口绘制路径，或拾取场景中已有的曲线特征。选择线槽的矩形截面或水管的圆形截面后，可在同一视口预览并生成。每个直段沿路径方向对齐。
 
 ## 功能特性
 
 - **多特征并列独立处理**：可一次添加多个曲线特征（包括独立的圈圈、线段、折线、圆弧），每个特征按自己的内部顺序产生段，**不做跨特征拼接**
+- **交互绘制**支持多条折线路径、闭环、撤销末点、断开另起、三维吸附及沿世界轴正交。每条绘制路径单独处理拐角，闭合路径包含首尾连接段。
 - 自动识别 3 种特征类型：
   - **Polyline**：按节点拆为多段
   - **Line**：1 段
   - **Arc**：按"最大弦高"自适应细分为多段直线段（弦高越小，越接近真圆弧）
 - 截面：**矩形（宽×高）** 或 **圆形（直径）**
 - **长度方向 = 段方向**（无需用户选择，几何体局部 Z 轴对齐段方向）
-- 每段一个独立零件，中心 = 段中点
-- 整批生成包裹在 UndoScope 中，支持 Ctrl+Z 撤销
+- 每批生成在当前 PS 工程创建一个资源，包含直段实体及所选水管拐角过渡。
+- 可在 PS 中 Ctrl+Z 撤销整批生成，也可在插件中清理上次生成物。
 
 ## 文件结构
 
@@ -22,23 +23,20 @@ Create rectangular or circular solids from line, polyline and arc features in Pr
 LineToSolid/
 ├── LineToSolidCommand.cs   入口命令（TxButtonCommand）
 ├── LineToSolidForm.cs      主窗体（TxForm + TxToolStrip + 卡片 + 日志）
+├── LineToSolidForm.Drawing.cs  视口绘制、工程切换与预览生命周期
 ├── PolylineReader.cs       多特征识别 + 段提取 + 圆弧离散
+├── GeometryPreview.cs      路径和截面预览
 ├── GeometryBuilder.cs      几何体创建与姿态对齐
 └── README.md
 ```
 
 ## 使用流程
 
-1. 在 PS 中选中一个或多个曲线特征（Polyline / Line / Arc 都行）
-2. 菜单 → TxTools → LineToSolid，打开窗体
-3. 工具条点 **[从选择添加]**，特征会进入列表
-4. 可以反复选中其他特征 → **[从选择添加]** 累加；点 **[清空列表]** 清空
-5. 在"截面参数"卡片中：
-   - 选择截面类型（矩形 / 圆形）
-   - 输入尺寸（mm）
-   - 如果列表里有圆弧，调整"圆弧最大弦高（mm）"控制细分密度（默认 0.5）
-6. 点 **[生成几何体]**
-7. 不满意可在 PS 中按 Ctrl+Z
+1. 在当前 PS 工程打开 **TxTools → 创建线槽、水管**。
+2. 在 **交互绘制** 中，可用原生坐标框拾取参考标高，再点击 **开始绘制**。在三维视口左键落点。空白处使用参考坐标系的世界 Z，默认是 0。开启吸附时，模型顶点和边提供三维坐标，正交选项沿世界 X、Y 或 Z 约束新段。
+3. 绘制时可用 **撤销末点** 修正落点，按 **Esc** 或点 **断开另起** 开始下一条路径，点 **闭合路径** 连接首尾。双击或点 **完成绘制** 后可生成已确认的路径。
+4. 使用已有曲线时，切换到 **拾取曲线**，在原生多选框中添加曲线或包含曲线的资源、零件。曲线弦高控制采样精度，默认 0.5 mm。
+5. 选择 **矩形截面** 或 **圆柱截面**，调整参数并检查视口预览，再点 **生成线槽** 或 **生成水管**。水管预览显示直段，拐角过渡在生成时创建。大量直段使用中心线预览。
 
 ## 圆弧细分原理
 
@@ -134,7 +132,7 @@ PS 2402 的 `TxArcFeature` 实际属性需要在 IntelliSense 中确认；首次
 
 ## 界面与构建
 
-曲线转实体窗口接入 `PickAwareTxForm`。曲线列表拾取中按 Esc 保留已选特征并退出拾取；截面、圆弧细分及几何构建流程沿用现有实现。
+窗口接入 `PickAwareTxForm`。曲线列表拾取中按 Esc 保留已选特征并退出拾取。退出绘制、切换路径来源、切换工程和关闭窗体时会解除视口事件绑定，工程切换时同时清除原工程的草稿与曲线列表。
 
 本模块随 `TxTools.csproj` 构建。环境与注册方式见 [项目 README](../README.md)。
 
@@ -142,6 +140,6 @@ PS 2402 的 `TxArcFeature` 实际属性需要在 IntelliSense 中确认；首次
 
 ## 撤销与恢复（2026-10-07）
 
-整批几何生成使用 SceneUndoScope，创建/设置失败的空容器会尝试清理；部分成功仍需在当前 PS 工程按 Ctrl+Z 撤销。源码没有独立的“撤销上次”按钮。
+整批几何生成使用 `SceneUndoScope`。**清理上次生成**仅处理当前工程中本窗口记录的最近一批对象。创建或设置失败的空容器会尝试清理。部分生成时可保留草稿，清理已有生成物后调整参数并重试。
 
 详见 [统一撤销与恢复说明](../docs/undo-safety.md)。

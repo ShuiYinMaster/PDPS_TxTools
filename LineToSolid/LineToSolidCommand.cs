@@ -27,14 +27,22 @@ namespace TxTools.LineToSolid
 
         public override string Description
         {
-            get { return "以多段线/直线/圆弧特征为基线创建长方体/圆柱体"; }
+            get { return "在三维视口绘制路径或拾取曲线，预览并生成线槽、水管"; }
         }
 
+        private static LineToSolidForm _instance;
 
         public override void Execute(object cmdParams)
         {
             try
             {
+                if (_instance != null && !_instance.IsDisposed)
+                {
+                    _instance.BringToFront();
+                    _instance.Activate();
+                    return;
+                }
+
                 // 取当前 PS 进程的主窗口句柄作为 owner，确保 Z 序正确
                 IntPtr psHwnd = IntPtr.Zero;
                 try
@@ -48,6 +56,8 @@ namespace TxTools.LineToSolid
                     form.Show(new WindowWrapper(psHwnd));
                 else
                     form.Show();
+                _instance = form;
+                form.FormClosed += (s, e) => _instance = null;
             }
             catch (Exception ex)
             {

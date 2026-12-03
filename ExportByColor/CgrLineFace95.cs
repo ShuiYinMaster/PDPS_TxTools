@@ -45,6 +45,15 @@ namespace TxTools.ExportByColor
 
         private static void BuildLineFace95(List<float[]> vertices,List<Face> faces,string path,int faceLimit,Action<string> progress,bool smoothDomains,Dictionary<int,RoundHoleCgrMesh.Cylinder> cylinders=null,CancellationToken cancellation=default)
         {
+            var streams = BuildLineFaceStreams95(vertices, faces, faceLimit, smoothDomains, cylinders, progress, cancellation);
+            cancellation.ThrowIfCancellationRequested();
+            WriteContainer(streams.Scene, streams.Picks, path, vertices);
+        }
+
+        internal static (byte[] Scene, byte[] Picks) BuildLineFaceStreams95(List<float[]> vertices, List<Face> faces,
+            int faceLimit, bool smoothDomains, Dictionary<int, RoundHoleCgrMesh.Cylinder> cylinders,
+            Action<string> progress, CancellationToken cancellation)
+        {
             var groups=new Dictionary<Tuple<int,int>,List<Face>>();var order=new List<List<Face>>();
             int processed=0;
             foreach(var f in faces)
@@ -85,9 +94,10 @@ namespace TxTools.ExportByColor
                     scene=ms.ToArray();
                 }
                 cancellation.ThrowIfCancellationRequested();
-                WriteContainer(scene,picks.ToArray(),path,vertices);
+                if (progress != null) progress("[CGR 线面] " + (smoothDomains ? "连续面压缩" : "逐平面兼容") + "；" +
+                    children.Count + " 块，" + domains + " 个面域，" + edgeCount + " 条边，" + encodedVertices + " 顶点");
+                return (scene, picks.ToArray());
             }
-            if(progress!=null)progress("[CGR 线面] "+(smoothDomains?"连续面压缩":"逐平面兼容")+"；"+children.Count+" 块，"+domains+" 个面域，"+edgeCount+" 条边，"+encodedVertices+" 顶点；"+new FileInfo(path).Length+" 字节");
         }
 
         private static bool SameFeaturePlane95(List<float[]> vs,List<int[]> triangles,double[][] normals,int seed,int candidate)

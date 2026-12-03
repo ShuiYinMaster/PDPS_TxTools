@@ -1,7 +1,7 @@
 "use strict";
 
 const { isDrive } = Kinematics;
-const { compile, bindingChecklist, xgunLoop, xgunReferencePlan, pointKey, axisKey, bodyKey, barrelKey } = LinkagePlan;
+const { compile, bindingChecklist, cylinderEnds, xgunLoop, xgunReferencePlan, pointKey, axisKey, bodyKey, barrelKey } = LinkagePlan;
 const $ = id => document.getElementById(id);
 const canvas = $("canvas");
 const ctx = canvas.getContext("2d");
@@ -23,8 +23,7 @@ const snapshot = () => ({ model: JSON.stringify(state.model), selections: [...st
   exampleFrames: state.exampleFrames });
 const previewFrames = () => {
   const frames = state.scene.frames;
-  return state.exampleFrames && !state.model.nodes.some(node => frames[pointKey(node.id)])
-    ? state.exampleFrames : frames;
+  return state.exampleFrames && !state.scene.target ? state.exampleFrames : frames;
 };
 function point(event) {
   const rect = canvas.getBoundingClientRect();
@@ -356,7 +355,13 @@ function renderStructure() {
   const list = document.createElement("ul");
   const title = document.createElement("h2");
   title.textContent = names.get("base");
-  panel.append(title, list);
+  panel.append(title);
+  const { plane } = state.compiled;
+  const vector = values => "(" + values.map(value => format(value, 4)).join(", ") + ")";
+  const planeInfo = document.createElement("p");
+  planeInfo.textContent = (plane.xgunAnchor ? "X 枪投影基准 A " : "投影基准点 " + plane.anchorName + " ") + vector(plane.origin) +
+    " mm · 法向 " + vector(plane.normal);
+  panel.append(planeInfo, list);
   function branch(parent, into) {
     for (const joint of joints.filter(item => item.parent === parent)) {
       const li = document.createElement("li");
@@ -365,6 +370,11 @@ function renderStructure() {
       const formula = byJoint.get(joint.name);
       heading.textContent = joint.name + " · " + joint.type + " · " + (formula ? "从动" : "驱动") + " → " + names.get(joint.child);
       details.append(heading);
+      if (joint.pivot && joint.axis) {
+        const axis = document.createElement("div");
+        axis.textContent = "轴上一点 " + vector(joint.pivot) + " mm · 方向 " + vector(joint.axis);
+        details.append(axis);
+      }
       if (formula) {
         const field = document.createElement("textarea");
         field.readOnly = true;
@@ -608,15 +618,17 @@ function draw() {
     for (const node of drag.nodes) points[node.id] = { x: node.x + drag.delta.x, y: node.y + drag.delta.y };
   }
   const reference = state.surface === "motion" && state.compiled?.result.reference.positions;
+  const fixed = new Set(state.model.nodes.filter(node => node.type === "fixed").map(node => node.id));
   for (const member of state.model.members) {
     if (reference) line(screen(reference[member.a]), screen(reference[member.b]), "#a1b7bf", 2, [5, 4]);
-    const a = screen(points[member.a]), b = screen(points[member.b]);
+    const [start, end] = cylinderEnds(member, fixed);
+    const a = screen(points[start]), b = screen(points[end]);
     const selected = state.selections.get(member.id);
     if (member.type === "cylinder") {
       drawCylinder(member, a, b, selected);
       continue;
     }
-    const color = isDrive(member) ? "#007766" : "#265d9a";
+    const color = fixed.has(start) && fixed.has(end) ? "#a95a21" : isDrive(member) ? "#007766" : "#265d9a";
     if (selected) line(a, b, "#bce5df", 12);
     line(a, b, color, isDrive(member) ? 5 : 3);
     ctx.fillStyle = color;
@@ -684,8 +696,10 @@ function hitNode(at, points) {
 
 function hitMember(at, points) {
   let best = Infinity, hit;
+  const fixed = new Set(state.model.nodes.filter(node => node.type === "fixed").map(node => node.id));
   for (const member of state.model.members) {
-    const a = screen(points[member.a]), b = screen(points[member.b]);
+    const [start, end] = cylinderEnds(member, fixed);
+    const a = screen(points[start]), b = screen(points[end]);
     const parts = member.type === "cylinder" && cylinderParts(member, a, b);
     const hitPartLabel = parts?.labels?.find(label => hitLabel(at, label.point, label.text));
     if (hitPartLabel) return { member, part: hitPartLabel.part };

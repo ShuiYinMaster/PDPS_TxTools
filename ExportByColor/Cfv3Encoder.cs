@@ -13,20 +13,19 @@ namespace TxTools.ExportByColor
         public int SkeletonBytes { get; internal set; }
         public int SurfacicRepBytes { get; internal set; }
         public int OutputBytes { get; internal set; }
-        // True when an R38 feature-CGR was converted to the compact geometry
-        // layout required by the legacy CFV3 shell.
+        // True when feature geometry and its original pick records were written.
         public bool FeatureGeometryBridge { get; internal set; }
     }
 
     /// <summary>
-    /// Converts compact-95 CGR, and the geometry bridge of R38 feature CGR,
+    /// Converts compact-95 CGR and line/face CGR
     /// into the V5_CFV3 representation stream used by 3DXML archives.
     ///
     /// The shell and bitstream rules are based on paired CATIA exports. Keep
     /// the single-leaf and multi-leaf allocation layouts separate: CATIA V5
     /// accepts both, but a flattened multi-leaf stream is not displayed.
     /// </summary>
-    public static class Cfv3Encoder
+    public static partial class Cfv3Encoder
     {
         private const int LeafHeaderSize = 41;
         private const int V2PathSize = 1 + 4 * (41 + 1 + 1);
@@ -204,35 +203,18 @@ namespace TxTools.ExportByColor
             if (string.IsNullOrWhiteSpace(cgrPath)) throw new ArgumentNullException("cgrPath");
             if (string.IsNullOrWhiteSpace(outputPath)) throw new ArgumentNullException("outputPath");
             byte[] source = File.ReadAllBytes(cgrPath);
-            string bridgePath = null;
-            Cfv3EncodingStats stats;
+            byte[] output = Encode(source, identity, out Cfv3EncodingStats stats, cancellation);
+            string temporary = outputPath + "." + Guid.NewGuid().ToString("N") + ".partial";
             try
             {
-                bool featureBridge = CgrFeatureCfv3Adapter.HasFeatureLeaf(source);
-                if (featureBridge)
-                {
-                    bridgePath = cgrPath + "." + Guid.NewGuid().ToString("N") + ".cfv3-compact.cgr";
-                    CgrFeatureCfv3Adapter.WriteCompactBridge(source, bridgePath);
-                    source = File.ReadAllBytes(bridgePath);
-                }
-                byte[] output = Encode(source, identity, out stats, cancellation);
-                stats.FeatureGeometryBridge = featureBridge;
-                string temporary = outputPath + "." + Guid.NewGuid().ToString("N") + ".partial";
-                try
-                {
-                    File.WriteAllBytes(temporary, output);
-                    cancellation.ThrowIfCancellationRequested();
-                    if (File.Exists(outputPath)) File.Delete(outputPath);
-                    File.Move(temporary, outputPath);
-                }
-                finally
-                {
-                    if (File.Exists(temporary)) File.Delete(temporary);
-                }
+                File.WriteAllBytes(temporary, output);
+                cancellation.ThrowIfCancellationRequested();
+                if (File.Exists(outputPath)) File.Replace(temporary, outputPath, null);
+                else File.Move(temporary, outputPath);
             }
             finally
             {
-                if (bridgePath != null && File.Exists(bridgePath)) File.Delete(bridgePath);
+                if (File.Exists(temporary)) File.Delete(temporary);
             }
             return stats;
         }
@@ -240,6 +222,12 @@ namespace TxTools.ExportByColor
         public static byte[] Encode(byte[] source, string identity, out Cfv3EncodingStats stats, CancellationToken cancellation = default)
         {
             if (source == null || source.Length == 0) throw new ArgumentException("CGR 数据为空", "source");
+            if (HasFeatureLeaf(source))
+            {
+                var scene = ReadFeatureStream(source, "MainDataStream", 12);
+                var picks = ReadFeatureStream(source, "SurfacicReps", 13);
+                return EncodeFeatureStreams(scene, picks, identity, out stats, cancellation);
+            }
             GeometryStreams streams = EncodeGeometryStreams(source, cancellation);
             cancellation.ThrowIfCancellationRequested();
             byte[] result = WrapCfv3(streams.Skeleton, streams.Picks, identity);

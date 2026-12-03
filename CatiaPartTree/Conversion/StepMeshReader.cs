@@ -9,8 +9,11 @@ namespace TxTools.CatiaPartTree.Conversion
     internal static class StepMeshReader
     {
         // One vertex array per CAD face preserves normals at hard boundaries.
-        internal static SourceMeshScene Read(string path, string name, string source, string digest)
+        // Invalid faces inside an otherwise readable part are dropped so a single
+        // bad triangle cannot abort the whole STEP assembly.
+        internal static SourceMeshScene Read(string path, string name, string source, string digest, out int skippedFaces)
         {
+            skippedFaces = 0;
             var points = new List<double[]>();
             var normals = new List<double[]>();
             var triangles = new List<int[]>();
@@ -39,7 +42,10 @@ namespace TxTools.CatiaPartTree.Conversion
                     {
                         var face = new[] { reader.ReadInt32(), reader.ReadInt32(), reader.ReadInt32() };
                         if (face.Any(index => index < 0 || index >= vertices))
-                            throw new InvalidDataException("STEP 三角索引超出顶点范围。");
+                        {
+                            skippedFaces++;
+                            continue;
+                        }
                         triangles.Add(new[] { start + face[0], start + face[1], start + face[2] });
                         colors.Add(rgb);
                     }
@@ -50,9 +56,15 @@ namespace TxTools.CatiaPartTree.Conversion
             var mesh = new MeshShape { name = name, instanceId = "source/1", sourceFile = source, sourceSha256 = digest,
                 vertices = points.ToArray(), normals = normals.ToArray(), triangles = triangles.ToArray(), rgb = colors.ToArray(),
                 nativeNormalBindings = normals.All(n => n != null) };
-            mesh.Validate();
-            mesh.FillMissingNormals();
-            return new SourceMeshScene { name = name, sourceFile = source, sourceSha256 = digest, shapes = new[] { mesh } };
+            var filtered = mesh.RemoveDegenerateTriangles();
+            if (filtered == null) throw new NotSupportedException("STEP 零件的三角面均无效或退化。");
+            skippedFaces += mesh.triangles.Length - filtered.triangles.Length;
+            var jtReady = filtered.BakeInstanceForJt(Frame12.Identity, out int roundedRemoved);
+            if (jtReady == null) throw new NotSupportedException("STEP 零件的三角面在 JT 精度下均退化。");
+            skippedFaces += roundedRemoved;
+            jtReady.Validate();
+            jtReady.FillMissingNormals();
+            return new SourceMeshScene { name = name, sourceFile = source, sourceSha256 = digest, shapes = new[] { jtReady } };
         }
 
         private static double[] ReadVector(BinaryReader reader)

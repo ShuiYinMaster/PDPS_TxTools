@@ -29,6 +29,9 @@ namespace TxTools.FenceBuilder
     {
         public List<FencePathNode> Nodes = new List<FencePathNode>();
         public bool IsClosed;
+        [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+        public string StartPostId;
+        internal TxSolid StartPost;
 
         internal bool CanBuild => Nodes.Count >= (IsClosed ? 3 : 2);
     }
@@ -45,6 +48,11 @@ namespace TxTools.FenceBuilder
         [JsonProperty("IsClosed", DefaultValueHandling = DefaultValueHandling.Ignore)]
         private bool LegacyIsClosed { get; set; }
         public FenceParameters Parameters;
+        internal TxComponent Owner { get; private set; }
+        internal string Source { get; private set; }
+        internal TxTransformation OwnerPose { get; private set; }
+
+        internal static string ReadSource(TxComponent owner) => (owner.GetAttribute(AttributeName) as TxStringAttribute)?.Value;
 
         internal static BaseSegmentChain CreateChain(IReadOnlyList<FencePathNode> nodes, double groundZ,
             bool closed, TxVector candidate = null)
@@ -76,7 +84,7 @@ namespace TxTools.FenceBuilder
             foreach (FencePath path in worldPaths)
             {
                 if (!path.CanBuild) continue;
-                var localPath = new FencePath { IsClosed = path.IsClosed };
+                var localPath = new FencePath { IsClosed = path.IsClosed, StartPostId = path.StartPost?.Id ?? path.StartPostId };
                 foreach (FencePathNode node in path.Nodes)
                     localPath.Nodes.Add(new FencePathNode(node.Id, toLocal.Transform(node.Point())));
                 design.Paths.Add(localPath);
@@ -91,7 +99,8 @@ namespace TxTools.FenceBuilder
                 if (!(obj is TxComponent owner) || !(obj.GetAttribute(AttributeName) is TxStringAttribute attribute))
                     continue;
 
-                var design = JsonConvert.DeserializeObject<FenceDesign>(attribute.Value);
+                string source = attribute.Value;
+                var design = JsonConvert.DeserializeObject<FenceDesign>(source);
                 if (design == null || (design.Version != 1 && design.Version != CurrentVersion) || design.Parameters == null)
                     throw new InvalidOperationException("该资源的围栏路径数据无效或版本不受支持。");
                 if (design.Version == 1)
@@ -100,12 +109,17 @@ namespace TxTools.FenceBuilder
                     throw new InvalidOperationException("该资源没有可载入的围栏路径。");
 
                 var toWorld = owner.AbsoluteLocation;
+                design.Owner = owner;
+                design.Source = source;
+                design.OwnerPose = new TxTransformation(toWorld);
                 var ids = new HashSet<Guid>();
                 double? groundZ = null;
                 foreach (FencePath path in design.Paths)
                 {
                     if (path == null || path.Nodes == null || !path.CanBuild)
                         throw new InvalidOperationException("该资源包含不完整的围栏路径。");
+                    if (!string.IsNullOrEmpty(path.StartPostId))
+                        path.StartPost = TxApplication.ActiveDocument.GetObjectById(path.StartPostId) as TxSolid;
                     for (int i = 0; i < path.Nodes.Count; i++)
                     {
                         FencePathNode node = path.Nodes[i];

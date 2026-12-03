@@ -259,6 +259,8 @@ namespace TxTools.FenceBuilder
             foreach (BaseSegmentChain chain in chains)
             {
                 FenceLayout path = Plan(chain, parameters, log, fillShortRemainder: true);
+                if (chain.ReuseStartPost && chain.Segments.Count > 0)
+                    path.Posts.RemoveAll(post => Distance2D(post.CenterXY, chain.Segments[0].Start) <= 0.01);
                 foreach (PostPlacement post in path.Posts)
                 {
                     if (post.SegmentIndex >= 0) post.SegmentIndex += segmentOffset;

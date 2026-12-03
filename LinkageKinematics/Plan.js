@@ -18,13 +18,26 @@
   const sliderKey = id => "slider:" + id;
   const direction = (a, b) => Math.atan2(b.y - a.y, b.x - a.x);
 
+  function positiveNormal(normal) {
+    const magnitude = Math.max(...normal.map(Math.abs));
+    const major = normal.find(value => Math.abs(value) >= magnitude - 1e-10);
+    return major < 0 ? scale(normal, -1) : normal;
+  }
+
+  function cylinderEnds(member, fixed) {
+    return member.type === "cylinder" && !fixed.has(member.a) && fixed.has(member.b)
+      ? [member.b, member.a] : [member.a, member.b];
+  }
+
   function xgunLoop(sketch) {
     const fixed = new Set(sketch.nodes.filter(node => node.type === "fixed").map(node => node.id));
     const loops = [];
-    for (const cylinder of sketch.members.filter(member => member.type === "cylinder" && fixed.has(member.a) && !fixed.has(member.b))) {
-      for (const arm of sketch.members.filter(member => member.type === "rigid" && [member.a, member.b].includes(cylinder.b))) {
-        const o = arm.a === cylinder.b ? arm.b : arm.a;
-        if (o !== cylinder.a && fixed.has(o)) loops.push({ a: cylinder.a, o, c: cylinder.b, cylinder, arm });
+    for (const cylinder of sketch.members.filter(member => member.type === "cylinder")) {
+      const [a, c] = cylinderEnds(cylinder, fixed);
+      if (!fixed.has(a) || fixed.has(c)) continue;
+      for (const arm of sketch.members.filter(member => member.type === "rigid" && [member.a, member.b].includes(c))) {
+        const o = arm.a === c ? arm.b : arm.a;
+        if (o !== a && fixed.has(o)) loops.push({ a, o, c, cylinder, arm });
       }
     }
     return loops.length === 1 ? loops[0] : null;
@@ -83,7 +96,7 @@
         caption: member.type === "cylinder" ? (showMember ? member.name + " " : "") + "活塞杆几何" :
           member.bindingCaption || member.name + " 几何",
         required: physical && !(fixed.has(member.a) && fixed.has(member.b)),
-        tone: member.type === "cylinder" ? "rod" : "arm" });
+        tone: member.type === "cylinder" ? "rod" : fixed.has(member.a) && fixed.has(member.b) ? "base" : "arm" });
     }
     return tasks;
   }
@@ -92,10 +105,13 @@
     const missing = model.nodes.filter(node => !frames[pointKey(node.id)]);
     if (missing.length) throw new Error("回到当前 PS 工程，拾取节点坐标：" + missing.map(node => node.name).join("、"));
     const loop = xgunLoop(model);
-    const anchor = frames[pointKey(loop?.a || model.nodes[0].id)];
+    const anchorNode = loop ? model.nodes.find(node => node.id === loop.a)
+      : model.nodes.find(node => node.type === "fixed") || model.nodes[0];
+    const anchor = frames[pointKey(anchorNode.id)];
     const origin = anchor.point;
     const offsets = model.nodes.map(node => subtract(frames[pointKey(node.id)].point, origin));
     const plane = frames.plane;
+    const planeNormal = plane && (plane.normal || cross(plane.x, plane.y));
     let x;
     let normal;
     if (loop) {
@@ -103,20 +119,21 @@
       const c = frames[pointKey(loop.c)].point;
       const reference = cross(subtract(origin, o), subtract(c, o));
       const hasReference = Math.hypot(...reference) > 1e-6;
-      const picked = plane?.normal || (plane && cross(plane.x, plane.y)) || anchor.normal;
+      const picked = planeNormal || anchor.normal;
       if (picked && Math.hypot(...picked) > 0.5) {
         normal = unit(picked);
-        if (hasReference && dot(normal, reference) < 0) normal = scale(normal, -1);
+        if (hasReference) {
+          const alignment = dot(normal, unit(reference));
+          if (Math.abs(alignment) <= 1e-6)
+            throw new Error("基准平面垂直于 X 枪机构面，请重新拾取与机构面平行的面或坐标系。");
+          if (alignment < 0) normal = scale(normal, -1);
+        } else normal = positiveNormal(normal);
       } else {
         if (!hasReference) throw new Error("A、O、C 共线。请拾取 A 点的 Frame 或指定平行于运动面的基准平面。");
         normal = unit(reference);
       }
-      const up = Math.abs(normal[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0];
-      x = unit(cross(up, normal));
     } else if (plane) {
-      x = unit(plane.x);
-      normal = unit(plane.normal || cross(x, plane.y));
-      x = unit(subtract(x, scale(normal, dot(x, normal))));
+      normal = positiveNormal(unit(planeNormal));
     } else {
       const longest = offsets.reduce((best, next) => Math.hypot(...next) > Math.hypot(...best) ? next : best);
       if (Math.hypot(...longest) <= tolerance) throw new Error("PS 拾取点过于接近，无法确定机构平面。");
@@ -132,8 +149,11 @@
       } else {
         normal = unit(widest);
       }
-      const major = normal.reduce((best, value, index) => Math.abs(value) > Math.abs(normal[best]) ? index : best, 0);
-      if (normal[major] < 0) normal = scale(normal, -1);
+      normal = positiveNormal(normal);
+    }
+    if (!x) {
+      const up = Math.abs(normal[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0];
+      x = unit(cross(up, normal));
     }
     if (![...x, ...normal].every(Number.isFinite)) throw new Error("基准平面方向无效，请重新拾取。");
     const y = cross(normal, x);
@@ -153,17 +173,19 @@
       return { ...node, ...position, side: 0, axis };
     });
     const byNode = new Map(nodes.map(node => [node.id, node]));
+    const fixed = new Set(nodes.filter(node => node.type === "fixed").map(node => node.id));
     const members = model.members.map(member => {
-      const a = byNode.get(member.a);
-      const b = byNode.get(member.b);
+      const [aId, bId] = cylinderEnds(member, fixed);
+      const a = byNode.get(aId);
+      const b = byNode.get(bId);
       const ref = member.ref && model.members.find(item => item.id === member.ref);
       const length = Math.hypot(b.x - a.x, b.y - a.y);
       if (length <= tolerance) throw new Error(member.name + " 投影后的端点间距须大于 0.05 mm。");
       const angle = direction(a, b) - (ref ? direction(byNode.get(ref.a), byNode.get(ref.b)) : 0);
-      return { ...member, length, angle: angle / DEG };
+      return { ...member, a: aId, b: bId, length, angle: angle / DEG };
     });
     return {
-      model: { nodes, members, outputs: [] }, normal, vectorToWorld,
+      model: { nodes, members, outputs: [] }, normal, origin, xgunAnchor: loop?.a, anchorName: anchorNode.name, vectorToWorld,
       toWorld: point => add(origin, vectorToWorld(point.x, point.y))
     };
   }
@@ -327,10 +349,11 @@
 
     const formulas = result.formulas.map(({ name, formula }) => ({ name, formula }));
     const lengths = Object.fromEntries(model.members.map(member => [member.id, member.length]));
-    return { plan: { links, joints, formulas }, lengths, result, validateLimits };
+    const plane = { origin: projection.origin, normal, xgunAnchor: projection.xgunAnchor, anchorName: projection.anchorName };
+    return { plan: { links, joints, formulas }, lengths, result, plane, validateLimits };
   }
 
-  const api = { compile, bindingChecklist, xgunLoop, xgunReferencePlan, pointKey, axisKey, bodyKey, barrelKey, sliderKey };
+  const api = { compile, bindingChecklist, cylinderEnds, xgunLoop, xgunReferencePlan, pointKey, axisKey, bodyKey, barrelKey, sliderKey };
   if (typeof module === "undefined") root.LinkagePlan = api;
   else module.exports = api;
 })(globalThis);

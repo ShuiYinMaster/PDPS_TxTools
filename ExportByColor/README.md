@@ -6,7 +6,7 @@ Export Process Simulate resources to CATIA-compatible 3DXML, CGR or mesh formats
 
 ## 命令
 
-- `.布局/资源导出至CATIA`
+- `TxTools → .直出3DXML / CGR / 网格`
 
 ## 导出模式
 
@@ -15,7 +15,8 @@ Export Process Simulate resources to CATIA-compatible 3DXML, CGR or mesh formats
 | 页签 | 模式 | 产物与后端 |
 | --- | --- | --- |
 | 3DXML / CGR | 直出 3DXML | 单个 `.3dxml` 装配，内部为编码后的零件表示 |
-| 3DXML / CGR | 直出 3DXML（R38 线面几何） | 同上，使用 R38 线面编码 |
+| 3DXML / CGR | 直出 3DXML（线面选择） | 从 PS 场景写入带面域和边线选择记录的 CFV3 表示 |
+| 3DXML / CGR | 资源 JT → 3DXML（简化树与线面） | 自动解析所选资源的 JT 或 COJT，保留简化树和线面选择记录 |
 | 3DXML / CGR | PS 三角面 → CGR → CATIA | PS 原生三角网格编码为 CFV2 CGR |
 | 3DXML / CGR | PS 线面压缩 → CGR → CATIA | PS 网格按线面压缩后写出 CGR |
 | 3DXML / CGR | JT → CGR → CATIA | 直读 JT 三角网格写出 CGR |
@@ -39,9 +40,9 @@ Export Process Simulate resources to CATIA-compatible 3DXML, CGR or mesh formats
 
 ## 基本用法
 
-1. 启动 `.布局/资源导出至CATIA`。
+1. 启动 `.直出3DXML / CGR / 网格`。
 2. 在资源列表中确认可见对象和导出范围。
-3. 勾选导出路线或网格格式，按需拾取参考坐标。导出页、路线、格式、圆柱重建和合并选项按 Windows 用户保存。
+3. 勾选导出路线或网格格式，按需拾取参考坐标。导出页、路线、格式、圆柱重建、无层级导出和合并选项按 Windows 用户保存。
 4. 指定输出目录并执行导出，查看日志中的成功/失败统计。
 
 ## 注意事项
@@ -56,13 +57,22 @@ Export Process Simulate resources to CATIA-compatible 3DXML, CGR or mesh formats
 
 ## 3DXML 直出装配
 
-「直出 3DXML」不产生中间 CGR 文件，直接把编码后的零件表示写入单个 `.3dxml` 包；装配层级按 PS 场景结构还原，可在 CATIA 中作为装配打开。
+「直出 3DXML」将编码后的零件表示写入单个 `.3dxml` 包。按 PS 场景的父子关系构建装配，从加载后的资源中读取子资源和各自几何。
 
-- 每个资源对应包内一个零件表示：显示名取导出名，父路径取自 PS 中的结构层级；同名节点按层级归并，零件身份用完整路径区分，避免不同分支下的同名零件互相覆盖。
+- 「无层级导出」默认关闭。启用后，3DXML 和 CGR 路线将导出资源直接放到目标装配根节点，省略资源在 PS 中的外部父级。3DXML 保留资源内部的零件结构。
+- 按 PS 对象身份区分同名资源。几何归到所属零件或设备，纯几何节点保留在表示内。若一个装配同时有自身几何和子资源，会把自身几何写入该装配下的单独表示节点。
 - 导出期间只在内存中累积装配节点和零件清单，`Complete` 时统一写出包结构；中途取消不会留下半个包。
 - 输出采用原子替换：先写同目录临时文件，完成后用 `File.Replace`（目标已存在）或 `File.Move`（首次写出）落盘。取消或异常时不会留下半成品 `.3dxml`。
 - 编码链路接受 `CancellationToken`，关闭导出窗口会取消当前批次；已落盘的文件和已插入 CATIA 的组件保留。
-- 「R38 线面几何」走线面编码后端，适合需要圆弧、圆柱面等线面属性的 CATIA 版本；勾选「内外圆柱重建」同样会切换到线面编码。
+- 「直出 3DXML（线面选择）」使用 CGR 线面编码生成 CFV3，保留面域和边线选择记录。圆柱重建开关固定在路线列表下方。
+
+### 从 PS 资源的 JT 导出 3DXML
+
+在 PS 中拾取资源或勾选「导出所有可见资源」，选择「资源 JT → 3DXML（简化树与线面）」并指定输出文件。该路线沿用 JT → CGR 的资源路径解析、建模状态检查和放置坐标。每个资源保留其 PS 父级，资源内部使用 JT 自带的简化装配树。外观资源及无法直读的 JT 资源使用 PS 原生几何回退。
+
+- 将 `3DShape` 表示分支、`cgr编号_ReferenceRep` 和无零件标识的 `Mesh_编号` 归入所属零件。重复名称仍保留各自的装配实例。每个有几何的零件输出一份 `.3DRep`，无需写中间 CGR。
+- 与 CGR 共用面域及边界编码。CFV3 的 `Skeleton` 存放面与边线图元，`SurfacicReps` 保留面域、边线选择记录及其关联。坐标换算为毫米，JT 实例变换应用到顶点。同一文件包含混合单位时报告错误。
+- 勾选「内外圆柱重建」可为识别出的圆柱面和完整圆边写入拟合参数。测量精度取决于 JT 的采样密度、拟合误差和 CATIA 的测量方式。
 
 ## 网格处理
 

@@ -32,6 +32,7 @@
 #include <iostream>
 #include <limits>
 #include <map>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -232,49 +233,63 @@ std::array<std::uint8_t, 3> ToRgb(const Quantity_Color& color)
 
 bool WriteFace(std::ostream& output, const TopoDS_Face& face, const std::array<std::uint8_t, 3>& color)
 {
-    TopLoc_Location location;
-    const auto& mesh = BRep_Tool::Triangulation(face, location);
-    if (mesh.IsNull() || mesh->NbNodes() < 3 || mesh->NbTriangles() == 0) return false;
-    BRepLib_ToolTriangulatedShape::ComputeNormals(face, mesh);
-    const auto transform = location.Transformation();
-    const bool reversed = face.Orientation() == TopAbs_REVERSED;
-    const bool reverseWinding = reversed != transform.IsNegative();
-    std::vector<gp_Pnt> points;
-    points.reserve(mesh->NbNodes());
-    for (int i = 1; i <= mesh->NbNodes(); ++i)
-        points.push_back(mesh->Node(i).Transformed(transform));
-    std::vector<std::array<std::int32_t, 3>> triangles;
-    triangles.reserve(mesh->NbTriangles());
-    for (int i = 1; i <= mesh->NbTriangles(); ++i)
+    // Build the face record in memory first. A broken face must not leave a
+    // partial group in the part mesh; the caller writes only complete records.
+    std::string record;
+    try
     {
-        int a, b, c;
-        mesh->Triangle(i).Get(a, b, c);
-        if (reverseWinding) std::swap(b, c);
-        const auto& p = points.at(a - 1);
-        if (gp_Vec(p, points.at(b - 1)).Crossed(gp_Vec(p, points.at(c - 1))).SquareMagnitude() > 0)
-            triangles.push_back({a - 1, b - 1, c - 1});
-    }
-    if (triangles.empty()) return false;
-    Put(output, std::int32_t(points.size()));
-    Put(output, std::int32_t(triangles.size()));
-    for (auto component : color) Put(output, component);
-    for (int i = 1; i <= mesh->NbNodes(); ++i)
-    {
-        const auto& point = points[i - 1];
-        Put(output, point.X()); Put(output, point.Y()); Put(output, point.Z());
-        if (mesh->HasNormals())
+        TopLoc_Location location;
+        const auto& mesh = BRep_Tool::Triangulation(face, location);
+        if (mesh.IsNull() || mesh->NbNodes() < 3 || mesh->NbTriangles() == 0) return false;
+        BRepLib_ToolTriangulatedShape::ComputeNormals(face, mesh);
+        const auto transform = location.Transformation();
+        const bool reversed = face.Orientation() == TopAbs_REVERSED;
+        const bool reverseWinding = reversed != transform.IsNegative();
+        std::vector<gp_Pnt> points;
+        points.reserve(mesh->NbNodes());
+        for (int i = 1; i <= mesh->NbNodes(); ++i)
+            points.push_back(mesh->Node(i).Transformed(transform));
+        std::vector<std::array<std::int32_t, 3>> triangles;
+        triangles.reserve(mesh->NbTriangles());
+        for (int i = 1; i <= mesh->NbTriangles(); ++i)
         {
-            auto normal = mesh->Normal(i).Transformed(transform);
-            if (reversed) normal.Reverse();
-            Put(output, normal.X()); Put(output, normal.Y()); Put(output, normal.Z());
+            int a, b, c;
+            mesh->Triangle(i).Get(a, b, c);
+            if (a < 1 || b < 1 || c < 1 || a > mesh->NbNodes() || b > mesh->NbNodes() || c > mesh->NbNodes())
+                continue;
+            if (reverseWinding) std::swap(b, c);
+            const auto& p = points.at(a - 1);
+            if (gp_Vec(p, points.at(b - 1)).Crossed(gp_Vec(p, points.at(c - 1))).SquareMagnitude() > 0)
+                triangles.push_back({a - 1, b - 1, c - 1});
         }
-        else
+        if (triangles.empty()) return false;
+        std::ostringstream buffer(std::ios::binary);
+        Put(buffer, std::int32_t(points.size()));
+        Put(buffer, std::int32_t(triangles.size()));
+        for (auto component : color) Put(buffer, component);
+        for (int i = 1; i <= mesh->NbNodes(); ++i)
         {
-            Put(output, 0.0); Put(output, 0.0); Put(output, 0.0);
+            const auto& point = points[i - 1];
+            Put(buffer, point.X()); Put(buffer, point.Y()); Put(buffer, point.Z());
+            if (mesh->HasNormals())
+            {
+                auto normal = mesh->Normal(i).Transformed(transform);
+                if (reversed) normal.Reverse();
+                Put(buffer, normal.X()); Put(buffer, normal.Y()); Put(buffer, normal.Z());
+            }
+            else
+            {
+                Put(buffer, 0.0); Put(buffer, 0.0); Put(buffer, 0.0);
+            }
         }
+        for (const auto& triangle : triangles)
+            for (auto index : triangle) Put(buffer, index);
+        record = buffer.str();
     }
-    for (const auto& triangle : triangles)
-        for (auto index : triangle) Put(output, index);
+    catch (const Standard_Failure&) { return false; }
+    catch (const std::exception&) { return false; }
+    catch (...) { return false; }
+    output.write(record.data(), static_cast<std::streamsize>(record.size()));
     return true;
 }
 
@@ -317,7 +332,14 @@ MeshCoverage WriteMesh(const fs::path& file, const TDF_Label& definition, const 
 {
     const auto shape = VisibleGeometry(XCAFDoc_ShapeTool::GetShape(definition), definition, visibility);
     // Absolute positional deflection is in millimeters; angular deflection is radians.
-    BRepMesh_IncrementalMesh mesher(shape, 0.05, false, 0.20, true);
+    bool wholeShapeMeshed = true;
+    try
+    {
+        BRepMesh_IncrementalMesh mesher(shape, 0.05, false, 0.20, true);
+    }
+    catch (const Standard_Failure&) { wholeShapeMeshed = false; }
+    catch (const std::exception&) { wholeShapeMeshed = false; }
+    catch (...) { wholeShapeMeshed = false; }
     Quantity_Color base(0.75, 0.75, 0.75, Quantity_TOC_sRGB);
     if (!colors->GetColor(definition, XCAFDoc_ColorSurf, base))
         colors->GetColor(definition, XCAFDoc_ColorGen, base);
@@ -328,6 +350,13 @@ MeshCoverage WriteMesh(const fs::path& file, const TDF_Label& definition, const 
     for (TopExp_Explorer explorer(shape, TopAbs_FACE); explorer.More(); explorer.Next())
     {
         const auto& face = TopoDS::Face(explorer.Current());
+        if (!wholeShapeMeshed)
+        {
+            try { BRepMesh_IncrementalMesh mesher(face, 0.05, false, 0.20, true); }
+            catch (const Standard_Failure&) { ++coverage.missing; continue; }
+            catch (const std::exception&) { ++coverage.missing; continue; }
+            catch (...) { ++coverage.missing; continue; }
+        }
         auto color = base;
         if (!colors->GetColor(face, XCAFDoc_ColorSurf, color))
             colors->GetColor(face, XCAFDoc_ColorGen, color);
