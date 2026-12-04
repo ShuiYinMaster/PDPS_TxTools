@@ -3,7 +3,7 @@
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">
     <title>TxTools 操作录像</title>
     <style>/* RECORDER_CSS */</style>
 </head>
@@ -16,16 +16,39 @@
         </div>
         <div class="row compact">
             <button id="logButton" type="button" data-action="log" aria-expanded="false">日志</button>
-            <button type="button" data-action="native" title="在本窗口切换回 WinForms 界面">原生界面</button>
+            <button type="button" id="editorToggle" aria-expanded="false">编辑镜头</button>
         </div>
     </header>
 
-    <nav class="tabs" aria-label="录像配置">
+    <div class="pick-banner" id="pickBanner" hidden>
+        <span id="pickMessage" role="status"></span>
+        <button id="cancelPick" type="button" data-action="cancelPick">结束拾取</button>
+    </div>
+
+    <div class="work-area">
+    <aside class="operations card" aria-labelledby="operationsTitle">
+        <div class="section-heading">
+            <h2 id="operationsTitle">录制操作</h2>
+            <span class="muted" id="operationCount"></span>
+        </div>
+        <button class="accent" id="pickOperations" type="button" data-action="pickOperations">从 PS 拾取操作</button>
+        <p id="operationEmpty" class="muted">可在主视口或操作树选择。多个操作将按列表顺序录制。</p>
+        <ul id="operationsList" class="operations-list scroll" aria-label="录制操作顺序"></ul>
+    </aside>
+    <div class="workflow">
+    <section class="overview card" id="overview" aria-labelledby="overviewTitle">
+        <h2 id="overviewTitle">快速录像</h2>
+        <p id="overviewSummary"></p>
+        <div class="row" id="overviewTools" hidden>
+            <button type="button" data-shot-action="PlayOperation">预演整段仿真</button>
+        </div>
+    </section>
+    <nav class="tabs" aria-label="录像配置" id="editorTabs" hidden>
         <button id="shotsTab" type="button" data-tab="shots" aria-pressed="true">镜头编排</button>
         <button id="locationsTab" type="button" data-tab="locations" aria-pressed="false">Location 视角</button>
     </nav>
 
-    <main class="main" id="shotsPage">
+    <main class="main" id="shotsPage" hidden>
         <section class="sequence card" aria-label="镜头编排">
             <div class="sequence-controls">
                 <div class="segment" role="group" aria-label="录像方式">
@@ -58,6 +81,7 @@
             <div class="timeline" id="timeline" tabindex="0" aria-label="操作时间轴，左右方向键微调">
                 <div class="section-heading"><h3>操作时间轴</h3><span id="summary"></span></div>
                 <div class="timeline-grid" id="timelineGrid"></div>
+                <input type="range" id="timelineScrub" min="0" value="0" step="0.01" aria-label="时间轴相机预览">
                 <p id="events" class="muted" hidden></p>
             </div>
         </section>
@@ -74,8 +98,21 @@
                     <label>持续时长 / s<input type="number" data-shot-field="duration"></label>
                     <label>起始视角<select data-shot-field="startView"></select></label>
                     <label>焦点来源<select data-shot-field="focusMode"></select></label>
+                    <div class="focus-editor" id="focusEditor" hidden>
+                        <div class="section-heading"><strong id="focusTitle"></strong></div>
+                        <p class="muted" id="focusValue"></p>
+                        <div class="row">
+                            <button type="button" data-action="focusPick" id="focusPick">从 PS 拾取</button>
+                            <button type="button" data-action="clearFocus" id="clearFocus">清除</button>
+                        </div>
+                        <form class="focus-coordinates" id="focusCoordinates" hidden>
+                            <label>X<input type="number" step="any" name="x" required></label>
+                            <label>Y<input type="number" step="any" name="y" required></label>
+                            <label>Z<input type="number" step="any" name="z" required></label>
+                            <button type="submit">应用坐标</button>
+                        </form>
+                    </div>
                     <label class="check"><input type="checkbox" data-shot-field="geometryCenter">使用几何中心</label>
-                    <p class="focus-note" id="focusNote" hidden></p>
                     <label class="check"><input type="checkbox" data-shot-field="motion">更多运动参数</label>
                     <label>旋转轴<select data-shot-field="axis"></select></label>
                     <label>半径 / mm<input type="number" data-shot-field="radius"></label>
@@ -88,6 +125,10 @@
                 <label class="check" id="autoApply"><input type="checkbox" data-field="autoApplyView">拾取后定位视角</label>
             </div>
             <footer>
+                <div class="capture-previews" id="capturePreviews" hidden>
+                    <figure id="startPreview" hidden><img alt="起点视角"><figcaption>起点</figcaption></figure>
+                    <figure id="endPreview" hidden><img alt="终点视角"><figcaption>终点</figcaption></figure>
+                </div>
                 <div class="row capture" id="capture">
                     <button type="button" data-shot-action="captureStart">记录当前视角为起点</button>
                     <button type="button" data-shot-action="captureEnd">记录终点视角</button>
@@ -109,11 +150,13 @@
         <div class="scroll location-list" id="locationList" role="listbox" aria-label="Location 列表"></div>
         <p class="muted" id="locationHint"></p>
     </main>
+    </div>
+    </div>
 
-    <section class="transport card" id="transport" aria-label="预览控制">
+    <section class="transport card" id="transport" aria-label="预览控制" hidden>
         <div class="row transport-actions">
-            <button type="button" data-shot-action="PlayShot" title="只移动相机">预览镜头</button>
-            <button type="button" data-shot-action="PlayOperation" title="播放整段仿真，不生成视频">整段预演</button>
+            <button type="button" data-shot-action="PlayShot" title="只移动相机">预览相机</button>
+            <button type="button" data-shot-action="PlayOperation" title="播放整段仿真，不生成视频">预演整段仿真</button>
             <button type="button" data-shot-action="Pause">暂停播放</button>
             <button type="button" data-shot-action="Stop">停止</button>
             <button type="button" data-shot-action="RestoreView">恢复视角</button>
@@ -137,6 +180,7 @@
         </div>
         <div class="output-actions">
             <p id="readiness"></p>
+            <button type="button" id="readinessFix" data-action="readiness" hidden></button>
             <div class="row compact">
                 <button type="button" data-action="close">关闭</button>
                 <button type="button" data-action="cancel">取消录制</button>

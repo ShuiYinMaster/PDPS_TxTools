@@ -11,6 +11,7 @@ using Microsoft.Web.WebView2.WinForms;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using TxTools.Common;
+using Tecnomatix.Engineering;
 
 namespace TxTools.AutoRecorder
 {
@@ -18,11 +19,15 @@ namespace TxTools.AutoRecorder
     {
         private readonly Timer _webTimer = new Timer { Interval = 60 };
         private WebView2 _recorderWeb;
-        private TableLayoutPanel _webWorkspace;
-        private Control _nativeGridHost;
-        private Label _webOperationInfo, _webFocusLabel;
-        private Panel _webFocusSection, _webObjectHost, _webPointHost;
-        private bool _webNavigating, _webReady, _webLocations, _handlingWebMessage;
+        private readonly Label _webStartupLabel = new Label
+        {
+            Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleCenter,
+            Text = "正在加载操作录像…"
+        };
+        private bool _webNavigating, _webReady, _handlingWebMessage;
+        private bool _webPlanBlocked;
+        private int _webJumpVersion;
+        private string _webJumpTarget;
         private bool _webStatePending, _webStatusPending, _webProgressPending;
         private DateTime _webDeadline;
         private JObject _lastWebState = new JObject();
@@ -52,9 +57,9 @@ namespace TxTools.AutoRecorder
                 };
                 core.NavigationCompleted += (sender, args) =>
                 {
-                    if (!args.IsSuccess) DeferWebFallback("页面加载失败：" + args.WebErrorStatus);
+                    if (!args.IsSuccess) DeferWebFailure("页面加载失败：" + args.WebErrorStatus);
                 };
-                core.ProcessFailed += (sender, args) => DeferWebFallback("WebView2 进程异常：" + args.ProcessFailedKind);
+                core.ProcessFailed += (sender, args) => DeferWebFailure("WebView2 进程异常：" + args.ProcessFailedKind);
                 core.WebMessageReceived += ReceiveRecorderMessage;
 
                 _webTimer.Tick += PublishWebState;
@@ -67,114 +72,53 @@ namespace TxTools.AutoRecorder
             }
             catch (Exception ex)
             {
-                if (!IsDisposed && !Disposing) UseNativeWorkspace(ex.Message);
+                if (!IsDisposed && !Disposing) ShowWebFailure(ex.Message);
             }
         }
 
         private void BuildWebWorkspace()
         {
-            _webWorkspace = new TableLayoutPanel
-            {
-                Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, Padding = Padding.Empty,
-                Margin = Padding.Empty, Visible = false, BackColor = Color.FromArgb(237, 242, 246)
-            };
-            float scale = FormUiKit.GetLayoutScale(this);
-            _webWorkspace.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, (float)Math.Round(225 * scale)));
-            _webWorkspace.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            _webWorkspace.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-
-            var sidebar = new TableLayoutPanel
-            {
-                ColumnCount = 1, RowCount = 5, Dock = DockStyle.Fill,
-                Padding = new Padding((int)Math.Round(12 * scale)), Margin = Padding.Empty,
-                BackColor = Color.FromArgb(247, 249, 251)
-            };
-            sidebar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            sidebar.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            sidebar.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            sidebar.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-            sidebar.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            sidebar.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            var title = SidebarLabel("录制操作", true);
-            var gridHint = SidebarLabel("在主视口或操作树拾取，可追加多个操作。");
-            _webOperationInfo = SidebarLabel("");
-            _webFocusLabel = SidebarLabel("", true);
-            _webObjectHost = new Panel { Dock = DockStyle.Top, Height = (int)Math.Round(30 * scale) };
-            _webPointHost = new Panel { Dock = DockStyle.Top, Height = (int)Math.Round(44 * scale) };
-            _webFocusSection = new Panel { Dock = DockStyle.Fill, AutoSize = true, Visible = false };
-            _webFocusSection.Controls.Add(_webPointHost);
-            _webFocusSection.Controls.Add(_webObjectHost);
-            _webFocusSection.Controls.Add(_webFocusLabel);
-            sidebar.Controls.Add(title, 0, 0);
-            sidebar.Controls.Add(gridHint, 0, 1);
-            sidebar.Controls.Add(_webOperationInfo, 0, 3);
-            sidebar.Controls.Add(_webFocusSection, 0, 4);
             _recorderWeb = new WebView2
             {
                 Dock = DockStyle.Fill, Margin = Padding.Empty,
                 DefaultBackgroundColor = Color.FromArgb(237, 242, 246)
             };
-            _webWorkspace.Controls.Add(sidebar, 0, 0);
-            _webWorkspace.Controls.Add(_recorderWeb, 1, 0);
-            // Hidden behind the current workspace until the page confirms that its bridge is ready.
-            Controls.Add(_webWorkspace);
-            _webWorkspace.Visible = true;
-            _workspace.BringToFront();
+            Controls.Add(_recorderWeb);
+            _webStartupLabel.BringToFront();
         }
-
-        private static Label SidebarLabel(string text, bool heading = false) => new Label
-        {
-            Text = text, AutoSize = true, Dock = DockStyle.Top, Padding = new Padding(0, 4, 0, 6),
-            Font = heading ? FormUiKit.BoldFont : FormUiKit.BaseFont,
-            ForeColor = heading ? Color.FromArgb(24, 43, 61) : Color.FromArgb(72, 91, 111)
-        };
 
         private void ActivateWebWorkspace()
         {
-            var sidebar = (TableLayoutPanel)_webWorkspace.GetControlFromPosition(0, 0);
-            _nativeGridHost = _grid.Parent;
-            _grid.MinimumSize = Size.Empty;
-            sidebar.Controls.Add(_grid, 0, 2);
-            _shotEditor.MoveWebPickers(_webObjectHost, _webPointHost);
-            _workspace.Hide();
-            _webWorkspace.BringToFront();
             _webReady = true;
+            _recorderWeb.BringToFront();
+            _webStartupLabel.Hide();
             _shotEditor.WebStateChanged += QueueWebState;
             _shotEditor.WebProgressChanged += QueueWebProgress;
             QueueWebState();
             QueueWebStatus();
             QueueWebProgress();
-            if (_grid.Enabled) FormUiKit.GridPickFocus.Activate(_grid);
         }
 
-        private void DeferWebFallback(string reason)
+        private void DeferWebFailure(string reason)
         {
             if (!IsDisposed && !Disposing && IsHandleCreated)
-                BeginInvoke(new Action(() => UseNativeWorkspace(reason)));
+                BeginInvoke(new Action(() => ShowWebFailure(reason)));
         }
 
-        private void UseNativeWorkspace(string reason = null)
+        private void ShowWebFailure(string reason)
         {
             if (IsDisposed || Disposing) return;
             _webReady = false;
+            EndWebPick();
             _webTimer.Stop();
             _shotEditor.WebStateChanged -= QueueWebState;
             _shotEditor.WebProgressChanged -= QueueWebProgress;
-            _workspace.Show();
-            if (_nativeGridHost != null)
-            {
-                _nativeGridHost.Controls.Add(_grid);
-                _nativeGridHost = null;
-            }
-            _shotEditor.MoveWebPickers(null, null);
-            _webWorkspace?.Dispose();
-            _webWorkspace = null;
+            _recorderWeb?.Dispose();
             _recorderWeb = null;
-            if (reason != null)
-            {
-                Trace.WriteLine("[AutoRecorder] Web workspace fallback: " + reason);
-                UpdateStatusLabel("已切换到原生界面 · " + reason, _lblTimer.Text);
-            }
+            Trace.WriteLine("[AutoRecorder] Web workspace failed: " + reason);
+            _webStartupLabel.Text = "无法加载操作录像界面。请关闭窗口后重试。\n" + reason;
+            _webStartupLabel.Show();
+            _webStartupLabel.BringToFront();
         }
 
         private static bool IsRecorderDocument(string uri) =>
@@ -209,7 +153,7 @@ namespace TxTools.AutoRecorder
                 }
                 catch (Exception ex)
                 {
-                    if (!_webReady) UseNativeWorkspace(ex.Message);
+                    if (!_webReady) ShowWebFailure(ex.Message);
                     else UpdateStatusLabel(ex.Message, _lblTimer.Text);
                 }
                 finally { _handlingWebMessage = false; }
@@ -243,7 +187,22 @@ namespace TxTools.AutoRecorder
                         case "start" when _btnStart.Enabled: OnStart(this, EventArgs.Empty); break;
                         case "cancel" when _btnCancel.Enabled: OnCancel(this, EventArgs.Empty); break;
                         case "close": Close(); break;
-                        case "native": UseNativeWorkspace(); break;
+                        case "pickOperations":
+                            if (_webPick == WebPick.Operations) EndWebPick(); else BeginWebPick(WebPick.Operations);
+                            break;
+                        case "cancelPick": EndWebPick(); break;
+                        case "focusPick" when _shotEditor.IsCurrentWebShot(message):
+                            var target = _shotEditor.CanWebPickFocus(true) ? WebPick.FocusPoint : WebPick.FocusObject;
+                            if (_webPick == target) EndWebPick(); else BeginWebPick(target);
+                            break;
+                        case "clearFocus" when _shotEditor.IsCurrentWebShot(message):
+                            EndWebPick();
+                            if (_shotEditor.CanWebPickFocus(true)) _shotEditor.SetWebFocusPoint(null);
+                            else _shotEditor.SetWebFocusObject(null);
+                            break;
+                        case "readiness" when _webPlanBlocked:
+                            RevealWebIssue();
+                            break;
                         case "log": OnToggleLog(this, EventArgs.Empty); QueueWebStatus(); break;
                         case "recordLocation" when _btnKfSet.Enabled && WebLocationMatches(message):
                             OnKfSet(this, EventArgs.Empty); break;
@@ -255,20 +214,61 @@ namespace TxTools.AutoRecorder
                     break;
                 case "location":
                     int row = (int?)message["value"] ?? -1;
-                    if (_cmbKfOpSelector.Enabled && _shotEditor.IsWebPlan(message) && row >= 0 && row < _gridKf.Rows.Count)
+                    if (_txtPath.Enabled && _shotEditor.IsWebPlan(message) && row >= 0 && row < _gridKf.Rows.Count)
                     {
                         _gridKf.ClearSelection();
                         _gridKf.Rows[row].Selected = true;
                     }
                     break;
+                case "selectOperation":
+                case "removeOperation":
+                    ReceiveWebOperation(message, (string)message["type"] == "removeOperation");
+                    break;
+                case "setFocusPoint" when _shotEditor.IsCurrentWebShot(message):
+                    if (message["value"] is JArray xyz && xyz.Count == 3
+                        && xyz.All(v => v.Type == JTokenType.Integer || v.Type == JTokenType.Float))
+                    {
+                        var point = new TxVector((double)xyz[0], (double)xyz[1], (double)xyz[2]);
+                        if (FiniteWebPoint(point))
+                        {
+                            EndWebPick();
+                            _shotEditor.SetWebFocusPoint(point);
+                        }
+                    }
+                    break;
                 case "tab":
-                    _webLocations = key == "locations";
+                    if (_webPick == WebPick.FocusObject || _webPick == WebPick.FocusPoint) EndWebPick();
                     break;
                 default:
-                    _shotEditor.ReceiveWebEditor(message);
+                    if (CheckWebDocument())
+                    {
+                        _shotEditor.ReceiveWebEditor(message);
+                        if (_webPick == WebPick.FocusObject || _webPick == WebPick.FocusPoint) CurrentWebPick();
+                    }
                     break;
             }
             if (_webReady) QueueWebState();
+        }
+
+        private void RevealWebIssue()
+        {
+            if (!CheckWebDocument()) return;
+            foreach (var op in _operations)
+            {
+                var schedule = GetOrCreateSchedule(op);
+                if (schedule.Quick) continue;
+                var duration = PsReader.GetOperationDuration(op);
+                int locations = PsReader.GetOperationLocations(op).Count;
+                if (ShotPlan.Issues(schedule, duration, locations).Count == 0) continue;
+                SelectWebOperation(op);
+                _webJumpTarget = schedule.Keyframes.Any(key => key?.Camera != null
+                    && (key.LocationIndex < 1 || key.LocationIndex > locations))
+                    && (!schedule.Shots.Any(shot => shot.Enabled)
+                        || ShotPlan.Issues(schedule.Shots, duration, locations).Count == 0)
+                    ? "locations" : _shotEditor.RevealFirstWebIssue();
+                _webJumpVersion++;
+                return;
+            }
         }
 
         private int SelectedWebLocation => _gridKf.SelectedRows.Count == 0 ? -1 : _gridKf.SelectedRows[0].Index;
@@ -284,7 +284,7 @@ namespace TxTools.AutoRecorder
         {
             if (!_webReady)
             {
-                if (DateTime.UtcNow >= _webDeadline) UseNativeWorkspace("等待 HTML 界面初始化超时");
+                if (DateTime.UtcNow >= _webDeadline) ShowWebFailure("等待 HTML 界面初始化超时");
                 return;
             }
             try
@@ -293,12 +293,7 @@ namespace TxTools.AutoRecorder
                 if (_webStatePending)
                 {
                     _webStatePending = false;
-                    _webOperationInfo.Text = GetGridCount() == 0 ? "未选择操作" : _lblOpInfo.Text;
                     var editor = JObject.FromObject(_shotEditor.ReadWebEditor());
-                    string focus = _webLocations ? null : (string)editor["focus"];
-                    _webFocusLabel.Text = focus ?? "";
-                    _webFocusSection.Visible = focus != null;
-                    _shotEditor.ShowWebPickers(focus != null);
                     AddWebState(changed, "editor", editor);
                     AddWebState(changed, "output", JObject.FromObject(new
                     {
@@ -308,9 +303,25 @@ namespace TxTools.AutoRecorder
                             RecorderWebField.Read(pair.Value,
                                 warning: pair.Value == _txtPath && _txtPath.Enabled && string.IsNullOrWhiteSpace(_txtPath.Text))),
                         hint = _planHint.Text,
+                        needsFix = _webPlanBlocked && _txtPath.Enabled && !string.IsNullOrWhiteSpace(_txtPath.Text),
                         start = _btnStart.Enabled, cancel = _btnCancel.Enabled, browse = _btnBrowse.Enabled,
                         settings = _advancedSettingsButton.Enabled
                     }));
+                    AddWebState(changed, "picking", JObject.FromObject(new
+                    {
+                        operationsVersion = _operationsVersion,
+                        operations = _operations.Select(op => new
+                        {
+                            name = PsReader.GetObjectName(op),
+                            selected = ReferenceEquals(op, _kfEditingOp),
+                            composed = _opSchedules.TryGetValue(op, out var schedule) && !schedule.Quick
+                        }).ToArray(),
+                        target = _webPick.ToString(),
+                        hint = _webPickHint,
+                        enabled = _txtPath.Enabled
+                    }));
+                    if (_webJumpTarget != null)
+                        AddWebState(changed, "reveal", JObject.FromObject(new { target = _webJumpTarget, version = _webJumpVersion }));
                     AddWebState(changed, "locations", JObject.FromObject(new
                     {
                         hint = _lblKfStatus.Text,
@@ -345,7 +356,7 @@ namespace TxTools.AutoRecorder
                         changed.ToString(Formatting.None, Array.Empty<JsonConverter>()));
                 }
             }
-            catch (Exception ex) { UseNativeWorkspace(ex.Message); }
+            catch (Exception ex) { ShowWebFailure(ex.Message); }
         }
 
         private void AddWebState(JObject changed, string key, JObject value)

@@ -10,6 +10,8 @@ const list = byId("shotList");
 const locations = byId("locationList");
 const settings = byId("settings");
 let tab = "shots";
+let expanded = false;
+let operationRows = "";
 let shotRows = "";
 let locationRows = "";
 let timelineRows = "";
@@ -23,6 +25,7 @@ function post(type, values = {}) {
         version: state.editor?.version,
         shot: state.editor?.selected,
         location: state.locations?.selected,
+        operationsVersion: state.picking?.operationsVersion,
         ...values
     });
 }
@@ -90,10 +93,102 @@ function setShotButton(button, action) {
 
 function selectTab(next, notify = true) {
     tab = next;
-    byId("shotsPage").hidden = next !== "shots";
-    byId("locationsPage").hidden = next !== "locations";
-    for (const button of all("[data-tab]")) button.setAttribute("aria-pressed", button.dataset.tab === next);
+    syncWorkspace();
     if (notify) post("tab", { key: next });
+}
+
+function syncWorkspace() {
+    const editor = state.editor;
+    const toggle = byId("editorToggle");
+    toggle.disabled = !state.picking?.operations.length || Boolean(editor?.busy);
+    toggle.setAttribute("aria-expanded", expanded);
+    toggle.textContent = expanded ? "收起编排" : "编辑镜头";
+    byId("overview").hidden = expanded;
+    byId("editorTabs").hidden = !expanded;
+    byId("shotsPage").hidden = !expanded || tab !== "shots";
+    byId("locationsPage").hidden = !expanded || tab !== "locations";
+    for (const button of all("[data-tab]")) button.setAttribute("aria-pressed", button.dataset.tab === tab);
+    byId("transport").hidden = !expanded && !state.playback?.playing;
+    byId("overviewTools").hidden = !state.picking?.operations.length;
+    text("overviewTitle", editor?.quick !== false ? "快速录像" : "应用镜头");
+    text("overviewSummary", !state.picking?.operations.length
+        ? "拾取要录制的操作后，即可确认输出位置并开始录制。"
+        : editor?.quick
+            ? editor.shots.length ? "本次使用默认视角，已保存的镜头编排仍可打开。" : "本次使用默认视角，按完整操作时长录制。"
+            : "当前操作应用镜头编排。");
+}
+
+function renderPicking(picking) {
+    const active = picking.target !== "None";
+    const adding = picking.target === "Operations";
+    byId("pickBanner").hidden = !picking.hint;
+    byId("cancelPick").hidden = !active;
+    text("pickMessage", picking.hint);
+    const pick = byId("pickOperations");
+    pick.disabled = !picking.enabled;
+    pick.textContent = adding ? "完成操作拾取" : "从 PS 拾取操作";
+    pick.setAttribute("aria-pressed", adding);
+    byId("operationEmpty").hidden = picking.operations.length !== 0;
+    text("operationCount", picking.operations.length ? String(picking.operations.length) : "");
+    const signature = JSON.stringify([picking.operations, picking.enabled, picking.operationsVersion]);
+    if (operationRows === signature) return;
+    operationRows = signature;
+    const operations = byId("operationsList");
+    const scrollTop = operations.scrollTop;
+    operations.replaceChildren(...picking.operations.map((item, index) => {
+        const row = element("li");
+        const button = element("button", "operation-row");
+        button.type = "button";
+        button.dataset.operationIndex = index;
+        button.setAttribute("aria-pressed", item.selected);
+        button.title = item.name;
+        button.disabled = !picking.enabled;
+        button.append(element("span", "", item.name));
+        if (item.composed) button.append(element("small", "", "镜头"));
+        const remove = element("button", "remove-operation", "×");
+        remove.type = "button";
+        remove.dataset.removeOperation = index;
+        remove.setAttribute("aria-label", "移除 " + item.name);
+        remove.disabled = !picking.enabled;
+        row.append(button, remove);
+        return row;
+    }));
+    operations.scrollTop = scrollTop;
+}
+
+function renderFocus(focus, force) {
+    const panel = byId("focusEditor");
+    panel.hidden = !focus;
+    if (!focus) return;
+    const active = state.picking?.target === (focus.point ? "FocusPoint" : "FocusObject");
+    panel.classList.toggle("focus-warning", focus.warning);
+    text("focusTitle", focus.title);
+    text("focusValue", focus.point ? (focus.coordinates ? "世界坐标 / mm" : "拾取模型表面，或输入世界坐标 / mm")
+        : (focus.name || "尚未拾取对象"));
+    const pick = byId("focusPick");
+    pick.disabled = !focus.enabled;
+    pick.textContent = active ? "结束拾取" : "从 PS 拾取";
+    pick.setAttribute("aria-pressed", active);
+    byId("clearFocus").disabled = !focus.enabled || !(focus.name || focus.coordinates);
+    const form = byId("focusCoordinates");
+    form.hidden = !focus.point;
+    const signature = JSON.stringify(focus.coordinates);
+    const coordinatesChanged = form.dataset.coordinates !== signature;
+    const inputs = Array.from(form.querySelectorAll("input"));
+    for (const [index, input] of inputs.entries()) {
+        input.disabled = !focus.enabled;
+        if (force || coordinatesChanged) input.value = focus.coordinates?.[index] ?? "";
+    }
+    form.dataset.coordinates = signature;
+    form.querySelector("button").disabled = !focus.enabled;
+}
+
+function renderPreview(id, url) {
+    const figure = byId(id);
+    figure.hidden = !url;
+    const image = figure.querySelector("img");
+    if (url && image.getAttribute("src") !== url) image.setAttribute("src", url);
+    if (!url) image.removeAttribute("src");
 }
 
 function renderOutput(output) {
@@ -101,6 +196,10 @@ function renderOutput(output) {
     byId("operation").title = output.operation;
     text("pathLabel", output.pathLabel);
     text("readiness", output.hint);
+    byId("readiness").hidden = output.needsFix;
+    byId("readinessFix").hidden = !output.needsFix;
+    text("readinessFix", output.hint);
+    byId("readinessFix").title = output.needsFix ? "前往待修正的镜头" : "";
     for (const input of all("[data-field]")) applyField(input, output.fields[input.dataset.field]);
     for (const key of ["browse", "start", "cancel"]) {
         document.querySelector(`[data-action="${key}"]`).disabled = !output[key];
@@ -125,8 +224,10 @@ function renderEditor(editor, previous) {
     list.hidden = editor.quick || editor.shots.length === 0;
     byId("shotFields").hidden = editor.quick || !editor.selected;
     byId("capture").hidden = editor.quick || !editor.selected;
-    byId("focusNote").hidden = !editor.focus;
-    text("focusNote", editor.focus ? `在左侧拾取 · ${editor.focus}` : "");
+    renderFocus(editor.focus, identityChanged);
+    renderPreview("startPreview", editor.startImage);
+    renderPreview("endPreview", editor.endImage);
+    byId("capturePreviews").hidden = editor.quick || !(editor.startImage || editor.endImage);
     text("propertiesTitle", editor.quick ? "录像选项" : "镜头属性");
     text("instruction", editor.quick ? "" : editor.instruction);
     text("editorStatus", editor.quick ? "" : editor.status);
@@ -136,6 +237,8 @@ function renderEditor(editor, previous) {
     timeline.dataset.interactive = interactive;
     timeline.setAttribute("aria-disabled", !interactive);
     timeline.tabIndex = interactive ? 0 : -1;
+    byId("timelineScrub").disabled = !interactive;
+    byId("timelineScrub").max = editor.maximum;
     renderShots(editor);
     renderTimeline(editor);
 }
@@ -183,6 +286,7 @@ function renderTimeline(editor) {
         if (!editor.quick) editor.shots.forEach((shot, index) => {
             if (!shot.enabled || shot.start === null || shot.channel !== channel) return;
             const clip = element("span", "clip", index + 1);
+            clip.dataset.shot = shot.id;
             clip.classList.toggle("selected", shot.id === editor.selected);
             clip.classList.toggle("invalid", Boolean(shot.issue));
             clip.style.left = `${100 * shot.start / editor.maximum}%`;
@@ -203,6 +307,8 @@ function renderPlayback(playback, editor) {
     const scrub = byId("scrub");
     scrub.disabled = !playback.scrub;
     if (!scrubFrame) scrub.value = playback.progress;
+    const full = byId("timelineScrub");
+    if (document.activeElement !== full) full.value = playback.cursor ?? 0;
     for (const button of all("[data-shot-action]")) setShotButton(button, playback.actions[button.dataset.shotAction]);
     for (const lane of timelineGrid.querySelectorAll(".lane")) {
         let cursor = lane.querySelector(".timeline-cursor");
@@ -255,12 +361,49 @@ function receive(patch) {
     const previous = state.editor;
     Object.assign(state, patch);
     if (patch.output) renderOutput(state.output);
+    if (patch.picking) renderPicking(state.picking);
     if (patch.editor) renderEditor(state.editor, previous);
+    if (patch.picking && !patch.editor && state.editor) renderFocus(state.editor.focus, false);
     if (state.playback && (patch.editor || patch.playback)) renderPlayback(state.playback, state.editor);
     if (state.locations && (patch.editor || patch.locations)) renderLocations(state.locations, state.editor?.busy);
     if (patch.status) renderStatus(state.status);
     byId("workspace").hidden = false;
+    if (patch.editor && patch.editor.version !== previous?.version) {
+        expanded = !patch.editor.quick;
+        tab = "shots";
+    }
+    syncWorkspace();
+    if (patch.reveal) revealIssue(patch.reveal.target);
 }
+
+function revealIssue(target) {
+    expanded = true;
+    selectTab(target === "locations" ? "locations" : "shots", false);
+    const control = byId(target) || document.querySelector(
+        `[data-shot-field="${target}"], [data-shot-action="${target}"]`);
+    control?.focus();
+    control?.scrollIntoView({ block: "nearest" });
+}
+
+byId("editorToggle").addEventListener("click", () => {
+    expanded = !expanded;
+    if (!expanded && ["FocusObject", "FocusPoint"].includes(state.picking?.target))
+        post("action", { key: "cancelPick" });
+    selectTab(tab, false);
+});
+
+byId("focusCoordinates").addEventListener("submit", event => {
+    event.preventDefault();
+    const value = Array.from(event.currentTarget.querySelectorAll("input"), input => input.valueAsNumber);
+    if (value.every(Number.isFinite)) post("setFocusPoint", { value });
+});
+
+document.addEventListener("keydown", event => {
+    if (event.key === "Escape" && !settings.open && state.picking?.target && state.picking.target !== "None") {
+        event.preventDefault();
+        post("action", { key: "cancelPick" });
+    }
+});
 
 document.addEventListener("change", event => {
     const input = event.target;
@@ -285,6 +428,8 @@ document.addEventListener("click", event => {
     if (button.dataset.shotAction) post("shotAction", { key: button.dataset.shotAction });
     if (button.dataset.mode !== undefined) post("shotField", { key: "mode", value: Number(button.dataset.mode) });
     if (button.dataset.id) post("selectShot", { shot: button.dataset.id });
+    if (button.dataset.operationIndex !== undefined) post("selectOperation", { value: Number(button.dataset.operationIndex) });
+    if (button.dataset.removeOperation !== undefined) post("removeOperation", { value: Number(button.dataset.removeOperation) });
     if (button.classList.contains("location-row")) post("location", { value: Number(button.dataset.index) });
 });
 byId("settingsButton").addEventListener("click", () => settings.showModal());
@@ -300,12 +445,20 @@ byId("scrub").addEventListener("input", event => {
 });
 
 timeline.addEventListener("click", event => {
-    const lane = event.target.closest(".lane");
-    if (!lane || timeline.dataset.interactive !== "true") return;
-    const bounds = lane.getBoundingClientRect();
-    const fraction = Math.max(0, Math.min(1, (event.clientX - bounds.left) / bounds.width));
+    const clip = event.target.closest(".clip");
+    if (!clip || timeline.dataset.interactive !== "true") return;
     timeline.focus({ preventScroll: true });
-    post("timeline", { value: fraction * state.editor.maximum, lane: Number(lane.dataset.lane) });
+    post("selectShot", { shot: clip.dataset.shot });
+});
+
+let timelineFrame = 0;
+byId("timelineScrub").addEventListener("input", event => {
+    if (timelineFrame) return;
+    const version = state.editor.version;
+    timelineFrame = requestAnimationFrame(() => {
+        timelineFrame = 0;
+        if (version === state.editor.version) post("timeline", { value: Number(event.target.value) });
+    });
 });
 
 function shotShortcut(event) {
@@ -319,6 +472,7 @@ function shotShortcut(event) {
 }
 
 timeline.addEventListener("keydown", event => {
+    if (event.target !== timeline) return;
     if (shotShortcut(event) || timeline.dataset.interactive !== "true") return;
     const time = state.playback?.cursor ?? 0;
     const step = event.ctrlKey ? 1 : 0.1;

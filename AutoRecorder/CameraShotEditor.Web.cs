@@ -1,8 +1,12 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Drawing;
+using System.Drawing.Imaging;
+using System.IO;
 using System.Windows.Forms;
 using Newtonsoft.Json.Linq;
+using Tecnomatix.Engineering;
 using TxTools.Common;
 
 namespace TxTools.AutoRecorder
@@ -14,47 +18,90 @@ namespace TxTools.AutoRecorder
         private readonly Dictionary<Control, bool> _webFieldVisibility = new Dictionary<Control, bool>();
         private readonly HashSet<Control> _webWarnedFields = new HashSet<Control>();
         private int _webPlanVersion;
-        private bool _webPickersAttached;
-        private bool _webPickerPage = true;
-        private int _webObjectRow, _webPointRow;
+        private Image _webStartImage, _webEndImage;
+        private string _webStartPreview, _webEndPreview;
 
         internal event Action WebStateChanged, WebProgressChanged;
 
-        internal void MoveWebPickers(Panel objectHost, Panel pointHost)
+        internal Guid? WebSelectedShot => Selected?.Id;
+
+        internal bool CanWebPickFocus(bool point)
         {
-            if (objectHost != null)
-            {
-                _webObjectRow = _fields.GetRow(_object);
-                _webPointRow = _fields.GetRow(_point);
-                _webPickersAttached = true;
-                objectHost.Controls.Add(_object);
-                pointHost.Controls.Add(_point);
-            }
-            else if (_webPickersAttached)
-            {
-                _fields.Controls.Add(_object, 1, _webObjectRow);
-                _fields.Controls.Add(_point, 1, _webPointRow);
-                _webPickersAttached = false;
-            }
+            var shot = Selected;
+            return !_busy && !_quick && shot != null && (shot.FocusSource == 0) == point
+                && (shot.Kind == ShotKind.Orbit || shot.Kind == ShotKind.Dolly || shot.Kind == ShotKind.Follow);
+        }
+
+        internal void SetWebFocusObject(ITxLocatableObject obj)
+        {
+            if (!CanWebPickFocus(false)) return;
+            var shot = Selected;
+            shot.FocusObject = obj;
+            shot.FocusLabel = obj == null ? null : PsReader.GetObjectName(obj);
+            shot.Focus = null;
+            shot.FocusLocal = null;
+            try { if (obj != null) shot.CaptureFocus(); }
+            catch (Exception ex) { Report(ex); }
             UpdateEnabled();
+            Changed?.Invoke();
         }
 
-        internal void ShowWebPickers(bool show)
+        internal void SetWebFocusPoint(TxVector point)
         {
-            _webPickerPage = show;
-            UpdatePickerState();
+            if (!CanWebPickFocus(true)) return;
+            Selected.Focus = point == null ? null : CameraShot.Copy(point);
+            UpdateEnabled();
+            Changed?.Invoke();
         }
 
-        private void UpdatePickerState()
+        internal string RevealFirstWebIssue()
         {
-            if (_webPickersAttached)
+            var shot = _shots?.FirstOrDefault(item => _hints.TryGetValue(item.Id, out string hint) && hint != null);
+            if (shot == null) return "addShot";
+            _list.SelectedItem = shot;
+            if (CanWebPickFocus(shot.FocusSource == 0) && shot.Focus == null
+                && (!shot.InheritStart || shot.FocusSource > 0))
+                return "focusPick";
+            if (shot.From == null && !shot.InheritStart) return "captureStart";
+            if (shot.Kind == ShotKind.Move && shot.To == null) return "captureEnd";
+            if (shot.Trigger == ShotTrigger.Location && shot.LocationIndex > _locationCount) return "location";
+            return _webWarnedFields.Contains(_startView) ? "startView" : "duration";
+        }
+
+        private object ReadWebFocus()
+        {
+            var shot = Selected;
+            if (shot == null || _quick || !_webFieldVisibility.TryGetValue(_focusMode, out bool visible)
+                || (!visible && shot.Kind != ShotKind.Follow)) return null;
+            bool point = shot.FocusSource == 0;
+            var xyz = point ? shot.Focus : null;
+            return new
             {
-                _object.Parent.Visible = _webPickerPage && WebVisible(_object);
-                _point.Parent.Visible = _webPickerPage && WebVisible(_point);
-                _object.Visible = _point.Visible = true;
+                point,
+                title = point ? "世界焦点坐标" : shot.Kind == ShotKind.Follow ? "跟随资源" : "焦点对象",
+                name = shot.FocusObject == null ? shot.FocusLabel : PsReader.GetObjectName(shot.FocusObject),
+                coordinates = xyz == null ? null : new[] { xyz.X, xyz.Y, xyz.Z },
+                enabled = CanWebPickFocus(point),
+                warning = shot.Enabled && shot.Focus == null && (!shot.InheritStart || shot.FocusSource > 0)
+            };
+        }
+
+        private static string PreviewImage(Image image, ref Image previous, ref string data)
+        {
+            if (ReferenceEquals(image, previous)) return data;
+            previous = image;
+            data = null;
+            if (image == null) return null;
+            try
+            {
+                using (var stream = new MemoryStream())
+                {
+                    image.Save(stream, ImageFormat.Png);
+                    data = "data:image/png;base64," + Convert.ToBase64String(stream.ToArray());
+                }
             }
-            PickFocus.SetSuspended(_object, !_object.Visible || !_object.Enabled);
-            PickFocus.SetSuspended(_point, !_point.Visible || !_point.Enabled);
+            catch (Exception ex) { System.Diagnostics.Trace.WriteLine("[AutoRecorder] 读取视角缩略图失败：" + ex.Message); }
+            return data;
         }
 
         private bool WebVisible(Control control) =>
@@ -102,8 +149,9 @@ namespace TxTools.AutoRecorder
                 instruction = _instruction.Text,
                 status = _status.Text,
                 issue = _selectedIssue,
-                focus = !WebVisible(_object) ? (WebVisible(_point) ? "世界焦点坐标" : null)
-                    : _kind.SelectedIndex == (int)ShotKind.Follow ? "跟随资源" : "焦点对象",
+                focus = ReadWebFocus(),
+                startImage = PreviewImage(Selected?.FromThumbnail, ref _webStartImage, ref _webStartPreview),
+                endImage = PreviewImage(Selected?.ToThumbnail, ref _webEndImage, ref _webEndPreview),
                 maximum,
                 shots = (_shots ?? Array.Empty<CameraShot>()).Select(shot => new
                 {
@@ -124,6 +172,7 @@ namespace TxTools.AutoRecorder
         {
             time = _transportTime.Text,
             cursor = _simulationRunning ? _simulationTime : _timelineCursor,
+            playing = _simulationRunning || _previewTimer.Enabled || _singlePaused,
             progress = _preview.Value,
             scrub = _preview.Enabled,
             actions = WebActionStates(true)
@@ -145,6 +194,9 @@ namespace TxTools.AutoRecorder
 
         private static bool IsPlaybackAction(string id) =>
             id == "PlayShot" || id == "PlayOperation" || id == "Pause" || id == "Stop" || id == "RestoreView";
+
+        internal bool IsCurrentWebShot(JObject message) => IsWebPlan(message) && Selected != null
+            && Guid.TryParse((string)message["shot"], out Guid id) && id == Selected.Id;
 
         internal bool IsWebPlan(JObject message) => (int?)message["version"] == _webPlanVersion;
 
@@ -170,7 +222,15 @@ namespace TxTools.AutoRecorder
                     break;
                 case "selectShot" when !_quick && _shots != null:
                     var selected = _shots.FirstOrDefault(item => item.Id == shot);
-                    if (selected != null) _list.SelectedItem = selected;
+                    if (selected != null && !ReferenceEquals(selected, Selected))
+                    {
+                        _timelineSelecting = true;
+                        _singlePaused = false;
+                        try { _list.SelectedItem = selected; }
+                        finally { _timelineSelecting = false; }
+                        _timelineCursor = SelectedRange()?.Start;
+                        RefreshTransportFeedback();
+                    }
                     break;
                 case "reorderShot" when shot.HasValue:
                     ReorderShot(shot.Value, (int?)message["value"] ?? -1, _shots);

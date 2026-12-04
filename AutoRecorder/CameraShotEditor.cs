@@ -4,7 +4,6 @@ using System.Drawing;
 using System.Linq;
 using System.Windows.Forms;
 using Tecnomatix.Engineering;
-using Tecnomatix.Engineering.Ui;
 using TxTools.Common;
 
 namespace TxTools.AutoRecorder
@@ -65,8 +64,6 @@ namespace TxTools.AutoRecorder
         private readonly NumericUpDown _start=Number(0,100000,0), _duration=Number(0.001m,100000,3),
             _location=Number(1,100000,1), _angle=Number(-36000,36000,180), _distance=Number(0.001m,10000000,500);
         private readonly NumericUpDown _radius=Number(0.001m,10000000,1500), _height=Number(-10000000,10000000,600), _startAngle=Number(-36000,36000,0);
-        private readonly TxObjEditBoxCtrl _object=new TxObjEditBoxCtrl { ValidatorType=TxValidatorType.AnyLocatableObject };
-        private readonly TxFrameEditBoxCtrl _point=new TxFrameEditBoxCtrl();
         private readonly ComboBox _focusMode=Combo("固定坐标","对象位置快照","跟随对象");
         private readonly CheckBox _smooth=new CheckBox {Text="缓入缓出",Checked=true,AutoSize=true};
         private readonly Label _status=new Label { AutoSize=true, MaximumSize=new Size(480,0) };
@@ -187,7 +184,7 @@ namespace TxTools.AutoRecorder
             fields.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));fields.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
             AddField(fields,"镜头名称",_name);AddField(fields,"状态",_enabled);AddField(fields,"镜头方式",_kind);
             AddField(fields,"开始条件",_trigger);AddField(fields,"开始时间 / s",_start);AddField(fields,"Location 序号",_location);AddField(fields,"持续时长 / s",_duration);
-            AddField(fields,"起始视角",_startView);AddField(fields,"焦点来源",_focusMode);AddField(fields,"焦点对象",_object);AddField(fields,"焦点位置",_geometryCenter);AddField(fields,"世界焦点坐标",_point);
+            AddField(fields,"起始视角",_startView);AddField(fields,"焦点来源",_focusMode);AddField(fields,"焦点位置",_geometryCenter);
             var advanced=new FlowLayoutPanel {AutoSize=true,BackColor=RecorderUi.Surface};
             _motionToggle=new CheckBox {Text="更多运动参数",AutoSize=true};
             _motionToggle.CheckedChanged+=(sender,e)=>UpdateEnabled();advanced.Controls.Add(_motionToggle);AddField(fields,"运动设置",advanced);_motionRow=advanced;
@@ -204,12 +201,6 @@ namespace TxTools.AutoRecorder
             _status.AutoSize=false;_status.AutoEllipsis=true;_status.Dock=DockStyle.Fill;_status.Padding=new Padding(6);_status.ForeColor=RecorderUi.TextFaint;
             inspector.Controls.Add(_status,0,4);
             root.Controls.Add(center,0,0);root.Controls.Add(inspector,1,0);Controls.Add(root);
-            PickFocus.Wire(_object); PickFocus.Wire(_point);
-            _object.Picked+=(sender,e)=>ReadObject();
-            _object.TypeValid+=(s,e)=>ReadObject();
-            _object.TypeInvalid+=(s,e)=> {if(!_loading&&Selected!=null){Selected.FocusObject=null;Selected.Focus=null;_list.Invalidate();UpdateEnabled();}};
-            _point.ValidFrameSet+=(s,e)=> {if(!_loading&&Selected!=null){Selected.Focus=CameraShot.Copy(_point.GetLocation().Translation);Save();}};
-            _point.InvalidFrameSet+=(s,e)=> {if(!_loading&&Selected!=null){Selected.Focus=null;_list.Invalidate();UpdateEnabled();}};
             _list.SelectedIndexChanged+=(s,e)=>LoadSelected();
             foreach(var c in new ComboBox[]{_kind,_trigger,_axis,_focusMode}) c.SelectedIndexChanged+=(s,e)=>Save();
             foreach(var c in new NumericUpDown[]{_start,_duration,_location,_angle,_distance}) c.ValueChanged+=(s,e)=>Save();
@@ -222,7 +213,6 @@ namespace TxTools.AutoRecorder
             _enabled.CheckedChanged+=(s,e)=> {if(!_loading&&Selected!=null){Selected.Enabled=_enabled.Checked;_timeline.Invalidate();_list.Invalidate();UpdateEnabled();Changed?.Invoke();}};
             _preview.Scroll+=(s,e)=>ScrubPreview();
             _previewTimer.Tick+=(s,e)=> {if(Selected==null){_previewTimer.Stop();return;}double t=Math.Min(1,_previewClock.Elapsed.TotalSeconds/Selected.Duration);_preview.Value=(int)(1000*t);PreviewAt(t);if(t>=1){_previewTimer.Stop();UpdateEnabled();}};
-            VisibleChanged+=(s,e)=> {if(!Visible&&!_webPickersAttached)Restore();UpdateEnabled();};
             Disposed+=(s,e)=> {Restore();_previewTimer.Dispose();_tips.Dispose();};
             _tips.SetToolTip(_trigger,"按顺序衔接：首镜头从 0 秒开始，后续接在前一个启用镜头之后；移动顺序会改变时间。指定时间和 Location 保持各自触发条件。");
             _tips.SetToolTip(_mode,"快速录像忽略镜头配置；编排镜头按已启用镜头控制视角。切换方式不会删除配置。");
@@ -352,8 +342,6 @@ namespace TxTools.AutoRecorder
         }
         private void AddField(TableLayoutPanel p,string label,Control c)
         {int r=p.RowCount++;p.RowStyles.Add(new RowStyle(SizeType.AutoSize));p.Controls.Add(new Label {Text=label,AutoSize=true,Margin=new Padding(2,5,6,2),Tag=label},0,r);c.Dock=DockStyle.Fill;c.Margin=new Padding(2,2,2,2);p.Controls.Add(c,1,r);_editControls.Add(c);}
-        private void ReadObject()
-        {if(_loading||Selected==null)return;try{Selected.FocusObject=_object.Object as ITxLocatableObject;if(Selected.FocusObject==null){Selected.Focus=null;Selected.FocusLocal=null;}else Selected.CaptureFocus();Selected.FocusLabel=Selected.FocusObject==null?null:PsReader.GetObjectName(Selected.FocusObject);Save();}catch(Exception ex){UpdateEnabled();Report(ex);Changed?.Invoke();}}
         private bool DeleteSelected()
         {
             var shot=Selected;
@@ -520,12 +508,12 @@ namespace TxTools.AutoRecorder
         {
             if(_loading)return;if(!_timelineSelecting)Restore();else{_previewTimer.Stop();_previewClock.Stop();}
             _loading=true;var s=Selected;
-            try {if(s!=null){_startView.SelectedIndex=s.InheritStart?1:0;_geometryCenter.Checked=s.GeometryCenter;_enabled.Checked=s.Enabled;_name.Text=s.Name;_kind.SelectedIndex=(int)s.Kind;_trigger.SelectedIndex=(int)s.Trigger;_start.Value=(decimal)s.Start;_duration.Value=(decimal)s.Duration;_location.Value=s.LocationIndex;_axis.SelectedIndex=s.Axis;_angle.Value=(decimal)s.Angle;_distance.Value=(decimal)s.EndDistance;_smooth.Checked=s.Smooth;_focusMode.SelectedIndex=s.FocusSource;_object.Object=s.FocusObject;if(s.Focus==null)_point.Text=string.Empty;else _point.SetLocation(new TxTransformation(s.Focus,new TxVector(0,0,0)));_preview.Value=0;_status.Text=(s.From==null?"起始视角未记录":"起始视角已记录")+(s.Kind==ShotKind.Move?"；"+(s.To==null?"终点未记录":"终点已记录"):"；调整参数后可播放预览");}}
+            try {if(s!=null){_startView.SelectedIndex=s.InheritStart?1:0;_geometryCenter.Checked=s.GeometryCenter;_enabled.Checked=s.Enabled;_name.Text=s.Name;_kind.SelectedIndex=(int)s.Kind;_trigger.SelectedIndex=(int)s.Trigger;_start.Value=(decimal)s.Start;_duration.Value=(decimal)s.Duration;_location.Value=s.LocationIndex;_axis.SelectedIndex=s.Axis;_angle.Value=(decimal)s.Angle;_distance.Value=(decimal)s.EndDistance;_smooth.Checked=s.Smooth;_focusMode.SelectedIndex=s.FocusSource;_preview.Value=0;_status.Text=(s.From==null?"起始视角未记录":"起始视角已记录")+(s.Kind==ShotKind.Move?"；"+(s.To==null?"终点未记录":"终点已记录"):"；调整参数后可播放预览");}}
             finally{_loading=false;LoadOrbitFields();UpdateEnabled();if(!_timelineSelecting)_timelineCursor=SelectedRange()?.Start;_timeline.Invalidate();}
         }
         private void Save()
         {if(_loading||Selected==null||_busy)return;var s=Selected;s.Name=_name.Text;s.Kind=(ShotKind)_kind.SelectedIndex;if(s.Kind==ShotKind.Follow){_loading=true;_focusMode.SelectedIndex=2;_loading=false;}s.Trigger=(ShotTrigger)_trigger.SelectedIndex;s.Start=(double)_start.Value;s.Duration=(double)_duration.Value;s.LocationIndex=(int)_location.Value;s.Axis=_axis.SelectedIndex;s.Angle=(double)_angle.Value;s.EndDistance=(double)_distance.Value;s.Smooth=_smooth.Checked;s.Follow=_focusMode.SelectedIndex==2;
-            if(s.FocusSource!=_focusMode.SelectedIndex){s.Focus=null;s.FocusObject=null;_loading=true;try{_object.Object=null;_point.Text=string.Empty;}finally{_loading=false;}s.FocusSource=_focusMode.SelectedIndex;}
+            if(s.FocusSource!=_focusMode.SelectedIndex){s.Focus=null;s.FocusObject=null;s.FocusLocal=null;s.FocusLabel=null;s.FocusSource=_focusMode.SelectedIndex;}
             _loading=true;try{_list.Items[_list.SelectedIndex]=s;}finally{_loading=false;}_list.Invalidate();_timeline.Invalidate();UpdateEnabled();Changed?.Invoke();}
         private void CaptureCamera(bool end)
         {var s=Selected;if(s==null)return;var c=CameraShot.Snapshot(PsReader.GetCurrentCamera(PsReader.GetGraphicViewer()));if(c==null)throw new InvalidOperationException("无法获取当前视角");if(end)s.To=c;else{s.From=c;s.InheritStart=false;_loading=true;_startView.SelectedIndex=0;_loading=false;if(s.Kind==ShotKind.Follow){if(s.FocusObject==null||!s.FocusObject.IsValid())throw new InvalidOperationException("请先选取跟随资源");s.CaptureFocus();}if(s.Kind==ShotKind.Orbit){s.InitializeOrbit();LoadOrbitFields();}}_status.Text=end?"终点已记录，可以播放预览":s.Kind==ShotKind.Move?"起点已记录，请调整视角后记录终点":s.Kind==ShotKind.Orbit?"起点已记录，环绕参数已初始化，可以播放预览":"起点已记录，可以播放预览";_list.Invalidate();
@@ -563,12 +551,9 @@ namespace TxTools.AutoRecorder
             if(Selected==null)_status.Text=_shots==null?"未选择操作":_shots.Count==0?"还没有镜头。也可直接录制，使用默认视角。":"请选择镜头或点击时间条";
             _start.Enabled=selected&&_trigger.SelectedIndex==0;_location.Enabled=selected&&_trigger.SelectedIndex==1;
             bool focus=showing&&(_kind.SelectedIndex==1||_kind.SelectedIndex==2||_kind.SelectedIndex==4);
-            _object.Enabled=selected&&focus&&_focusMode.SelectedIndex!=0;_point.Enabled=selected&&focus&&_focusMode.SelectedIndex==0;
-            var objectLabel=_fields.GetControlFromPosition(0,_webPickersAttached?_webObjectRow:_fields.GetRow(_object)) as Label;
-            if(objectLabel!=null)objectLabel.Text=_kind.SelectedIndex==4?"跟随资源":"焦点对象";
             _axis.Enabled=_angle.Enabled=selected&&_kind.SelectedIndex==1;_distance.Enabled=selected&&_kind.SelectedIndex==2;
             _radius.Enabled=_height.Enabled=_startAngle.Enabled=selected&&_kind.SelectedIndex==1;
-            ShowField(_geometryCenter,focus&&_focusMode.SelectedIndex!=0);ShowField(_focusMode,focus&&_kind.SelectedIndex!=4);ShowField(_object,focus&&_focusMode.SelectedIndex!=0);ShowField(_point,focus&&_focusMode.SelectedIndex==0);
+            ShowField(_geometryCenter,focus&&_focusMode.SelectedIndex!=0);ShowField(_focusMode,focus&&_kind.SelectedIndex!=4);
             ShowField(_startView,showing);_captureStart.Text=Selected!=null&&Selected.InheritStart?"改用当前视角为起点":"记录当前视角为起点";
             _captureStart.Enabled=selected;_captureEnd.Visible=Selected!=null&&Selected.Kind==ShotKind.Move;
             _instruction.Text=Selected==null?(_shots==null?"① 先在左侧拾取操作":"② 添加镜头，开始配置"):(focus?"选焦点 → 记录视角 → 预览":Selected.Kind==ShotKind.Move?"记录起点、终点 → 预览":"调整视角 → 记录起点 → 预览");
@@ -579,7 +564,6 @@ namespace TxTools.AutoRecorder
             ShowField(_smooth,Selected!=null&&Selected.Kind!=ShotKind.Fixed&&Selected.Kind!=ShotKind.Follow&&!_quick);
             ShowField(_angle,showing&&_kind.SelectedIndex==1);
             ShowField(_distance,showing&&_kind.SelectedIndex==2);ShowField(_start,showing&&_trigger.SelectedIndex==0);ShowField(_location,showing&&_trigger.SelectedIndex==1);
-            UpdatePickerState();
             _playButton.Enabled=selected&&_selectedIssue==null;
             if(Selected!=null&&!_quick&&!_busy)
                 _status.Text=_selectedIssue==null?"已就绪：预览镜头或预演整段操作":"下一步："+_selectedIssue;
@@ -608,8 +592,6 @@ namespace TxTools.AutoRecorder
             bool needsFocus=Selected.Kind==ShotKind.Orbit||Selected.Kind==ShotKind.Dolly||Selected.Kind==ShotKind.Follow;
             if(needsFocus)
             {
-                if(Selected.FocusSource>0&&(Selected.FocusObject==null||Selected.Focus==null))WarnField(_object);
-                if(Selected.FocusSource==0&&Selected.Focus==null&&!Selected.InheritStart)WarnField(_point);
                 if(Selected.GeometryCenter&&Selected.FocusObject!=null&&Selected.Focus==null)WarnField(_geometryCenter);
             }
             if(Selected.From==null&&!Selected.InheritStart)WarnField(_startView);

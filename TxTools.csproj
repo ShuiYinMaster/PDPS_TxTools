@@ -427,6 +427,9 @@
     <Compile Include="AutoRecorder\AutoRecorderForm.Web.cs">
       <DependentUpon>AutoRecorderForm.cs</DependentUpon>
     </Compile>
+    <Compile Include="AutoRecorder\AutoRecorderForm.Picking.cs">
+      <DependentUpon>AutoRecorderForm.cs</DependentUpon>
+    </Compile>
     <Compile Include="AutoRecorder\CameraShotEditor.Web.cs">
       <DependentUpon>CameraShotEditor.cs</DependentUpon>
     </Compile>
