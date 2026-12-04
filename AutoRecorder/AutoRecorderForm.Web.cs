@@ -339,7 +339,11 @@ namespace TxTools.AutoRecorder
                     }));
                 }
                 if (changed.HasValues)
-                    _recorderWeb.CoreWebView2.PostWebMessageAsJson(changed.ToString(Formatting.None));
+                {
+                    // Process Simulate can preload Newtonsoft.Json 13.0.3, which only has the overload with converters.
+                    _recorderWeb.CoreWebView2.PostWebMessageAsJson(
+                        changed.ToString(Formatting.None, Array.Empty<JsonConverter>()));
+                }
             }
             catch (Exception ex) { UseNativeWorkspace(ex.Message); }
         }
