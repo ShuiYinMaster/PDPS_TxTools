@@ -17,7 +17,7 @@ namespace TxTools.CatiaPartTree.Core
         internal double[] Frame;
         internal string ReferenceId, InstancePath, ConversionIssue, StepDefinition;
         internal string[] GeometryEntries;
-        internal bool Hidden;
+        internal bool Hidden, XmlGeometry;
         internal string GeometryEntry => GeometryEntries == null ? null : GeometryEntries[0];
         internal string AssetKey => GeometryEntry == null && StepDefinition == null ? File : File + "\0" + (GeometryEntry ?? StepDefinition);
     }
@@ -29,6 +29,22 @@ namespace TxTools.CatiaPartTree.Core
         internal readonly Dictionary<string, CatiaSourcePart> Parts = new Dictionary<string, CatiaSourcePart>();
         internal readonly Dictionary<string, string> Files = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         internal readonly Dictionary<string, string> GeometryIssues = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        // Reader-level notices such as duplicate archive members. The importer
+        // surfaces them in the file warning list without aborting the import.
+        internal readonly List<string> Warnings = new List<string>();
+        internal readonly HashSet<string> HiddenContainers = new HashSet<string>(StringComparer.Ordinal);
+
+        internal bool IsHidden(string key) => HiddenContainers.Contains(key) ||
+            (Parts.TryGetValue(key, out var part) && part.Hidden);
+
+        internal StructureNode CopyDraft(StructureNode draft, bool skipHidden)
+        {
+            var copy = draft.Copy();
+            if (skipHidden)
+                foreach (var node in copy.Walk())
+                    if (IsHidden(node.Key)) node.Include = false;
+            return copy;
+        }
         internal static string Hash(string path)
         {
             using (var file = File.OpenRead(path)) return Hash(file);
@@ -157,13 +173,13 @@ namespace TxTools.CatiaPartTree.Core
             }
             private static CatiaImportSource ReadArchive(string hint, string directory)
             {
-                if (IsAbsolutePath(hint) && File.Exists(hint)) return ThreeDXmlSource.Read(hint);
+                if (IsAbsolutePath(hint) && File.Exists(hint)) return ThreeDXmlSource.Read(hint, allowXmlGeometry: true, readVisibility: true);
                 string name = Path.GetFileName(hint);
                 if (string.Equals(hint, name, StringComparison.Ordinal) && name.IndexOfAny(Path.GetInvalidFileNameChars()) < 0 &&
                     IsAbsolutePath(directory))
                 {
                     string path = Path.Combine(directory, name);
-                    if (File.Exists(path)) return ThreeDXmlSource.Read(path);
+                    if (File.Exists(path)) return ThreeDXmlSource.Read(path, allowXmlGeometry: true, readVisibility: true);
                 }
                 if (IsAbsolutePath(hint) && !Directory.Exists(directory)) directory = Path.GetDirectoryName(hint);
                 throw new ThreeDXmlFileRequiredException(name, Directory.Exists(directory) ? directory : null);
@@ -172,7 +188,7 @@ namespace TxTools.CatiaPartTree.Core
             {
                 string documentFile = OptionalText(document, "FullName");
                 if (Is3dXml(documentFile) && IsAbsolutePath(documentFile) && File.Exists(documentFile))
-                    return ThreeDXmlSource.Read(documentFile);
+                    return ThreeDXmlSource.Read(documentFile, allowXmlGeometry: true, readVisibility: true);
 
                 string documentName = OptionalText(document, "Name");
                 string archiveHint = Is3dXml(documentFile) ? documentFile : Is3dXml(documentName) ? documentName : null;

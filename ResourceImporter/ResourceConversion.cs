@@ -14,6 +14,11 @@ using TxTools.Common.TreeWorkflow;
 
 namespace TxTools.ResourceImporter
 {
+    internal sealed class HiddenResourceGeometryException : InvalidOperationException
+    {
+        internal HiddenResourceGeometryException() : base("源装配的几何实例均为隐藏，已跳过。") { }
+    }
+
     internal static class ResourceConversion
     {
         private const string Patterns = "*.jt;*.step;*.stp;*.3dxml;*.cgr;*.catpart;*.catproduct";
@@ -153,10 +158,11 @@ namespace TxTools.ResourceImporter
         {
             var source = threeDXml ? ThreeDXmlSource.Read(file, cancel, allowXmlGeometry: true, readVisibility: skipHidden)
                 : StepSource.Read(file, cancel, readVisibility: skipHidden);
+            warnings.AddRange(source.Warnings);
             digest = source.Files[file];
             var candidates = source.Parts.Where(pair => !skipHidden || !pair.Value.Hidden).ToArray();
             if (candidates.Length == 0 && source.Parts.Count != 0)
-                throw new InvalidDataException("源装配的几何实例均为隐藏，未生成 COJT。");
+                throw new HiddenResourceGeometryException();
             var nodes = new Dictionary<string, StructureNode>();
             IndexNodes(source.Root, nodes);
             var definitions = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -190,34 +196,7 @@ namespace TxTools.ResourceImporter
                 var groups = candidates.GroupBy(pair => pair.Value.StepDefinition).ToArray();
                 var meshable = groups.Where(group => group.First().Value.ConversionIssue == null).Select(group => group.Key).ToArray();
                 if (meshable.Length != 0)
-                {
-                    try { StepSource.PrepareMeshes(file, meshable, workspace, cancel, skipHidden); }
-                    catch (Exception error) when (!(error is OperationCanceledException) && !(error is OutOfMemoryException))
-                    {
-                        warnings.Add("STEP 网格批量读取失败，改为逐零件读取：" + error.GetBaseException().Message);
-                        int consecutive = 0;
-                        foreach (string definition in meshable)
-                        {
-                            cancel.ThrowIfCancellationRequested();
-                            string mesh = Path.Combine(workspace, definition + ".mesh");
-                            if (File.Exists(mesh) || File.Exists(Path.ChangeExtension(mesh, ".error"))) continue;
-                            try
-                            {
-                                StepSource.PrepareMeshes(file, new[] { definition }, workspace, cancel, skipHidden);
-                                consecutive = 0;
-                            }
-                            catch (Exception single) when (!(single is OperationCanceledException) && !(single is OutOfMemoryException))
-                            {
-                                warnings.Add("STEP 零件 " + definition + " 读取器失败：" + single.GetBaseException().Message);
-                                if (++consecutive >= 3)
-                                {
-                                    warnings.Add("STEP 读取器连续失败，停止逐零件重试。");
-                                    break;
-                                }
-                            }
-                        }
-                    }
-                }
+                    warnings.AddRange(StepSource.PrepareMeshesWithFallback(file, meshable, workspace, cancel, skipHidden));
                 foreach (var group in groups)
                 {
                     cancel.ThrowIfCancellationRequested();

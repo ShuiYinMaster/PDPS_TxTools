@@ -22,6 +22,14 @@ namespace TxTools.Common
         }
 
         internal bool Contains(ITxObject obj) => obj != null && _objects.Contains(obj.Id);
+
+        internal void Include(SceneCreationBatch batch)
+        {
+            if (!Equals(_document, batch._document))
+                throw new InvalidOperationException("不能合并不同工程的生成记录。");
+            _objects.UnionWith(batch._objects);
+            _containers.UnionWith(batch._containers);
+        }
         /// <summary>只登记本次新建的容器，复用的建模资源不能传入。</summary>
         public void AddNewContainer(ITxObject container)
         {

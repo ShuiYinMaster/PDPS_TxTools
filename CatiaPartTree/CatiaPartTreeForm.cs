@@ -33,6 +33,7 @@ namespace TxTools.CatiaPartTree
         private readonly CheckBox _documentFolder = new CheckBox { Text = "以 CATIA 文档名建子文件夹", Checked = true, AutoSize = true, Anchor = AnchorStyles.Left };
         private readonly CheckBox _hierarchyFolder = new CheckBox { Text = "按层级建文件夹", Checked = false, AutoSize = true, Anchor = AnchorStyles.Left };
         private readonly CheckBox _noReduction = new CheckBox { Text = "不减面", Checked = true, AutoSize = true, Anchor = AnchorStyles.Left };
+        private readonly CheckBox _skipHidden = FormUiKit.MkCheckBox("跳过隐藏几何体（3DXML / STEP）", true);
         private readonly Label _rightLegend = WorkflowUi.Label("复合零件：新建容器；零件：导入实例");
         private readonly ToolTip _tips = new ToolTip { AutoPopDelay = 15000, ShowAlways = true };
         private ImageList _treeImages;
@@ -101,6 +102,7 @@ namespace TxTools.CatiaPartTree
             location.SetCellPosition(_browseDestination, new TableLayoutPanelCellPosition(2, 0));
             var saveOptions = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, WrapContents = false, Margin = Padding.Empty, Padding = new Padding(0, 3, 0, 0) };
             saveOptions.Controls.Add(_documentFolder); saveOptions.Controls.Add(_hierarchyFolder); saveOptions.Controls.Add(_noReduction);
+            saveOptions.Controls.Add(_skipHidden);
             location.Controls.Add(saveOptions, 0, 1); location.SetColumnSpan(saveOptions, 3);
             _modelLocation = location;
             _tips.SetToolTip(_modelFolder, "模型文件的基准保存文件夹，必须在当前 PS 系统库内。默认模糊匹配库内的 product 文件夹；勾选下方选项时再按 CATIA 文档名建立子文件夹。");
@@ -143,6 +145,7 @@ namespace TxTools.CatiaPartTree
             _modelFolder.TextChanged += (s, e) => InvalidatePlan();
             _documentFolder.CheckedChanged += (s, e) => InvalidatePlan();
             _hierarchyFolder.CheckedChanged += (s, e) => InvalidatePlan();
+            _skipHidden.CheckedChanged += (s, e) => { RefreshSource(); InvalidatePlan(); };
             _includeRoot.CheckedChanged += (s, e) => InvalidatePlan(); _mode.SelectedIndexChanged += (s, e) => InvalidatePlan();
             _search.TextChanged += (s, e) => RefreshSource();
             _left.AfterCheck += (s, e) =>
@@ -211,7 +214,7 @@ namespace TxTools.CatiaPartTree
             switch (SelectedKind)
             {
                 case SourceKind.CatProductFile: _sourceLabel.Text = "启动 CATIA，点击读取并选择 CATProduct。导入位置以所选根装配为基准。"; break;
-                case SourceKind.ThreeDXml: _sourceLabel.Text = "选择 3DXML 文件。读取产品树后，可将包内 CGR 拆分成独立 JT。"; break;
+                case SourceKind.ThreeDXml: _sourceLabel.Text = "选择 3DXML 文件。读取产品树后，可将包内网格拆分成独立 JT。"; break;
                 case SourceKind.StepFile: _sourceLabel.Text = "选择 STEP 文件（.stp 或 .step），读取零件与装配结构后转换为 JT。"; break;
                 case SourceKind.PsBranch: _sourceLabel.Text = "在当前 PS 工程的原生选取框中选择来源分支与目标。"; break;
                 default: _sourceLabel.Text = "读取 CATIA 当前文档，或将 CATProduct、3DXML、STEP 文件拖到来源树。"; break;
@@ -347,7 +350,7 @@ namespace TxTools.CatiaPartTree
                 }
             }
             _issues.Text = "正在读取 STEP 装配结构、零件名称及实例位置…";
-            return await Task.Run(() => StepSource.Read(path));
+            return await Task.Run(() => StepSource.Read(path, readVisibility: true));
         }
         private async Task<CatiaImportSource> Read3dXmlFile(string path, ThreeDXmlFileRequiredException missing = null)
         {
@@ -366,7 +369,7 @@ namespace TxTools.CatiaPartTree
                 }
             }
             _issues.Text = "正在读取 3DXML 产品结构、几何引用及实例位置…";
-            return await Task.Run(() => ThreeDXmlSource.Read(path));
+            return await Task.Run(() => ThreeDXmlSource.Read(path, allowXmlGeometry: true, readVisibility: true));
         }
         private void ReadPs()
         {
@@ -394,10 +397,11 @@ namespace TxTools.CatiaPartTree
             if (_search.Text.Length > 0 && (source.SourceName + " " + source.PartNumber).IndexOf(_search.Text, StringComparison.OrdinalIgnoreCase) < 0 && children.Length == 0) return null;
             bool create = source.IsContainer && source.Include && !source.SkipLevel && (source.Parent != null || _includeRoot.Checked);
             string kind = source.IsContainer ? "container" : "part";
-            var node = new TreeNode(source.SourceName)
+            bool hidden = _catia?.IsHidden(source.Key) == true;
+            var node = new TreeNode(source.SourceName + (hidden ? "（隐藏）" : ""))
             {
                 Tag = source, Checked = create, ImageKey = kind, SelectedImageKey = kind,
-                ForeColor = source.Include ? SystemColors.WindowText : SystemColors.GrayText,
+                ForeColor = source.Include && !(hidden && _skipHidden.Checked) ? SystemColors.WindowText : SystemColors.GrayText,
                 ToolTipText = (!source.Include ? "已排除，不参与本批。" : "") + (source.IsContainer ? "复合零件：勾选创建此层容器；取消勾选提升子项。右键可排除整个分支。" : IsCatia ? "零件：导入真实零件实例，不创建空容器。右键可排除或恢复此零件。" : "已有零件：按执行方式保持原位或移动归类。右键可排除或恢复。")
             };
             node.Nodes.AddRange(children); return node;
@@ -463,7 +467,8 @@ namespace TxTools.CatiaPartTree
                 List<StructureChange> changes;
                 if (IsCatia)
                 {
-                    _import = new CatiaImportSession(_catia, _source, parent, _newRoot.Checked, _rootName.Text, _includeRoot.Checked, _modelFolder.Text, _documentFolder.Checked, _hierarchyFolder.Checked);
+                    _import = new CatiaImportSession(_catia, _source, parent, _newRoot.Checked, _rootName.Text, _includeRoot.Checked,
+                        _modelFolder.Text, _documentFolder.Checked, _hierarchyFolder.Checked, _skipHidden.Checked);
                     changes = _import.Items; _status.Text = "② 复合零件 " + changes.Count(c => c.Container && c.Existing == null) + " 个；零件实例 " + _import.InstanceCount + " 个。请选择执行操作。";
                     _rightLegend.Text = "建层 / 导入";
                     _issues.Text = "当前预览：转换并导入新实例；选择待分配范围后预览切换为已有零件分配。左树勾选决定创建哪些复合零件层，右键可排除分支。保存位置：" + _import.OutputDirectory;
@@ -606,7 +611,8 @@ namespace TxTools.CatiaPartTree
                 {
                     _cancel = new CancellationTokenSource();
                     if (jtOnly)
-                        session = new CatiaImportSession(_catia, _source, ParentTarget, _newRoot.Checked, _rootName.Text, _includeRoot.Checked);
+                        session = new CatiaImportSession(_catia, _source, ParentTarget, _newRoot.Checked, _rootName.Text, _includeRoot.Checked,
+                            skipHidden: _skipHidden.Checked);
                     else RenderPreview(session.Items);
                     _issues.Text = jtOnly ? "正在将选中的零件转换成独立 JT。关闭窗口可请求取消转换。" :
                         "正在转换格式，完成后将自动创建所需复合零件并导入。关闭窗口可请求取消转换。";
@@ -663,6 +669,7 @@ namespace TxTools.CatiaPartTree
             _rootName.Enabled = edit && _newRoot.Checked; _left.Enabled = edit; _right.Enabled = !_busy; _search.Enabled = !_busy;
             _modelFolder.Enabled = _browseDestination.Enabled = _documentFolder.Enabled = _hierarchyFolder.Enabled = edit;
             _noReduction.Enabled = !_busy && !_finished;
+            _skipHidden.Enabled = edit && IsCatia;
             _check.Enabled = !_busy && !_finished && _source != null;
             bool ready = !_busy && !_stale && !_finished;
             bool catiaReady = ready && IsCatia && _import != null &&

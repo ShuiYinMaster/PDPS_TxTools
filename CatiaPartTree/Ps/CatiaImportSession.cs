@@ -25,7 +25,7 @@ namespace TxTools.CatiaPartTree.Ps
         private sealed class Package
         {
             internal string Source, Member, StepDefinition, StepMesh, Hash, Directory, Jt, JtHash, TuneHash, Error, Warning, Log;
-            internal bool XmlRepresentation;
+            internal bool XmlRepresentation, SkipHidden;
             internal StructureChange[] Instances;
             internal string Label => StepDefinition == null ? Member ?? Path.GetFileName(Source) : Path.GetFileName(Jt);
         }
@@ -96,30 +96,34 @@ namespace TxTools.CatiaPartTree.Ps
                 ? package.Jt : null;
         }
 
-        internal static CatiaImportSession ForJtExport(CatiaImportSource source, StructureNode draft)
+        internal static CatiaImportSession ForJtExport(CatiaImportSource source, StructureNode draft, bool skipHidden = false)
         {
-            return new CatiaImportSession(source, draft);
+            return new CatiaImportSession(source, draft, skipHidden);
         }
 
-        private CatiaImportSession(CatiaImportSource source, StructureNode draft)
+        private CatiaImportSession(CatiaImportSource source, StructureNode draft, bool skipHidden)
         {
             _source = source;
             _fileOnly = true;
+            _skipHidden = skipHidden;
             var root = new StructureChange { Container = true };
             Items.Add(root);
-            Add(draft.Copy(), root, true);
+            Add(source.CopyDraft(draft, skipHidden), root, true);
         }
 
         private bool _converted;
+        private readonly bool _skipHidden;
         // Containers were already re-created by Paste, so the standalone tree stage
         // must not paste a second time when the user clicks the button again.
         private bool _containersPasted;
 
-        internal CatiaImportSession(CatiaImportSource source, StructureNode draft, ITxObject parent, bool newRoot, string rootName, bool includeRoot, string outputDirectory = null, bool createDocumentFolder = true, bool hierarchyFolders = false)
+        internal CatiaImportSession(CatiaImportSource source, StructureNode draft, ITxObject parent, bool newRoot, string rootName, bool includeRoot,
+            string outputDirectory = null, bool createDocumentFolder = true, bool hierarchyFolders = false, bool skipHidden = false)
         {
             if (source == null || draft == null || parent == null || !(parent is ITxCompoundPartCreation))
                 throw new InvalidOperationException("请读取 CATIA，并在当前 PS 工程确认目标容器。");
             _source = source; _parent = parent; _newRoot = newRoot;
+            _skipHidden = skipHidden;
             _document = TxApplication.ActiveDocument; _generation = SceneUndoScope.DocumentGeneration;
             _library = Path.GetFullPath(TxApplication.SystemRootDirectory);
             _folder = CatiaLibraryDestination.ResolveFolder(_library, outputDirectory);
@@ -129,7 +133,7 @@ namespace TxTools.CatiaPartTree.Ps
             _parentLocation = parent.Name + "|" + StructureEngine.Id(StructureEngine.Parent(parent));
             var root = new StructureChange { Node = new StructureNode { Key = "destination", SourceName = newRoot ? StructureEngine.Clean(rootName) : parent.Name, IsContainer = true },
                 Name = newRoot ? StructureEngine.Clean(rootName) : parent.Name, Container = true, Existing = newRoot ? null : parent };
-            Items.Add(root); Add(draft.Copy(), root, includeRoot);
+            Items.Add(root); Add(source.CopyDraft(draft, skipHidden), root, includeRoot);
         }
         private string FinalFolder()
         {
@@ -227,7 +231,7 @@ namespace TxTools.CatiaPartTree.Ps
                         name = CatiaLibraryDestination.FolderSegment(item.Node.PartNumber ?? item.Node.SourceName);
                     var package = new Package { Source = part.File, Member = member, StepDefinition = stepDefinition,
                         Hash = _source.Files[part.File], Instances = group.ToArray(),
-                        XmlRepresentation = _fileOnly && member != null && ThreeDXmlSource.IsXmlRepresentation(member) };
+                        XmlRepresentation = part.XmlGeometry, SkipHidden = _skipHidden && part.XmlGeometry };
                     if (jtOnly)
                         package.Jt = CatiaLibraryDestination.Reserve(OutputDirectory, name, ".jt", reserved);
                     else
@@ -275,8 +279,9 @@ namespace TxTools.CatiaPartTree.Ps
                     {
                         stepStaging = StepSource.CreateStaging();
                         batchProgress.Report("正在细分选中的 STEP 零件");
-                        await Task.Run(() => StepSource.PrepareMeshes(_source.DocumentPath,
-                            stepPackages.Select(p => p.StepDefinition), stepStaging, cancel), cancel);
+                        var stepWarnings = await Task.Run(() => StepSource.PrepareMeshesWithFallback(_source.DocumentPath,
+                            stepPackages.Select(p => p.StepDefinition).ToArray(), stepStaging, cancel, _skipHidden), cancel);
+                        Warnings.AddRange(stepWarnings);
                         foreach (var package in stepPackages)
                             package.StepMesh = Path.Combine(stepStaging, package.StepDefinition + ".mesh");
                     }
@@ -488,6 +493,7 @@ namespace TxTools.CatiaPartTree.Ps
             var start = new ProcessStartInfo(worker, Quote(input) + " " + Quote(package.Jt) + " " + Quote(digest) +
                 (manifest != null ? " " + Quote("assembly=" + manifest) : package.Member == null ? "" : " cgr") +
                 (package.StepMesh == null ? "" : " " + Quote("stepmesh=" + package.StepMesh)) +
+                (package.SkipHidden ? " skiphidden" : "") +
                 (optimize ? " quality" : ""))
             { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true, StandardErrorEncoding = Encoding.UTF8, StandardOutputEncoding = Encoding.UTF8 };
             diagnostics.Begin("启动 JT 转换程序");

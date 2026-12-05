@@ -390,15 +390,17 @@
     </Compile>
     <Compile Include="AutoFance\FenceDesign.cs" />
     <Compile Include="AutoFance\FenceDoubleGate.cs" />
-    <Compile Include="AutoFance\FenceDoubleGateForm.cs" />
     <Compile Include="AutoFance\FenceDxfReader.cs" />
-    <Compile Include="AutoFance\FenceEditForm.cs" />
+    <Compile Include="AutoFance\FenceEditWorkspace.cs" />
     <Compile Include="AutoFance\FenceGeometryBuilder.cs" />
     <Compile Include="AutoFance\FenceLayoutPlanner.cs" />
     <Compile Include="AutoFance\FenceParameters.cs" />
     <Compile Include="AutoFance\FencePanelEdit.cs" />
     <Compile Include="AutoFance\FencePathUpdate.cs" />
     <Compile Include="AutoFance\FencePlacement.cs" />
+    <Compile Include="AutoFance\FencePlacement.Batch.cs" />
+    <Compile Include="AutoFance\FencePlacement.Corners.cs" />
+    <Compile Include="AutoFance\FencePlacement.Nodes.cs" />
     <Compile Include="AutoFance\FencePreferences.cs" />
     <Compile Include="AutoFance\FenceSettingsForm.cs">
       <SubType>Form</SubType>
@@ -453,7 +455,16 @@
     <Compile Include="LineToSolid\LineToSolidForm.Drawing.cs">
       <DependentUpon>LineToSolidForm.cs</DependentUpon>
     </Compile>
+    <Compile Include="LineToSolid\LineToSolidForm.Editing.cs">
+      <DependentUpon>LineToSolidForm.cs</DependentUpon>
+    </Compile>
+    <Compile Include="LineToSolid\LineToSolidForm.ViewportEditing.cs">
+      <DependentUpon>LineToSolidForm.cs</DependentUpon>
+    </Compile>
     <Compile Include="LineToSolid\PolylineReader.cs" />
+    <Compile Include="LineToSolid\RouteDesign.cs" />
+    <Compile Include="LineToSolid\RouteLayout.cs" />
+    <Compile Include="LineToSolid\RouteOptions.cs" />
     <Compile Include="MechArena\MechArenaCommand.cs" />
     <Compile Include="MechArena\MechArenaEngine.cs" />
     <Compile Include="MechArena\MechArenaForm.cs">
