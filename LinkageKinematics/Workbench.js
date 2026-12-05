@@ -1,12 +1,15 @@
 "use strict";
 
-const { isDrive } = Kinematics;
+const { isDrive, validate } = Kinematics;
 const { compile, bindingChecklist, cylinderEnds, xgunLoop, xgunReferencePlan, pointKey, axisKey, bodyKey, barrelKey } = LinkagePlan;
 const $ = id => document.getElementById(id);
 const canvas = $("canvas");
 const ctx = canvas.getContext("2d");
 const nodeTypes = { free: "活动点", fixed: "固定点", guide: "导轨滑块" };
 const memberTypes = { rigid: "刚性连杆", rotary: "旋转驱动", linear: "定轴直线驱动", cylinder: "铰接伸缩驱动" };
+const sketchFormat = "TxTools.LinkageSketch";
+const memberColors = ["#ac3349", "#18699d", "#24734d", "#86459a", "#9c5517", "#08777d", "#5446a0",
+  "#a43677", "#5c6d17", "#0d5792", "#a34e36", "#41783a", "#6d4278", "#826112", "#463f85", "#973b29"];
 const state = {
   model: { nodes: [], members: [], outputs: [] },
   scene: { frames: {}, bodies: {}, target: false },
@@ -36,7 +39,9 @@ const snapPosition = p => state.snap ? { x: Math.round(p.x / 10) * 10, y: Math.r
 
 function notifySelection() {
   const item = selected();
-  post(item ? { type: "selection", ...state.selections.get(item.id), name: item.name, role: item.type }
+  const selection = item && state.selections.get(item.id);
+  post(item ? { type: "selection", ...selection, name: item.name, role: item.type,
+    color: selection.part === "barrel" ? item.barrelColor : item.color }
     : { type: "selection", count: state.selections.size });
 }
 
@@ -108,12 +113,87 @@ function connect(first, second, endpoint) {
   remember(before);
 }
 
-function addMember(a, b, attributes = {}) {
+function randomMemberColor(members) {
+  const used = new Set(members.flatMap(member => [member.color, member.barrelColor]));
+  const unused = memberColors.filter(color => !used.has(color));
+  const choices = unused.length ? unused : memberColors;
+  return choices[Math.floor(Math.random() * choices.length)];
+}
+
+function addMember(a, b, attributes = { color: randomMemberColor(state.model.members) }) {
   const id = "L" + state.next++;
-  const member = { id, name: id, a: a.id, b: b.id, type: "rigid", driver: "drive_" + id,
+  const prefix = "drive_" + id;
+  const names = new Set(state.model.members.map(member => member.driver.toLowerCase()));
+  let driver = prefix;
+  for (let suffix = 2; names.has(driver.toLowerCase()); suffix++) driver = prefix + "_" + suffix;
+  const member = { id, name: id, a: a.id, b: b.id, type: "rigid", driver,
     gain: 1, value: 0, low: -30, high: 30, ref: "", length: 1, angle: 0, ...attributes };
   state.model.members.push(member);
   return member;
+}
+
+function importSketch(text) {
+  const file = JSON.parse(text);
+  if (!file || typeof file !== "object") throw new Error("草图文件须包含 JSON 对象。");
+  if (file.format !== undefined && (file.format !== sketchFormat || file.version !== 1))
+    throw new Error("草图文件格式或版本不受支持。");
+  const source = file.format === sketchFormat ? file.model : file;
+  if (!Array.isArray(source?.nodes) || !Array.isArray(source?.members))
+    throw new Error("草图文件缺少节点或杆件列表。");
+  if (source.nodes.concat(source.members).some(item => !item || typeof item !== "object" || Array.isArray(item)))
+    throw new Error("节点或杆件格式无效。");
+  const readColor = value => typeof value === "string" && /^#[0-9a-f]{6}$/i.test(value) ? value.toLowerCase() : undefined;
+
+  const nodes = source.nodes.map(({ id, name, type, x, y, axis = 0, side = 0, bindingCaption }) => ({
+    id, name, type, x, y, axis, side, bindingCaption: typeof bindingCaption === "string" ? bindingCaption : undefined
+  }));
+  const members = source.members.map(({ id, name, type, a, b, driver = "drive_" + id, gain = 1, value = 0,
+    low, high, ref = "", length = 1, angle = 0, bindingCaption, color, barrelColor }) => {
+    const range = type === "linear" || type === "cylinder" ? 10 : 30;
+    low ??= Math.min(-range, value);
+    high ??= Math.max(range, value);
+    if (typeof driver !== "string" || typeof ref !== "string" || ![low, high].every(Number.isFinite))
+      throw new Error("杆件 " + id + " 的驱动参数格式无效。");
+    return { id, name, type, a, b, driver, gain, value, low, high, ref, length, angle,
+      color: readColor(color), barrelColor: readColor(barrelColor),
+      bindingCaption: typeof bindingCaption === "string" ? bindingCaption : undefined };
+  });
+  const model = { nodes, members, outputs: [], requirePhysicalBindings: source.requirePhysicalBindings === true };
+  if (source.xgun != null) {
+    const { stroke, opening, wear } = source.xgun;
+    if (![stroke, opening, wear].every(Number.isFinite) || stroke <= 0 || opening <= 0 || wear < 0)
+      throw new Error("X 枪的行程、开口或磨量无效。");
+    model.xgun = { stroke, opening, wear };
+  }
+  validate(model, { draft: true });
+  for (const member of members) {
+    if (file.format === undefined && !member.color) member.color = randomMemberColor(members);
+    if (member.type === "cylinder" && member.color && !member.barrelColor) member.barrelColor = randomMemberColor(members);
+  }
+
+  // Bindings in PS are keyed by canvas ID. Allocate fresh IDs even when a file was saved from this window.
+  let next = state.next;
+  const nodeIds = new Map(nodes.map(node => [node.id, "N" + next++]));
+  const memberIds = new Map(members.map(member => [member.id, "L" + next++]));
+  for (const node of nodes) node.id = nodeIds.get(node.id);
+  for (const member of members) {
+    member.id = memberIds.get(member.id);
+    member.a = nodeIds.get(member.a);
+    member.b = nodeIds.get(member.b);
+    if (member.ref) member.ref = memberIds.get(member.ref);
+  }
+
+  const before = snapshot();
+  cancelGesture();
+  state.model = model;
+  state.next = next;
+  state.exampleFrames = null;
+  state.compiled = null;
+  state.scene = { ...state.scene, frames: {}, bodies: {} };
+  post({ type: "sketchImportResult" });
+  select(null);
+  remember(before);
+  setView("sketch");
 }
 
 const examples = {
@@ -239,6 +319,7 @@ function renderProperties() {
     item[key] = value;
     if (key === "type" && !isNode) {
       if (!["rotary", "linear"].includes(value)) item.ref = "";
+      if (value === "cylinder" && item.color && !item.barrelColor) item.barrelColor = randomMemberColor(state.model.members);
       if (value === "linear") {
         for (const member of state.model.members) if (member.ref === item.id) member.ref = "";
       }
@@ -579,24 +660,25 @@ function drawCylinder(member, a, b, selection) {
   const { start, front, shoulder, halfWidth, at, labels } = parts;
   const active = part => selection && (!selection.part || selection.part === part);
   const bound = part => state.scene.bodies[(part === "barrel" ? barrelKey : bodyKey)(member.id)] > 0;
-  const color = "#007766";
+  const color = member.barrelColor || "#007766";
   if (active("body")) line(front, b, "#bce5df", 13);
-  line(front, b, "#79581a", 6);
-  line(front, b, active("body") || bound("body") ? "#edc645" : "#e1b547", 3);
+  line(front, b, member.color || "#79581a", 6);
+  line(front, b, member.color ? "#ffffff99" : active("body") || bound("body") ? "#edc645" : "#e1b547", 3);
   line(a, at(start), color, 3);
   const corners = [at(start, halfWidth), at(shoulder, halfWidth), at(shoulder, -halfWidth), at(start, -halfWidth)];
   ctx.beginPath();
   ctx.moveTo(corners[0].x, corners[0].y);
   for (const corner of corners.slice(1)) ctx.lineTo(corner.x, corner.y);
   ctx.closePath();
-  ctx.fillStyle = active("barrel") ? "#91d4c7" : bound("barrel") ? "#caebe3" : "#edf5f5";
+  ctx.fillStyle = member.barrelColor ? color + (active("barrel") ? "6b" : bound("barrel") ? "48" : "24")
+    : active("barrel") ? "#91d4c7" : bound("barrel") ? "#caebe3" : "#edf5f5";
   ctx.strokeStyle = color;
   ctx.lineWidth = active("barrel") ? 3 : 1.6;
   ctx.fill();
   ctx.stroke();
   line(at(shoulder, halfWidth), at(shoulder, -halfWidth), color, 2.5);
   for (const label of labels) {
-    ctx.fillStyle = label.part === "barrel" ? color : "#765414";
+    ctx.fillStyle = label.part === "barrel" ? color : member.color || "#765414";
     ctx.fillText(label.text, label.point.x, label.point.y);
   }
 }
@@ -628,7 +710,7 @@ function draw() {
       drawCylinder(member, a, b, selected);
       continue;
     }
-    const color = fixed.has(start) && fixed.has(end) ? "#a95a21" : isDrive(member) ? "#007766" : "#265d9a";
+    const color = member.color || (fixed.has(start) && fixed.has(end) ? "#a95a21" : isDrive(member) ? "#007766" : "#265d9a");
     if (selected) line(a, b, "#bce5df", 12);
     line(a, b, color, isDrive(member) ? 5 : 3);
     ctx.fillStyle = color;
@@ -893,6 +975,9 @@ window.chrome?.webview?.addEventListener("message", event => {
     state.scene = event.data.scene;
     render();
     if (fitMotion && state.compiled) fit();
+  } else if (event.data.type === "importSketch") {
+    try { importSketch(event.data.text); }
+    catch (error) { post({ type: "sketchImportResult", error: error.message }); }
   } else if (event.data.type === "bindingSelection") {
     const [role, id] = event.data.key.split(":");
     const kind = ["point", "axis", "slider"].includes(role) ? "node" : "member";
@@ -901,5 +986,9 @@ window.chrome?.webview?.addEventListener("message", event => {
     setSelection(item ? [{ kind, id, part: item.type === "cylinder" ? role : undefined }] : [], false, false, false);
   }
 });
+$("save-sketch").onclick = () => post({ type: "saveSketch", sketch: {
+  format: sketchFormat, version: 1, model: state.model
+} });
+$("import-sketch").onclick = () => post({ type: "openSketch" });
 render();
 post({ type: "ready" });
