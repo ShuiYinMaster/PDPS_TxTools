@@ -11,6 +11,7 @@ namespace TxTools.FenceBuilder
     {
         internal const string Frame = "FenceGateFrame";
         internal const string Header = Frame + "Header";
+        internal const string LeftJamb = Frame + "Left";
         internal const string RightJamb = Frame + "Right";
         internal const string LeftLeaf = "FenceGateLeafA";
         internal const string RightLeaf = "FenceGateLeafB";
@@ -18,8 +19,20 @@ namespace TxTools.FenceBuilder
         internal const double HingeGap = 4;
         private const double MeetingGap = 12;
         private const double Tolerance = FencePlacement.PointTolerance;
-        private static readonly Color Red = Color.FromArgb(210, 30, 40);
         private static readonly TxVector Up = new TxVector(0, 0, 1);
+
+        internal static bool HasCompleteGeometry(IReadOnlyCollection<TxSolid> parts)
+        {
+            if (parts == null || parts.Count != PartCount) return false;
+            bool Has(string role, int count = 1) => parts.Count(part => FencePanelEdit.HasRole(part, role)) == count;
+            if (!Has(Header) || !Has(LeftJamb) || !Has(RightJamb)) return false;
+            foreach (string leaf in new[] { LeftLeaf, RightLeaf })
+            {
+                if (!new[] { "FrameBottom", "FrameTop", "FrameLeft", "FrameRight", "Mesh", "Handle" }
+                    .All(role => Has(leaf + role)) || !Has(leaf + "Hinge", 2)) return false;
+            }
+            return true;
+        }
 
         internal sealed class Span
         {
@@ -122,7 +135,7 @@ namespace TxTools.FenceBuilder
 
             var originals = ReplacedObjects.ToList();
             if (originals.Any(part => !part.CanBeDeleted)) throw new InvalidOperationException("选取区段有锁定的网片或立柱。");
-            Owner.SetModelingScope();
+            FencePanelEdit.SetEditingScope(Owner);
             var postGroups = _interior.Count == 0 ? new List<TxGroup>() : FencePanelEdit.Owned<TxGroup>(Owner)
                 .Where(group => FencePanelEdit.HasRole(group, "Post_") && _interior.Any(solid => FencePanelEdit.GroupContains(group, solid))).ToList();
 
@@ -154,7 +167,7 @@ namespace TxTools.FenceBuilder
                     new FencePanelData { IsGate = true, JambWidth = _frameSize, Height = _style.MeshHeight,
                         FrameArgb = _style.FrameColor.ToArgb(), MeshArgb = _style.MeshColor.ToArgb(),
                         StartSupportId = start.Id, EndSupportId = end.Id });
-                if (markRed) SetRed(gate, true, log);
+                if (markRed) gate.SetGateRed(true, log);
             }
             catch
             {
@@ -193,7 +206,7 @@ namespace TxTools.FenceBuilder
             double height = span.Start.Z - _ground + _style.MeshHeight - frame;
             var left = new TxVector(span.Start.X, span.Start.Y, _ground);
             var right = new TxVector(span.End.X, span.End.Y, _ground);
-            AddBox(Frame + "Left", Along(left, span.Axis, frame / 2), Up, span.Axis, frame, frame, height, record, log);
+            AddBox(LeftJamb, Along(left, span.Axis, frame / 2), Up, span.Axis, frame, frame, height, record, log);
             AddBox(RightJamb, Along(right, span.Axis, -frame / 2), Up, span.Axis, frame, frame, height, record, log);
             AddBox(Header, Elevated(span.Start, _style.MeshHeight - frame / 2), span.Axis, Normal(span.Axis), frame, frame, span.Width, record, log);
         }
@@ -251,35 +264,6 @@ namespace TxTools.FenceBuilder
             record(solid);
             AppearanceHelper.TrySetColor(solid, _style.FrameColor, log);
             return solid;
-        }
-
-        internal static void SetRed(FencePanelEdit gate, bool markRed, Action<string> log)
-        {
-            if (gate.Data.MarkRed == markRed) return;
-            bool before = gate.Data.MarkRed;
-            try
-            {
-                Paint(gate, markRed, log);
-                gate.Data.MarkRed = markRed;
-                gate.Write();
-            }
-            catch
-            {
-                gate.Data.MarkRed = before;
-                try { Paint(gate, before, log); gate.Write(); }
-                catch (Exception ex) { log?.Invoke("[双开门] 无法恢复门的颜色，可在 PS 中撤销。" + ex.Message); }
-                throw;
-            }
-        }
-
-        private static void Paint(FencePanelEdit gate, bool markRed, Action<string> log)
-        {
-            foreach (var solid in gate.Solids)
-            {
-                bool mesh = FencePanelEdit.HasRole(solid, LeftLeaf + "Mesh") || FencePanelEdit.HasRole(solid, RightLeaf + "Mesh");
-                Color color = markRed ? Red : Color.FromArgb(mesh ? gate.Data.MeshArgb : gate.Data.FrameArgb);
-                if (!AppearanceHelper.TrySetColor(solid, color, log)) throw new InvalidOperationException("PS 无法设置门的颜色：" + solid.Name);
-            }
         }
 
         internal static void CheckWidth(double clearWidth, double frameSize)

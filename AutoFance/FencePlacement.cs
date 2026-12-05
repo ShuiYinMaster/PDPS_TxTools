@@ -7,19 +7,22 @@ using TxTools.Common;
 
 namespace TxTools.FenceBuilder
 {
-    internal sealed class FencePlacement : IDisposable
+    internal sealed partial class FencePlacement : IDisposable
     {
         internal const double PointTolerance = 0.05;
+        private const double GateSettingTolerance = 0.005;
         private const string GateAxisFrame = "围栏方向（X 轴）";
         private TxPlacementManipulator _manipulator;
         private readonly TxDocument _document;
         private readonly long _generation = SceneUndoScope.DocumentGeneration;
         private readonly Action<string> _status, _log;
         private readonly Action<FencePanelEdit> _edited;
-        private readonly List<Panel> _panels, _selected;
+        private Func<IEnumerable<ITxObject>, Action<IEnumerable<ITxObject>>> _trackCorners;
+        private readonly List<Panel> _panels, _selected, _topology;
         private readonly List<TxSolid> _movingPosts, _movingLeaves;
         private Dictionary<TxSolid, TxTransformation> _accepted;
-        private bool _disposed, _applying, _gateFrameAdded;
+        private TxTransformation _lastMotion = new TxTransformation();
+        private bool _disposed, _applying, _gateFrameAdded, _numericOnly;
 
         internal sealed class Panel
         {
@@ -38,15 +41,23 @@ namespace TxTools.FenceBuilder
 
         internal FencePlacement(TxDocument document, FencePanelEdit selected, bool wholeRow,
             Action<string> status, Action<FencePanelEdit> edited, Action<string> log)
+            : this(document, new[] { selected }, wholeRow, status, edited, log) { }
+
+        internal FencePlacement(TxDocument document, IReadOnlyList<FencePanelEdit> selection, bool wholeRow,
+            Action<string> status, Action<FencePanelEdit> edited, Action<string> log)
         {
             _document = document;
             _status = status;
             _edited = edited;
             _log = log;
-            List<TxSolid> solids = FencePanelEdit.Owned<TxSolid>(selected.Owner);
+            FencePanelEdit first = selection[0];
+            List<TxSolid> solids = FencePanelEdit.Owned<TxSolid>(first.Owner);
             var posts = ReadPosts(solids);
-            var panels = ReadTopology(FencePanelEdit.InResource(selected, log), posts);
-            _selected = wholeRow ? StraightRow(panels) : new List<Panel> { panels[0] };
+            var picked = new HashSet<string>(selection.SelectMany(panel => panel.Solids).Select(part => part.Id));
+            var candidates = FencePanelEdit.InResource(first, log).Where(panel => panel.Solids.All(part => !picked.Contains(part.Id)));
+            var panels = ReadTopology(selection.Concat(candidates), posts);
+            _topology = panels;
+            _selected = wholeRow ? StraightRow(panels) : panels.Take(selection.Count).ToList();
             var movedPostIds = new HashSet<string>(StringComparer.Ordinal);
             foreach (Panel panel in _selected)
             {
@@ -70,134 +81,292 @@ namespace TxTools.FenceBuilder
             _accepted = Capture();
         }
 
-        internal void Show()
+        internal void Show(FenceParameters cornerStyle = null,
+            Func<IEnumerable<ITxObject>, Action<IEnumerable<ITxObject>>> trackCorners = null)
         {
-            FencePanelEdit selected = _selected[0].Edit;
-            selected.Owner.SetModelingScope();
-            _manipulator = new TxPlacementManipulator();
+            FencePanelEdit.SetEditingScope(_selected[0].Edit.Owner);
+            _trackCorners = trackCorners;
+            if (cornerStyle != null) InitializeCorners(_topology, cornerStyle);
+            _applying = true;
+            try { ShowManipulator(); }
+            finally { _applying = false; }
+            _status($"移动 {_selected.Count} 片 · 联动 {_panels.Count - _selected.Count} 片。" +
+                (MovesGate ? "安全门沿围栏方向移动。" : "") +
+                (_numericOnly ? "视口手柄暂不可用，可在右侧输入位移。" : "可拖动手柄，或在右侧输入位移。"));
+        }
+
+        private void ShowManipulator(TxPlacementManipulator existing = null)
+        {
+            try
+            {
+                OpenManipulator(existing);
+                _numericOnly = false;
+            }
+            catch (Exception ex)
+            {
+                _numericOnly = true;
+                _log?.Invoke("[围栏移动] 无法显示视口操纵器，可继续数值移动：" + ex.Message);
+                try { CloseManipulator(); }
+                catch (Exception close) { _log?.Invoke("[围栏移动] 无法关闭视口操纵器：" + close.Message); }
+            }
+        }
+
+        private void OpenManipulator(TxPlacementManipulator existing)
+        {
+            _manipulator = existing ?? new TxPlacementManipulator();
             var movingObjects = new TxObjectList<ITxObject>();
             foreach (TxSolid part in _movingLeaves) movingObjects.Add(part);
             _manipulator.ManipulatorMoved += OnMoved;
             _manipulator.Show(new TxPlacementManipulatorParameters(movingObjects) { EnableDimOtherObjects = false });
-            if (selected.IsDoubleGate)
+            if (!MovesGate) return;
+            try
             {
-                try
-                {
-                    var axis = Direction(selected.Hinge, selected.Latch);
-                    _manipulator.AddReferenceFrame(GateAxisFrame, FenceGeometryBuilder.BoxTransform(selected.Center, axis, new TxVector(0, 0, 1)));
-                    _gateFrameAdded = true;
-                    _manipulator.SelectReferenceFrame(GateAxisFrame);
-                    _manipulator.SelectedElement = TxPlacementManipulatorElement.X_AXIS;
-                    _status($"拖动沿围栏的 X 轴手柄，或输入 X 位移。相接的 {_panels.Count - 1} 片围栏会自动调整。");
-                    return;
-                }
-                catch (Exception ex) { _log?.Invoke("[双开门] 无法切换操纵器参考系：" + ex.Message); }
+                var selected = _selected[0].Edit;
+                var axis = Direction(selected.Hinge, selected.Latch);
+                _manipulator.AddReferenceFrame(GateAxisFrame, FenceGeometryBuilder.BoxTransform(selected.Center, axis, new TxVector(0, 0, 1)));
+                _gateFrameAdded = true;
+                _manipulator.SelectReferenceFrame(GateAxisFrame);
+                _manipulator.SelectedElement = TxPlacementManipulatorElement.X_AXIS;
             }
-            _status($"已启动原生操纵器 · {_selected.Count} 片同行 · {_panels.Count - _selected.Count} 片联动。拖动手柄或在 PS 对话框输入位移。");
+            catch (Exception ex) { _log?.Invoke("[围栏移动] 无法切换门的操纵器参考系：" + ex.Message); }
         }
 
-        internal bool IsVisible => !_disposed && _manipulator?.IsVisible == true;
+        internal bool MovesGate => _selected.Count == 1 && _selected[0].Edit.Data.IsGate;
+        internal bool IsApplying => _applying;
+        internal bool IsVisible => !_disposed && !_restartRequired && (_numericOnly || _manipulator?.IsVisible == true);
+        internal bool NeedsBaselineReload { get; private set; }
+
+        internal bool SceneChanged() => !_applying && ChangedSinceAccepted(_accepted);
+
+        private static bool ChangedSinceAccepted(IEnumerable<KeyValuePair<TxSolid, TxTransformation>> snapshot) =>
+            snapshot.Any(item => !item.Key.IsValid() || !AppliedPose(item.Key.AbsoluteLocation, item.Value, GateSettingTolerance));
 
         public void Dispose()
         {
             if (_disposed) return;
             _disposed = true;
-            if (_manipulator == null) return;
-            _manipulator.ManipulatorMoved -= OnMoved;
-            if (!_manipulator.IsVisible) return;
-            try { if (_gateFrameAdded) _manipulator.RemoveReferenceFrame(GateAxisFrame); }
-            finally { _manipulator.Hide(); }
+            CloseManipulator();
         }
 
-        private Dictionary<TxSolid, TxTransformation> Capture() => _panels.SelectMany(panel => panel.Edit.Solids)
-            .Concat(_movingPosts).Distinct().ToDictionary(solid => solid, solid => new TxTransformation(solid.AbsoluteLocation));
+        private void CloseManipulator()
+        {
+            var manipulator = _manipulator;
+            if (manipulator == null) return;
+            _manipulator = null;
+            manipulator.ManipulatorMoved -= OnMoved;
+            bool removeGateFrame = _gateFrameAdded;
+            _gateFrameAdded = false;
+            if (!manipulator.IsVisible) return;
+            try { if (removeGateFrame) manipulator.RemoveReferenceFrame(GateAxisFrame); }
+            finally { manipulator.Hide(); }
+        }
+
+        private Dictionary<TxSolid, TxTransformation> Capture() => Capture(_panels, _corners.SelectMany(CornerParts));
+
+        private Dictionary<TxSolid, TxTransformation> Capture(IEnumerable<Panel> panels, IEnumerable<TxSolid> cornerParts) =>
+            panels.SelectMany(panel => panel.Edit.Solids).Concat(_movingPosts).Concat(cornerParts).Distinct()
+                .ToDictionary(solid => solid, solid => new TxTransformation(solid.AbsoluteLocation));
 
         private void OnMoved(object sender, TxPlacementManipulator_ManipulatorMovedEventArgs e)
         {
-            if (_disposed || _applying) return;
+            if (_disposed || _applying || _restartRequired) return;
             _applying = true;
             try
             {
                 if (_generation != SceneUndoScope.DocumentGeneration || !Equals(_document, TxApplication.ActiveDocument))
                     throw new InvalidOperationException("工程已切换，请重新选择围栏。");
+                FencePanelEdit.SetEditingScope(_selected[0].Edit.Owner);
+                // SDK 此时可能已移动选中实体。立柱和相邻网片只能由本联动操作修改。
+                if (ChangedSinceAccepted(_accepted.Where(item => !_movingLeaves.Contains(item.Key))))
+                {
+                    NeedsBaselineReload = true;
+                    _restartRequired = true;
+                    return;
+                }
                 using (var undo = SceneUndoScope.Begin(_document, "移动围栏并调整相邻段"))
                 {
                     undo.EnsureDocument();
                     Apply(e);
                 }
                 e.Handled = true;
-                TxVector center = _selected[0].Edit.Center;
-                _status($"回读底边中心  X {center.X:F1}   Y {center.Y:F1}   Z {center.Z:F1} mm · 已调整 {_panels.Count - _selected.Count} 片相邻围栏");
-                foreach (Panel panel in _panels) _edited(panel.Edit);
-                TxApplication.RefreshDisplay();
+                ReportMovement();
             }
             catch (Exception ex)
             {
+                // 场景已回退到上一次接受的状态，本次事件按已处理提交，避免 PS 只移动选中实体造成错位。
+                e.Handled = true;
                 _status("未接受本次移动。" + ex.Message);
                 _log?.Invoke("[围栏移动] ERR " + ex);
             }
             finally { _applying = false; }
         }
 
-        private void Apply(TxPlacementManipulator_ManipulatorMovedEventArgs args)
+        internal void Translate(double x, double y, bool fenceAxes)
+        {
+            if (_applying || !IsVisible) throw new InvalidOperationException("请重新启动围栏移动后再输入位移。");
+            if (_generation != SceneUndoScope.DocumentGeneration || !Equals(_document, TxApplication.ActiveDocument))
+                throw new InvalidOperationException("工程已切换，请重新选择围栏。");
+            var shift = TranslationVector(_selected[0].Edit, x, y, fenceAxes);
+            if (Math.Abs(x) < GateSettingTolerance && Math.Abs(y) < GateSettingTolerance) return;
+
+            var handles = _manipulator;
+            _applying = true;
+            try
+            {
+                FencePanelEdit.SetEditingScope(_selected[0].Edit.Owner);
+                if (handles != null) CloseManipulator();
+                if (ChangedSinceAccepted(_accepted))
+                {
+                    NeedsBaselineReload = _restartRequired = true;
+                    throw new InvalidOperationException("围栏已在场景中变更，请重新选择后再移动。");
+                }
+                using (var undo = SceneUndoScope.Begin(_document, "精确移动围栏并调整相邻段"))
+                {
+                    undo.EnsureDocument();
+                    Apply(null, new TxTransformation { Translation = shift });
+                }
+            }
+            finally
+            {
+                // 原生操纵器重新跟随已接受的位置，保留当前整排范围和接片状态。
+                if (handles != null && _manipulator == null && !_disposed && !_restartRequired &&
+                    _generation == SceneUndoScope.DocumentGeneration && Equals(_document, TxApplication.ActiveDocument))
+                    ShowManipulator(handles);
+                _applying = false;
+            }
+            ReportMovement();
+        }
+
+        private void ReportMovement()
+        {
+            var center = _selected[0].Edit.Center;
+            int corners = _corners.Count(corner => corner.Bridge != null);
+            _status(MotionText() +
+                (corners > 0 ? $" · 已补接 {corners} 处折点" : $" · 已调整 {_panels.Count - _selected.Count} 片相邻围栏") +
+                $"\n底边中心  X {center.X:F2}   Y {center.Y:F2}   Z {center.Z:F2} mm" +
+                (_numericOnly ? "\n可继续输入位移，视口手柄暂不可用。" : ""));
+            foreach (var panel in _panels) _edited(panel.Edit);
+            try { TxApplication.RefreshDisplay(); }
+            catch (Exception ex) { _log?.Invoke("[围栏移动] 场景刷新失败：" + ex.Message); }
+        }
+
+        private void Apply(TxPlacementManipulator_ManipulatorMovedEventArgs args, TxTransformation requested = null)
         {
             TxSolid reference = _movingLeaves[0];
             TxTransformation before = _accepted[reference];
             var observed = new TxTransformation(reference.AbsoluteLocation);
             bool hostMoved = !SamePose(observed, before);
             var changes = new List<Change>();
-            var endpoints = _panels.Select(panel => new { Panel = panel, A = panel.Edit.Hinge, B = panel.Edit.Latch }).ToList();
-            bool wrote = false;
+            var endpoints = _panels.Select(panel => new { Panel = panel, A = panel.Edit.Hinge, B = panel.Edit.Latch,
+                Start = panel.Edit.Data.StartSupportId, End = panel.Edit.Data.EndSupportId }).ToList();
+            var written = new HashSet<Panel>();
+            var batch = new SceneCreationBatch();
+            bool removed = false;
+            _lastMotion = new TxTransformation();
+            double tolerance = requested == null ? PointTolerance : GateSettingTolerance;
             try
             {
-                TxTransformation world = hostMoved ? Multiply(observed, before.Inverse) : NativeDelta(args);
+                TxTransformation world = requested ?? (hostMoved ? Multiply(observed, before.Inverse) : NativeDelta(args));
                 ValidateMotion(world, _selected[0].Edit);
-                if (!hostMoved) reference.AbsoluteLocation = Multiply(world, before);
+                if (requested != null || !hostMoved) reference.AbsoluteLocation = Multiply(world, before);
 
                 // 使用 PS 接受后的绝对位姿作为整次联动的依据，包括 SDK 自身的步进和吸附。
-                world = Multiply(reference.AbsoluteLocation, before.Inverse);
+                TxTransformation actual = reference.AbsoluteLocation;
+                if (requested != null && !AppliedPose(actual, Multiply(requested, before), GateSettingTolerance))
+                    throw new InvalidOperationException("PS 回读的位移与输入值不一致。");
+                world = Multiply(actual, before.Inverse);
                 ValidateMotion(world, _selected[0].Edit);
-                if (SamePose(reference.AbsoluteLocation, before)) return;
+                _lastMotion = world;
+                if (SamePose(actual, before)) return;
                 foreach (TxSolid post in _movingPosts)
                 {
                     var target = Multiply(world, _accepted[post]);
                     post.AbsoluteLocation = target;
-                    if (!AppliedPose(post.AbsoluteLocation, target)) throw new InvalidOperationException("PS 未接受部件的位置：" + post.Name);
+                    if (!AppliedPose(post.AbsoluteLocation, target, tolerance))
+                        throw new InvalidOperationException("PS 未接受部件的位置：" + post.Name);
                 }
 
+                var plans = _corners.Select(PlanCorner).ToList();
+                var removing = plans.Where(plan => plan.RemovesBridge).ToList();
+                if (removing.SelectMany(PartsToRemove).Any(part => !part.CanBeDeleted))
+                    throw new InvalidOperationException("自动补接段有锁定的部件，无法收回折点。");
+                // 偏移不足时折点不建立，相邻网片按拉伸处理，与关闭【侧移自动补节点】一致。
+                var neighbours = plans.Where(plan => plan.Connect || plan.RemovesBridge)
+                    .ToDictionary(plan => plan.Corner.Neighbour);
+                var bridges = plans.Where(plan => plan.Corner.Bridge != null).ToDictionary(plan => plan.Corner.Bridge);
+                var targets = new Dictionary<Panel, (TxVector A, TxVector B)>();
                 foreach (var item in endpoints)
                 {
                     Panel panel = item.Panel;
                     if (panel.IsSelected)
                     {
                         foreach (TxSolid part in panel.Edit.Solids) changes.Add(Rigid(part, world));
+                        targets.Add(panel, (world.Transform(item.A), world.Transform(item.B)));
                         continue;
                     }
-                    var fit = FitEndpoints(panel, item.A, item.B);
-                    AddAdjusted(changes, panel.Edit, item.A, item.B, fit.Start, fit.End);
+                    (TxVector Start, TxVector End) fit;
+                    if (neighbours.TryGetValue(panel, out CornerPlan neighbour))
+                        fit = neighbour.Corner.AtStart ? (neighbour.Near, neighbour.Far) : (neighbour.Far, neighbour.Near);
+                    else if (bridges.TryGetValue(panel, out CornerPlan bridge))
+                    {
+                        if (!bridge.Connect) continue;
+                        PlanCornerParts(bridge, changes);
+                        fit = (bridge.BridgeStart, bridge.BridgeEnd);
+                    }
+                    else fit = FitEndpoints(panel, item.A, item.B);
+                    AddAdjusted(changes, panel.Edit, item.A, item.B, fit.Start, fit.End, bridges.ContainsKey(panel));
+                    targets.Add(panel, (fit.Start, fit.End));
                 }
 
-                ApplyChanges(changes);
+                foreach (var plan in plans.Where(plan => plan.Connect && plan.Bridge == null)) BuildCorner(plan, batch);
+                ApplyChanges(changes, tolerance);
 
-                // 第二次回读让相邻片的位置记录和实际共用立柱一致。
                 foreach (var item in endpoints)
                 {
                     Panel panel = item.Panel;
-                    wrote = true;
-                    if (panel.IsSelected) panel.Edit.StoreEndpoints(world.Transform(item.A), world.Transform(item.B));
-                    else
+                    if (!targets.TryGetValue(panel, out var fit)) continue;
+                    written.Add(panel);
+                    if (neighbours.TryGetValue(panel, out CornerPlan corner))
                     {
-                        var fit = FitEndpoints(panel, item.A, item.B);
-                        panel.Edit.StoreEndpoints(fit.Start, fit.End);
+                        // 折点收回后由被移动立柱重新支撑，避免记录即将删除的折点立柱。
+                        string support = ((corner.Connect ? corner.Post : null) ?? corner.Corner.MovingPost).Id;
+                        panel.Edit.StoreEndpoints(fit.A, fit.B, corner.Corner.AtStart ? support : item.Start,
+                            corner.Corner.AtStart ? item.End : support);
                     }
+                    else panel.Edit.StoreEndpoints(fit.A, fit.B);
                 }
-                _accepted = Capture();
+
+                var remaining = _panels.Where(panel => !bridges.TryGetValue(panel, out CornerPlan plan) || plan.Connect)
+                    .Concat(plans.Where(plan => plan.Connect && plan.Corner.Bridge == null).Select(plan => plan.Bridge));
+                var accepted = Capture(remaining, plans.Where(plan => !plan.RemovesBridge)
+                    .SelectMany(plan => new[] { plan.Post, plan.Plate }).Where(part => part != null));
+                foreach (var plan in removing)
+                {
+                    foreach (var part in PartsToRemove(plan))
+                    {
+                        SceneUndoScope.EnsureActiveDocument();
+                        part.Delete();
+                        removed = true;
+                    }
+                    RemoveCornerGroups(plan.Corner);
+                }
+                CommitCorners(plans);
+                _accepted = accepted;
+                foreach (var plan in plans.Where(plan => plan.Created.Count > 0))
+                    try { _trackCorners?.Invoke(plan.Corner.Neighbour.Edit.Solids)?.Invoke(plan.Created); }
+                    catch (Exception ex) { _log?.Invoke("[围栏补节点] 无法登记到生成批次：" + ex.Message); }
             }
-            catch
+            catch (Exception ex)
             {
+                if (removed)
+                {
+                    _restartRequired = true;
+                    throw new InvalidOperationException("收回折点时只移除了一部分部件，请在 PS 中撤销此次移动后重新选择。", ex);
+                }
                 RestoreChanges(changes);
-                if (wrote)
-                    foreach (var item in endpoints) TryRestore(() => item.Panel.Edit.StoreEndpoints(item.A, item.B));
+                foreach (var item in endpoints.Where(item => written.Contains(item.Panel)))
+                    TryRestore(() => item.Panel.Edit.StoreEndpoints(item.A, item.B, item.Start, item.End));
+                if (batch.Count > 0) TryRestore(() => batch.RemoveCreated(_log));
                 throw;
             }
         }
@@ -205,40 +374,104 @@ namespace TxTools.FenceBuilder
         internal static void ResizeGate(TxDocument document, FencePanelEdit gate, double clearWidth, Action<string> log)
         {
             using (var placement = new FencePlacement(document, gate, false, null, null, log))
-                placement.ResizeGate(clearWidth);
+                placement.AdjustGate(clearWidth, 0);
         }
 
-        private void ResizeGate(double clearWidth)
+        internal static void MoveGateAlongFence(TxDocument document, FencePanelEdit gate, double distance, Action<string> log)
+        {
+            using (var placement = new FencePlacement(document, gate, false, null, null, log))
+                placement.AdjustGate(gate.GateWidth, distance);
+        }
+
+        /// <summary>键盘微调：按给定世界位移整体平移所选网片，并联动相邻网片与共用立柱。</summary>
+        internal static void MoveBy(TxDocument document, IReadOnlyList<FencePanelEdit> selected, TxVector shift, Action<string> log,
+            FenceParameters cornerStyle = null, Func<IEnumerable<ITxObject>, Action<IEnumerable<ITxObject>>> trackCorners = null)
+        {
+            var placements = ForSelection(document, selected, log);
+            if (cornerStyle != null && placements.Count == 1)
+            {
+                using (var placement = placements[0])
+                {
+                    FencePanelEdit.SetEditingScope(placement._selected[0].Edit.Owner);
+                    placement._trackCorners = trackCorners;
+                    placement.InitializeCorners(placement._topology, cornerStyle);
+                    placement.Apply(null, new TxTransformation { Translation = shift });
+                }
+                return;
+            }
+            ApplyBatch(placements.Select(placement => placement.Prepare(placement._selected
+                .Select(panel => new Target { Panel = panel, Start = Sum(panel.Edit.Hinge, shift), End = Sum(panel.Edit.Latch, shift) })
+                .ToList())).ToList());
+        }
+
+        /// <summary>把世界或围栏坐标中的平移量换算成世界 XY 位移。</summary>
+        internal static TxVector TranslationVector(FencePanelEdit panel, double x, double y, bool fenceAxes)
+        {
+            if (!FenceDesign.IsFinite(x) || !FenceDesign.IsFinite(y)) throw new InvalidOperationException("请输入有效的位移。");
+            if (panel.Data.IsGate && y != 0) throw new InvalidOperationException("安全门只能沿围栏移动。");
+            if (!fenceAxes && !panel.Data.IsGate) return new TxVector(x, y, 0);
+            var axis = Direction(panel.Hinge, panel.Latch);
+            return new TxVector(axis.X * x - axis.Y * y, axis.Y * x + axis.X * y, 0);
+        }
+
+        /// <summary>本次位移相对上一次接受位置的位移与转角，供状态栏实时显示。</summary>
+        private string MotionText()
+        {
+            TxVector delta = _lastMotion.Translation;
+            TxVector origin = _lastMotion.Transform(new TxVector(0, 0, 0));
+            TxVector axis = Subtract(_lastMotion.Transform(new TxVector(1000, 0, 0)), origin);
+            double angle = Math.Atan2(axis.Y, axis.X) * 180 / Math.PI;
+            return $"世界 ΔX {delta.X:+0.00;-0.00;0}   ΔY {delta.Y:+0.00;-0.00;0} mm   转角 {angle:+0.0;-0.0;0}°";
+        }
+
+        private void AdjustGate(double width, double distance)
         {
             Panel gate = _selected[0];
-            var span = new FenceDoubleGate.Span(gate.Edit.Hinge, gate.Edit.Latch, gate.Edit.Data.JambWidth);
-            if (Math.Abs(clearWidth - span.ClearWidth) <= PointTolerance) return;
-            FenceDoubleGate.CheckWidth(clearWidth, gate.Edit.Data.JambWidth);
-            if (gate.StartPost == null || gate.EndPost == null)
-                throw new InvalidOperationException("双开门缺少两侧支撑立柱，请重新拾取完整门组。");
+            if (!gate.Edit.Data.IsGate) throw new InvalidOperationException("请先选取安全门。");
+            if (!FenceDesign.IsFinite(width) || width <= 0 || !FenceDesign.IsFinite(distance))
+                throw new InvalidOperationException("请输入有效的门宽或位移。");
+            double widthChange = width - gate.Edit.GateWidth;
+            if (Math.Abs(widthChange) < 1e-5 && Math.Abs(distance) < 1e-5) return;
+            if (gate.Edit.IsDoubleGate)
+            {
+                FenceDoubleGate.CheckWidth(width, gate.Edit.Data.JambWidth);
+                if (gate.StartPost == null || gate.EndPost == null)
+                    throw new InvalidOperationException("双开门缺少两侧支撑立柱，请重新拾取完整门组。");
+            }
+            if (gate.StartPost != null && gate.StartPost.Id == gate.EndPost?.Id)
+                throw new InvalidOperationException("无法区分门两侧的支撑立柱。");
 
-            double offset = (clearWidth - span.ClearWidth) / 2;
-            TxVector start = FenceDoubleGate.Along(span.Start, span.Axis, -offset);
-            TxVector end = FenceDoubleGate.Along(span.End, span.Axis, offset);
+            TxVector oldStart = gate.Edit.Hinge, oldEnd = gate.Edit.Latch;
+            TxVector axis = Direction(oldStart, oldEnd);
+            double startShift = distance - widthChange / 2, endShift = distance + widthChange / 2;
+            TxVector start = FenceDoubleGate.Along(oldStart, axis, startShift);
+            TxVector end = FenceDoubleGate.Along(oldEnd, axis, endShift);
             var posts = ReadPosts(_movingPosts);
-            var leftPlate = FindBaseplate(_movingPosts, posts.First(p => p.Key.Id == gate.StartPost.Id).Value);
-            var rightPlate = FindBaseplate(_movingPosts, posts.First(p => p.Key.Id == gate.EndPost.Id).Value);
+            TxSolid Baseplate(TxSolid post) => post == null ? null : FindBaseplate(_movingPosts, posts.First(p => p.Key.Id == post.Id).Value);
+            var leftPlate = Baseplate(gate.StartPost);
+            var rightPlate = Baseplate(gate.EndPost);
             var endpoints = _panels.Select(panel => new { Panel = panel, A = panel.Edit.Hinge, B = panel.Edit.Latch }).ToList();
             var changes = new List<Change>();
+            if (Math.Abs(widthChange) < 1e-5)
+            {
+                var move = new TxTransformation { Translation = Subtract(start, oldStart) };
+                changes.AddRange(gate.Edit.Solids.Select(part => Rigid(part, move)));
+            }
+            else AddAdjusted(changes, gate.Edit, oldStart, oldEnd, start, end);
             bool wrote = false;
             try
             {
-                Shift(gate.StartPost, span.Axis, -offset);
-                Shift(gate.EndPost, span.Axis, offset);
-                Shift(leftPlate, span.Axis, -offset);
-                Shift(rightPlate, span.Axis, offset);
+                Shift(gate.StartPost, axis, startShift);
+                Shift(gate.EndPost, axis, endShift);
+                Shift(leftPlate, axis, startShift);
+                Shift(rightPlate, axis, endShift);
                 var fits = endpoints.Select(item => item.Panel == gate ? (Start: start, End: end) : FitEndpoints(item.Panel, item.A, item.B)).ToList();
                 for (int i = 0; i < endpoints.Count; i++)
                 {
                     var item = endpoints[i];
-                    AddAdjusted(changes, item.Panel.Edit, item.A, item.B, fits[i].Start, fits[i].End);
+                    if (item.Panel != gate) AddAdjusted(changes, item.Panel.Edit, item.A, item.B, fits[i].Start, fits[i].End);
                 }
-                ApplyChanges(changes);
+                ApplyChanges(changes, GateSettingTolerance);
                 wrote = true;
                 for (int i = 0; i < endpoints.Count; i++) endpoints[i].Panel.Edit.StoreEndpoints(fits[i].Start, fits[i].End);
             }
@@ -253,14 +486,14 @@ namespace TxTools.FenceBuilder
 
         private void Shift(TxSolid part, TxVector axis, double distance)
         {
-            if (part == null) return;
+            if (part == null || Math.Abs(distance) < 1e-5) return;
             var target = new TxTransformation(_accepted[part]);
             target.Translation = FenceDoubleGate.Along(target.Translation, axis, distance);
             part.AbsoluteLocation = target;
-            if (!AppliedPose(part.AbsoluteLocation, target)) throw new InvalidOperationException("PS 未接受部件的位置：" + part.Name);
+            if (!AppliedPose(part.AbsoluteLocation, target, GateSettingTolerance)) throw new InvalidOperationException("PS 未接受部件的位置：" + part.Name);
         }
 
-        private static void ApplyChanges(List<Change> changes)
+        private static void ApplyChanges(List<Change> changes, double tolerance = PointTolerance)
         {
             foreach (Change change in changes)
             {
@@ -270,7 +503,7 @@ namespace TxTools.FenceBuilder
                     change.AppliedScale = true;
                 }
                 if (!SamePose(change.Part.AbsoluteLocation, change.After)) change.Part.AbsoluteLocation = change.After;
-                if (!AppliedPose(change.Part.AbsoluteLocation, change.After))
+                if (!AppliedPose(change.Part.AbsoluteLocation, change.After, tolerance))
                     throw new InvalidOperationException("PS 未接受部件的位置：" + change.Part.Name);
             }
         }
@@ -293,10 +526,16 @@ namespace TxTools.FenceBuilder
         private Change Rigid(TxSolid part, TxTransformation world) => new Change
         { Part = part, After = Multiply(world, _accepted[part]) };
 
-        private (TxVector Start, TxVector End) FitEndpoints(Panel panel, TxVector start, TxVector end)
+        private (TxVector Start, TxVector End) FitEndpoints(Panel panel, TxVector start, TxVector end,
+            IReadOnlyDictionary<string, TxVector> proposed = null)
         {
-            TxVector a = panel.StartPost?.AbsoluteLocation.Translation ?? start;
-            TxVector b = panel.EndPost?.AbsoluteLocation.Translation ?? end;
+            TxVector PostPosition(TxSolid post, TxVector edge)
+            {
+                if (post == null) return edge;
+                return proposed != null && proposed.TryGetValue(post.Id, out var point) ? point : post.AbsoluteLocation.Translation;
+            }
+            TxVector a = PostPosition(panel.StartPost, start);
+            TxVector b = PostPosition(panel.EndPost, end);
             if (FencePanelEdit.Length(a, b) <= PointTolerance)
                 throw new InvalidOperationException("移动会使相邻围栏的支撑点重合。");
             TxVector along = Direction(a, b);
@@ -311,10 +550,11 @@ namespace TxTools.FenceBuilder
         private TxVector OriginalPost(TxSolid post) => _accepted.TryGetValue(post, out TxTransformation pose)
             ? pose.Translation : post.AbsoluteLocation.Translation;
 
-        private void AddAdjusted(List<Change> changes, FencePanelEdit edit, TxVector oldA, TxVector oldB, TxVector newA, TxVector newB)
+        private void AddAdjusted(List<Change> changes, FencePanelEdit edit, TxVector oldA, TxVector oldB, TxVector newA, TxVector newB,
+            bool allowReverse = false)
         {
             TxVector oldAlong = Direction(oldA, oldB), along = Direction(newA, newB);
-            if (Dot(oldAlong, along) <= 0) throw new InvalidOperationException("移动会使相邻围栏两端交叉。");
+            if (!allowReverse && Dot(oldAlong, along) <= 0) throw new InvalidOperationException("移动会使相邻围栏两端交叉。");
             if (edit.IsDoubleGate)
             {
                 var oldSpan = new FenceDoubleGate.Span(oldA, oldB, edit.Data.JambWidth);
@@ -342,12 +582,32 @@ namespace TxTools.FenceBuilder
             if (frame <= 0 || width <= 2 * frame + 1 || oldWidth <= 2 * frame + 1)
                 throw new InvalidOperationException("移动会使相邻网片过窄，或其边框尺寸无法读取。");
 
-            if (edit.Data.IsGate && edit.Data.IsOpen) { oldAlong = Left(oldAlong); along = Left(along); }
-            AddSpanChanges(changes, edit, "Fence", frame, oldA, oldAlong, oldWidth, newA, along, width);
+            if (edit.Data.IsGate)
+            {
+                if (edit.Data.IsOpen)
+                {
+                    oldAlong = Left(oldAlong);
+                    along = Left(along);
+                    if (edit.Data.HingeRight)
+                    {
+                        oldAlong = Scaled(oldAlong, -1);
+                        along = Scaled(along, -1);
+                        oldA = FenceDoubleGate.Along(oldB, oldAlong, -oldWidth);
+                        newA = FenceDoubleGate.Along(newB, along, -width);
+                    }
+                }
+                var handle = edit.Solids.SingleOrDefault(part => FencePanelEdit.HasRole(part, "FenceGateHandle"));
+                if (handle == null) throw new InvalidOperationException("单开门缺少可识别的把手。");
+                double handleOffset = Dot(Subtract(_accepted[handle].Translation, oldA), oldAlong);
+                double inset = edit.Data.HingeRight ? handleOffset : oldWidth - handleOffset;
+                if (width <= 2 * inset + 1) throw new InvalidOperationException("门宽不足以容纳现有铰链和把手。");
+            }
+            AddSpanChanges(changes, edit, "Fence", frame, oldA, oldAlong, oldWidth, newA, along, width,
+                edit.Data.IsGate && edit.Data.HingeRight);
         }
 
         private void AddSpanChanges(List<Change> changes, FencePanelEdit edit, string prefix, double frame,
-            TxVector oldA, TxVector oldAlong, double oldWidth, TxVector newA, TxVector along, double width)
+            TxVector oldA, TxVector oldAlong, double oldWidth, TxVector newA, TxVector along, double width, bool hingeRight = false)
         {
             foreach (TxSolid part in edit.Solids)
             {
@@ -362,8 +622,10 @@ namespace TxTools.FenceBuilder
                     shift = (width - oldWidth) / 2;
                     ratio = (width - 2 * frame) / (oldWidth - 2 * frame);
                 }
-                else if (role.StartsWith("FrameRight", StringComparison.Ordinal) || role.StartsWith("Handle", StringComparison.Ordinal)) shift = width - oldWidth;
-                else if (!role.StartsWith("FrameLeft", StringComparison.Ordinal) && !role.StartsWith("Hinge", StringComparison.Ordinal))
+                else if (role.StartsWith("FrameRight", StringComparison.Ordinal)) shift = width - oldWidth;
+                else if (role.StartsWith("Handle", StringComparison.Ordinal)) shift = hingeRight ? 0 : width - oldWidth;
+                else if (role.StartsWith("Hinge", StringComparison.Ordinal)) shift = hingeRight ? width - oldWidth : 0;
+                else if (!role.StartsWith("FrameLeft", StringComparison.Ordinal))
                     throw new InvalidOperationException("相邻网片包含无法识别的部件：" + part.Name);
                 AddChange(changes, part, oldA, oldAlong, newA, along, shift, ratio);
             }
@@ -391,7 +653,7 @@ namespace TxTools.FenceBuilder
             throw new InvalidOperationException("相邻网片的几何轴与宽度方向不一致，无法安全调整。");
         }
 
-        private static TxSolid FindPost(IEnumerable<KeyValuePair<TxSolid, TxVector>> posts, TxVector edge, TxVector other)
+        private static TxSolid FindPost(IEnumerable<KeyValuePair<TxSolid, TxVector>> posts, TxVector edge, TxVector other, string recordedId)
         {
             TxVector outward = Direction(other, edge);
             var matches = posts.Select(post => new { Post = post, Delta = Subtract(post.Value, edge) })
@@ -399,9 +661,11 @@ namespace TxTools.FenceBuilder
                     Math.Abs(Dot(row.Delta, Left(outward))) <= 0.5)
                 .Select(row => new { row.Post, Along = Dot(row.Delta, outward) })
                 .Where(row => row.Along >= -PointTolerance && row.Along <= 350.05)
-                .OrderBy(row => row.Along).Take(2).ToList();
-            if (matches.Count == 0 || matches.Count == 2 && matches[1].Along - matches[0].Along <= PointTolerance) return null;
-            return matches[0].Post.Key;
+                .OrderBy(row => row.Along).ToList();
+            if (matches.Count == 0) return null;
+            var nearest = matches.TakeWhile(row => row.Along - matches[0].Along <= PointTolerance).ToList();
+            return nearest.Count == 1 ? nearest[0].Post.Key :
+                nearest.FirstOrDefault(row => row.Post.Key.Id == recordedId)?.Post.Key;
         }
 
         internal static List<KeyValuePair<TxSolid, TxVector>> ReadPosts(IEnumerable<TxSolid> solids)
@@ -414,11 +678,9 @@ namespace TxTools.FenceBuilder
 
         internal static List<Panel> ReadTopology(IEnumerable<FencePanelEdit> panels, List<KeyValuePair<TxSolid, TxVector>> posts)
         {
-            TxSolid Support(string id, TxVector edge, TxVector other) =>
-                posts.FirstOrDefault(post => post.Key.Id == id).Key ?? FindPost(posts, edge, other);
             return panels.Select(edit => new Panel { Edit = edit,
-                StartPost = Support(edit.Data.StartSupportId, edit.Hinge, edit.Latch),
-                EndPost = Support(edit.Data.EndSupportId, edit.Latch, edit.Hinge) }).ToList();
+                StartPost = FindPost(posts, edit.Hinge, edit.Latch, edit.Data.StartSupportId),
+                EndPost = FindPost(posts, edit.Latch, edit.Hinge, edit.Data.EndSupportId) }).ToList();
         }
 
         internal static TxSolid FindBaseplate(IEnumerable<TxSolid> solids, TxVector ground)
@@ -491,9 +753,10 @@ namespace TxTools.FenceBuilder
 
         private static bool SamePosition(TxVector a, TxVector b) => FencePanelEdit.Length(a, b) <= 1e-5 && Math.Abs(a.Z - b.Z) <= 1e-5;
 
-        private static bool AppliedPose(TxTransformation read, TxTransformation target) => Near(read.Translation, target.Translation) &&
-            Near(read.Transform(new TxVector(1000, 0, 0)), target.Transform(new TxVector(1000, 0, 0))) &&
-            Near(read.Transform(new TxVector(0, 0, 1000)), target.Transform(new TxVector(0, 0, 1000)));
+        private static bool AppliedPose(TxTransformation read, TxTransformation target, double tolerance = PointTolerance) =>
+            Near(read.Translation, target.Translation, tolerance) &&
+            Near(read.Transform(new TxVector(1000, 0, 0)), target.Transform(new TxVector(1000, 0, 0)), tolerance) &&
+            Near(read.Transform(new TxVector(0, 0, 1000)), target.Transform(new TxVector(0, 0, 1000)), tolerance);
 
         private static TxTransformation RotateFrom(TxVector from, TxVector to)
         {
@@ -506,6 +769,7 @@ namespace TxTools.FenceBuilder
         private static TxVector Left(TxVector a) => new TxVector(-a.Y, a.X, 0);
         private static double Dot(TxVector a, TxVector b) => a.X * b.X + a.Y * b.Y;
         private static TxVector Subtract(TxVector a, TxVector b) => new TxVector(a.X - b.X, a.Y - b.Y, a.Z - b.Z);
-        private static bool Near(TxVector a, TxVector b) => FencePanelEdit.Length(a, b) <= PointTolerance && Math.Abs(a.Z - b.Z) <= PointTolerance;
+        private static bool Near(TxVector a, TxVector b, double tolerance = PointTolerance) =>
+            FencePanelEdit.Length(a, b) <= tolerance && Math.Abs(a.Z - b.Z) <= tolerance;
     }
 }

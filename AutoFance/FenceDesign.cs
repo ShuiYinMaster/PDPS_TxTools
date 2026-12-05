@@ -32,6 +32,7 @@ namespace TxTools.FenceBuilder
         [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
         public string StartPostId;
         internal TxSolid StartPost;
+        internal readonly Dictionary<Guid, TxSolid> PickedPosts = new Dictionary<Guid, TxSolid>();
 
         internal bool CanBuild => Nodes.Count >= (IsClosed ? 3 : 2);
     }

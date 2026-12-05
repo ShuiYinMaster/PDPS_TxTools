@@ -121,7 +121,7 @@ namespace TxTools.FenceBuilder
             {
                 result.Container = target;
                 result.UsedActiveModeling = true;
-                target.SetModelingScope();
+                FencePanelEdit.SetEditingScope(target);
             }
             // 2) 所有几何统一建在 topComp 内
             //    如果是新建的 Resource,需要先 SetModelingScope;
@@ -195,6 +195,12 @@ namespace TxTools.FenceBuilder
                 // 并阻塞数秒,但 PS 实际上会自动收尾 scope。完全省略 EndModeling 调用以提速。
                 // 使用当前建模资源时也不调,避免打断用户的建模会话。
                 // (如果将来发现省略 EndModeling 导致几何不持久化,再恢复)
+            }
+
+            if (!result.UsedActiveModeling && result.CreatedSolids.Count > 0)
+            {
+                try { FencePanelEdit.RegisterResource(topComp); }
+                catch (Exception ex) { log?.Invoke("[Builder] WARN 写入围栏资源标识失败：" + ex.Message); }
             }
 
             log?.Invoke("[Builder] 完成: 立柱=" + result.PostCount +
@@ -410,7 +416,7 @@ namespace TxTools.FenceBuilder
         // 立柱: zDir = (0,0,1), 沿 +Z 延伸 postHeight
         //   → absLoc 是底端面中心,Z = postBaseZ
         //   XY 中心 = postCenter.XY(立柱截面对称)
-        private static void BuildOnePost(TxComponent comp, PostPlacement post, FenceParameters p,
+        internal static void BuildOnePost(TxComponent comp, PostPlacement post, FenceParameters p,
             FenceLayout layout, BuildResult result, Action<string> log, bool orientBoxes)
         {
             double postHeight;

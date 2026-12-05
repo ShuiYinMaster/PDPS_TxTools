@@ -5,6 +5,32 @@ using Tecnomatix.Engineering;
 
 namespace TxTools.FenceBuilder
 {
+    internal sealed class FenceSceneBaseline
+    {
+        internal readonly List<TxSolid> Solids;
+        internal readonly List<KeyValuePair<TxSolid, TxVector>> Posts;
+        internal readonly List<FencePanelEdit> Panels;
+        internal readonly List<FencePlacement.Panel> Topology;
+        private readonly HashSet<string> _members;
+
+        internal FenceSceneBaseline(TxComponent owner, List<TxSolid> solids, Action<string> log)
+        {
+            Solids = solids;
+            Posts = FencePlacement.ReadPosts(solids);
+            Panels = FencePanelEdit.InResource(owner, log);
+            Topology = FencePlacement.ReadTopology(Panels, Posts);
+            _members = MemberIds(solids);
+        }
+
+        private static HashSet<string> MemberIds(IEnumerable<TxSolid> solids) => new HashSet<string>(solids
+            .Where(part => FencePanelEdit.HasRole(part, "Fence")).Select(part => part.Id), StringComparer.Ordinal);
+
+        internal bool IsCurrent(List<TxSolid> solids) => _members.SetEquals(MemberIds(solids)) &&
+            Posts.All(pair => FencePanelEdit.TryPost(pair.Key, out _, out TxVector point) &&
+                FencePanelEdit.Length(pair.Value, point) <= 0.005 && Math.Abs(pair.Value.Z - point.Z) <= 0.005) &&
+            Panels.All(panel => !panel.SceneBaselineChanged());
+    }
+
     internal sealed class FencePathUpdate
     {
         private const double Tolerance = FencePlacement.PointTolerance;
@@ -13,7 +39,7 @@ namespace TxTools.FenceBuilder
         internal readonly List<TxGroup> Groups;
 
         internal FencePathUpdate(TxComponent owner, FenceDesign original, FenceLayout next,
-            FenceParameters parameters, IEnumerable<TxSolid> anchors, Action<string> log)
+            FenceParameters parameters, IEnumerable<TxSolid> anchors, Action<string> log, FenceSceneBaseline scene = null)
         {
             var previous = original == null ? new FenceLayout { GroundZ = next.GroundZ } : Layout(original);
             var previousParameters = original?.Parameters ?? parameters;
@@ -22,9 +48,10 @@ namespace TxTools.FenceBuilder
             var removedPosts = Difference(previous.Posts, addedPosts, (a, b) => SamePost(a, b, previousParameters, parameters));
             var removedPanels = Difference(previous.Panels, addedPanels, (a, b) => SamePanel(a, b, previousParameters, parameters));
 
-            var solids = FencePanelEdit.Owned<TxSolid>(owner);
-            var posts = FencePlacement.ReadPosts(solids);
-            var panels = FencePanelEdit.InResource(owner, log);
+            scene = scene ?? new FenceSceneBaseline(owner, FencePanelEdit.Owned<TxSolid>(owner), log);
+            var solids = scene.Solids;
+            var posts = scene.Posts;
+            var panels = scene.Panels;
             var removedPanelParts = new HashSet<string>(StringComparer.Ordinal);
             var groups = new List<TxGroup>();
             foreach (var panel in removedPanels)
@@ -43,6 +70,7 @@ namespace TxTools.FenceBuilder
             var retainedPanels = panels.Where(edit => !edit.Solids.Any(part => removedPanelParts.Contains(part.Id))).ToList();
             var retainedTopology = FencePlacement.ReadTopology(retainedPanels, posts);
             var removedPostIds = new HashSet<string>(StringComparer.Ordinal);
+            var anchorIds = new HashSet<string>(anchors.Select(post => post.Id), StringComparer.Ordinal);
             foreach (var post in removedPosts)
             {
                 var point = Ground(post, previous.GroundZ);
@@ -51,6 +79,12 @@ namespace TxTools.FenceBuilder
                     throw new InvalidOperationException("无法唯一识别路径原有的立柱，请在「编辑围栏」中检查该区段。");
                 var actual = matches[0].Key;
                 bool replacement = addedPosts.Any(nextPost => Near(Ground(nextPost, next.GroundZ), point));
+                if (anchorIds.Contains(actual.Id))
+                {
+                    addedPosts.RemoveAll(nextPost => Near(Ground(nextPost, next.GroundZ), point));
+                    removedPostIds.Remove(actual.Id);
+                    continue;
+                }
                 if (retainedTopology.Any(panel => panel.StartPost?.Id == actual.Id || panel.EndPost?.Id == actual.Id))
                 {
                     if (!replacement)
@@ -84,10 +118,11 @@ namespace TxTools.FenceBuilder
                     throw new InvalidOperationException("新路径所需的共用立柱已移动或删除，请从当前立柱位置续画。");
             }
             var newEdges = addedPanels.Select(panel => Edges(panel, next.GroundZ, parameters)).ToList();
+            var retainedEdges = retainedPanels.Select(panel => (Start: panel.Hinge, End: panel.Latch)).ToList();
             for (int i = 0; i < newEdges.Count; i++)
             {
                 var span = newEdges[i];
-                if (retainedPanels.Any(panel => Overlap(span, (panel.Hinge, panel.Latch))) ||
+                if (retainedEdges.Any(edge => Overlap(span, edge)) ||
                     newEdges.Take(i).Any(other => Overlap(span, other)))
                     throw new InvalidOperationException("新路径与现有网片或门重叠，请调整草稿后再更新。");
             }
@@ -97,6 +132,23 @@ namespace TxTools.FenceBuilder
                 Removed.Any(part => FencePanelEdit.HasRole(part, "FencePost") && FencePanelEdit.GroupContains(group, part))))
                 .GroupBy(group => group.Id).Select(matches => matches.First()).ToList();
             Added = new FenceLayout { GroundZ = next.GroundZ, Posts = addedPosts, Panels = addedPanels };
+        }
+
+        internal static bool MatchesOriginal(FenceSceneBaseline scene, FenceDesign design)
+        {
+            var layout = Layout(design);
+            if (layout.Panels.Count != scene.Panels.Count || scene.Panels.Any(panel => panel.Data.IsGate)) return false;
+            var liveEdges = scene.Panels.Select(panel => (Start: panel.Hinge, End: panel.Latch, Height: panel.Data.Height)).ToList();
+            foreach (var placement in layout.Panels)
+            {
+                var edge = Edges(placement, layout.GroundZ, design.Parameters);
+                if (liveEdges.Count(panel => Near(panel.Start, edge.Start) && Near(panel.End, edge.End) &&
+                    Math.Abs(panel.Height - design.Parameters.MeshHeight) <= Tolerance) != 1) return false;
+                if (!new[] { placement.LeftPostCenter, placement.RightPostCenter }
+                    .All(center => scene.Posts.Any(post => Near(post.Value, new TxVector(center.X, center.Y, layout.GroundZ)))))
+                    return false;
+            }
+            return true;
         }
 
         private static FenceLayout Layout(FenceDesign design)
@@ -150,7 +202,7 @@ namespace TxTools.FenceBuilder
             return (start, FenceDoubleGate.Along(start, along, panel.ActualWidth));
         }
 
-        private static bool Near(TxVector a, TxVector b) => FencePanelEdit.Length(a, b) <= Tolerance && Math.Abs(a.Z - b.Z) <= Tolerance;
+        internal static bool Near(TxVector a, TxVector b) => FencePanelEdit.Length(a, b) <= Tolerance && Math.Abs(a.Z - b.Z) <= Tolerance;
 
         private static bool Overlap((TxVector Start, TxVector End) a, (TxVector Start, TxVector End) b)
         {

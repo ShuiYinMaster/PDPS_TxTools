@@ -10,6 +10,7 @@ namespace TxTools.FenceBuilder
             "TxTools", "FenceBuilder", "settings.json");
 
         public FenceParameters Parameters = new FenceParameters();
+        public double DrawingGroundZ;
         public string DxfLayers = string.Empty;
         public double DxfIsolatedThreshold = 1100;
         public bool DxfToOrigin;
@@ -26,6 +27,7 @@ namespace TxTools.FenceBuilder
             if (!File.Exists(path)) return new FencePreferences();
             var settings = JsonConvert.DeserializeObject<FencePreferences>(File.ReadAllText(path));
             if (settings?.Parameters == null) throw new InvalidDataException("围栏参数文件缺少有效的参数。");
+            if (!FenceDesign.IsFinite(settings.DrawingGroundZ)) settings.DrawingGroundZ = 0;
             return settings;
         }
 
