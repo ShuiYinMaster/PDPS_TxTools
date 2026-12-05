@@ -38,11 +38,19 @@ namespace TxTools.AutoRecorder
         protected override void OnLostFocus(EventArgs e){base.OnLostFocus(e);_pressed=false;Invalidate();}
         protected override void OnPaint(PaintEventArgs e)
         {
-            var accent=(_icon==TransportIcon.Stop||_icon==TransportIcon.DeleteShot)?Color.FromArgb(174,56,56):_icon==TransportIcon.PlayOperation?Color.FromArgb(0,113,121):Color.FromArgb(27,96,150);
-            var background=!Enabled?(_active?Color.FromArgb(226,238,244):Color.FromArgb(246,247,249)):_active?accent:_pressed?Color.FromArgb(210,228,242):_hover?Color.FromArgb(232,242,250):Color.White;
-            var foreground=!Enabled?(_active?accent:Color.FromArgb(170,181,191)):_active?Color.White:accent;
+            var accent=(_icon==TransportIcon.Stop||_icon==TransportIcon.DeleteShot)?RecorderUi.Err
+                :_icon==TransportIcon.PlayOperation?RecorderUi.Ok
+                :RecorderUi.Accent;
+            var background=!Enabled?(_active?RecorderUi.AccentSoft:RecorderUi.SurfaceAlt)
+                :_active?accent
+                :_pressed?RecorderUi.AccentSoft
+                :_hover?RecorderUi.Hover
+                :RecorderUi.Surface;
+            var foreground=!Enabled?(_active?accent:RecorderUi.TextFaint)
+                :_active?RecorderUi.OnPrimary(accent)
+                :accent;
             e.Graphics.Clear(background);
-            using(var border=new Pen(Enabled&&(_hover||_active)?accent:Color.FromArgb(199,209,219)))
+            using(var border=new Pen(Enabled&&(_hover||_active)?accent:RecorderUi.BorderSoft))
                 e.Graphics.DrawRectangle(border,0,0,Math.Max(0,Width-1),Math.Max(0,Height-1));
             var state=e.Graphics.Save();
             e.Graphics.SmoothingMode=SmoothingMode.AntiAlias;

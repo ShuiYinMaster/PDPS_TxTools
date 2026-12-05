@@ -1,0 +1,167 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+    <title>TxTools 操作录像</title>
+    <style>/* RECORDER_CSS */</style>
+</head>
+<body>
+<div class="workspace" id="workspace" hidden>
+    <header class="masthead">
+        <div class="heading">
+            <span class="recorder-symbol" aria-hidden="true"></span>
+            <div><h1>操作录像</h1><p id="operation"></p></div>
+        </div>
+        <div class="row compact">
+            <button id="logButton" type="button" data-action="log" aria-expanded="false">日志</button>
+            <button type="button" data-action="native" title="在本窗口切换回 WinForms 界面">原生界面</button>
+        </div>
+    </header>
+
+    <nav class="tabs" aria-label="录像配置">
+        <button id="shotsTab" type="button" data-tab="shots" aria-pressed="true">镜头编排</button>
+        <button id="locationsTab" type="button" data-tab="locations" aria-pressed="false">Location 视角</button>
+    </nav>
+
+    <main class="main" id="shotsPage">
+        <section class="sequence card" aria-label="镜头编排">
+            <div class="sequence-controls">
+                <div class="segment" role="group" aria-label="录像方式">
+                    <button type="button" data-mode="0">快速录像</button>
+                    <button type="button" data-mode="1">编排镜头</button>
+                </div>
+                <div class="row">
+                    <select data-shot-field="addKind" aria-label="新镜头类型"></select>
+                    <button type="button" class="accent" data-shot-action="addShot">添加镜头</button>
+                </div>
+                <div class="row tools">
+                    <button type="button" data-shot-action="SavePlan">保存配置</button>
+                    <button type="button" data-shot-action="LoadPlan">载入配置</button>
+                    <button type="button" data-shot-action="ApplyPlan">应用到其他操作</button>
+                    <span class="separator" aria-hidden="true"></span>
+                    <button type="button" data-shot-action="DuplicateShot">复制镜头</button>
+                    <button type="button" data-shot-action="DeleteShot">删除镜头</button>
+                    <button type="button" data-shot-action="MoveUp" aria-label="上移镜头" title="上移镜头（Ctrl+↑）">↑</button>
+                    <button type="button" data-shot-action="MoveDown" aria-label="下移镜头" title="下移镜头（Ctrl+↓）">↓</button>
+                </div>
+            </div>
+            <div class="sequence-body">
+                <div class="empty-message" id="quickMessage" hidden>
+                    <strong>按完整操作时长录制</strong>
+                    <p id="quickDescription"></p>
+                </div>
+                <div class="empty-message" id="emptyShots" hidden>选择镜头类型后添加，或直接录制并使用默认视角。</div>
+                <div id="shotList" class="shot-list scroll" role="listbox" aria-label="镜头列表"></div>
+            </div>
+            <div class="timeline" id="timeline" tabindex="0" aria-label="操作时间轴，左右方向键微调">
+                <div class="section-heading"><h3>操作时间轴</h3><span id="summary"></span></div>
+                <div class="timeline-grid" id="timelineGrid"></div>
+                <p id="events" class="muted" hidden></p>
+            </div>
+        </section>
+        <aside class="properties card" aria-labelledby="propertiesTitle">
+            <header><h2 id="propertiesTitle">镜头属性</h2><p id="instruction" class="muted"></p></header>
+            <div class="properties-scroll scroll">
+                <div class="fields" id="shotFields" hidden>
+                    <label>镜头名称<input type="text" data-shot-field="name"></label>
+                    <label class="check"><input type="checkbox" data-shot-field="enabled">启用此镜头</label>
+                    <label>镜头类型<select data-shot-field="kind"></select></label>
+                    <label>开始条件<select data-shot-field="trigger"></select></label>
+                    <label>开始时间 / s<input type="number" data-shot-field="start"></label>
+                    <label>Location 序号<input type="number" data-shot-field="location"></label>
+                    <label>持续时长 / s<input type="number" data-shot-field="duration"></label>
+                    <label>起始视角<select data-shot-field="startView"></select></label>
+                    <label>焦点来源<select data-shot-field="focusMode"></select></label>
+                    <label class="check"><input type="checkbox" data-shot-field="geometryCenter">使用几何中心</label>
+                    <p class="focus-note" id="focusNote" hidden></p>
+                    <label class="check"><input type="checkbox" data-shot-field="motion">更多运动参数</label>
+                    <label>旋转轴<select data-shot-field="axis"></select></label>
+                    <label>半径 / mm<input type="number" data-shot-field="radius"></label>
+                    <label>轴向高度 / mm<input type="number" data-shot-field="height"></label>
+                    <label>起始角度 / °<input type="number" data-shot-field="startAngle"></label>
+                    <label>旋转角度 / °<input type="number" data-shot-field="angle"></label>
+                    <label>结束距离 / mm<input type="number" data-shot-field="distance"></label>
+                    <label class="check"><input type="checkbox" data-shot-field="smooth">缓入缓出</label>
+                </div>
+                <label class="check" id="autoApply"><input type="checkbox" data-field="autoApplyView">拾取后定位视角</label>
+            </div>
+            <footer>
+                <div class="row capture" id="capture">
+                    <button type="button" data-shot-action="captureStart">记录当前视角为起点</button>
+                    <button type="button" data-shot-action="captureEnd">记录终点视角</button>
+                </div>
+                <p id="editorStatus" role="status"></p>
+            </footer>
+        </aside>
+    </main>
+
+    <main class="locations card" id="locationsPage" hidden>
+        <div class="section-heading">
+            <h2>Location 视角</h2>
+            <div class="row compact">
+                <button type="button" class="accent" data-action="recordLocation">记录当前视角</button>
+                <button type="button" data-action="previewLocation">预览视角</button>
+                <button type="button" data-action="clearLocation">清除视角</button>
+            </div>
+        </div>
+        <div class="scroll location-list" id="locationList" role="listbox" aria-label="Location 列表"></div>
+        <p class="muted" id="locationHint"></p>
+    </main>
+
+    <section class="transport card" id="transport" aria-label="预览控制">
+        <div class="row transport-actions">
+            <button type="button" data-shot-action="PlayShot" title="只移动相机">预览镜头</button>
+            <button type="button" data-shot-action="PlayOperation" title="播放整段仿真，不生成视频">整段预演</button>
+            <button type="button" data-shot-action="Pause">暂停播放</button>
+            <button type="button" data-shot-action="Stop">停止</button>
+            <button type="button" data-shot-action="RestoreView">恢复视角</button>
+        </div>
+        <input id="scrub" type="range" min="0" max="1000" value="0" aria-label="相机预览进度">
+        <output id="transportTime"></output>
+    </section>
+
+    <section class="log card" id="logPanel" hidden aria-label="录制日志">
+        <pre class="scroll" id="logText" tabindex="0"></pre>
+    </section>
+
+    <footer class="output card">
+        <div class="output-fields">
+            <label id="pathLabel" for="outputPath">输出路径</label>
+            <input id="outputPath" type="text" data-field="path" spellcheck="false" placeholder="选择视频文件或输出目录">
+            <button type="button" data-action="browse">浏览…</button>
+            <label for="fps">帧率</label>
+            <input id="fps" type="number" data-field="fps">
+            <button type="button" id="settingsButton">高级设置</button>
+        </div>
+        <div class="output-actions">
+            <p id="readiness"></p>
+            <div class="row compact">
+                <button type="button" data-action="close">关闭</button>
+                <button type="button" data-action="cancel">取消录制</button>
+                <button type="button" class="record" data-action="start">开始录制</button>
+            </div>
+        </div>
+    </footer>
+    <div class="status" role="status"><span id="statusText"></span><span id="elapsed"></span></div>
+</div>
+
+<dialog id="settings" aria-labelledby="settingsTitle">
+    <header class="section-heading"><h2 id="settingsTitle">录像高级设置</h2><button type="button" id="settingsDone">完成</button></header>
+    <div class="fields">
+        <label>视频编码<select data-field="codec"></select></label>
+        <label>时间源<select data-field="timeSource"></select></label>
+        <label>压缩率 / %<input type="number" data-field="compression"></label>
+        <label>输出倍速<select data-field="speed"></select></label>
+        <label class="check"><input type="checkbox" data-field="customResolution">自定义输出分辨率</label>
+        <div class="dimensions">
+            <label>宽 / px<input type="number" data-field="width"></label>
+            <label>高 / px<input type="number" data-field="height"></label>
+        </div>
+        <label class="check"><input type="checkbox" data-field="focusOperation">未设起始视角时自动聚焦操作</label>
+    </div>
+</dialog>
+<script>/* RECORDER_JS */</script>
+</body>
+</html>

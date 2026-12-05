@@ -17,25 +17,29 @@ namespace TxTools.MechArena
         public override string Name => ".机器人竞技场";
         public override string Category => "TxTools";
 
-        public override void Execute(object cmdParams)
+        public override void Execute(object cmdParams) => Open(tour: false);
+
+        internal static void Open(bool tour)
         {
             try
             {
-                var form = MechArenaForm.Instance;
-                // 非模态：不阻塞 PS 主 UI
-                try { form.SemiModal = false; } catch { }
-                if (!form.Visible) form.Show();
-                form.BringToFront();
-                form.Focus();
+                MechArenaForm.Instance.OpenMode(tour);
             }
             catch (Exception ex)
             {
-                MessageBox.Show(
-                    "启动 MechArena 失败:\r\n" + ex.Message + "\r\n\r\n" + ex.StackTrace,
-                    "MechArena",
-                    MessageBoxButtons.OK,
-                    MessageBoxIcon.Error);
+                string title = tour ? "产线游览" : "机器人大作战";
+                MessageBox.Show(ex.Message, title, MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
         }
+    }
+
+    public class MechArenaTourCommand : TxButtonCommand
+    {
+        public override string Bitmap => "image.Small.MechArena.bmp";
+        public override string LargeBitmap => "image.MechArena.png";
+        public override string Name => ".产线游览";
+        public override string Category => "TxTools";
+
+        public override void Execute(object cmdParams) => MechArenaStartCommand.Open(tour: true);
     }
 }

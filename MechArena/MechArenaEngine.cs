@@ -3,544 +3,426 @@ using System.Collections;
 using System.Collections.Generic;
 using System.Linq;
 using Tecnomatix.Engineering;
-
-using Keys = System.Windows.Forms.Keys;
+using TxTools.Common;
 
 namespace TxTools.MechArena
 {
-    // =========================================================================
-    //  游戏引擎
-    // =========================================================================
-    public class MechArenaEngine : IDisposable
+    public sealed class MechArenaEngine : IDisposable
     {
-        public PlayerEntity Player { get; private set; }
-        public readonly List<ProjectileEntity> Projectiles = new List<ProjectileEntity>();
-        public readonly List<EnemyRobotAgent> Enemies = new List<EnemyRobotAgent>();
-        public BossFormation Boss { get; private set; }
-
-        public int Score;
-        public double Time;
-        public bool GameOver;
-        public bool Victory;
-
-        // ---------- 调参 ----------
-        private const double TICK_SECONDS = 0.05;
-        private const double SHOT_COOLDOWN = 0.20;
-        private const double BULLET_SPEED = 300;
-        private const int BULLET_LIFETIME = 80;
-        private const double PLAYER_HIT_RADIUS = 700;
-        private const int BULLET_DAMAGE = 15;
+        public const int StepMilliseconds = 50;
         public const int ENEMY_MAX_HP = 100;
         public const int BOSS_MEMBER_HP = 200;
 
-        // 视口裁剪：玩家周围此范围外的机器人跳过 UpdateAttack
-        private const double UPDATE_RANGE = 15000;  // mm（15m）
+        private const double EyeHeight = 1700;
+        private const int ShotIntervalSteps = 4;
+        private const int ProjectileLifetimeSteps = 80;
+        private const int ProjectileSubsteps = 3;
+        private const double ProjectileStep = 100;
+        private const double ProjectileHitboxSize = 120;
+        private const int ProjectileDamage = 15;
+        private const double UpdateRange = 15000;
+        private const double LookSensitivity = 0.0035;
+        private const double PitchLimit = Math.PI * 0.47;
 
-        // ---------- 相机（鼠标轨道 + 焦点锁定玩家）----------
-        private const double CAM_YAW_SENS = 0.008;   // 鼠标水平灵敏度（rad/px）
-        private const double CAM_PITCH_SENS = 0.006;   // 鼠标垂直灵敏度（rad/px），取负可反转
-        private const double CAM_PITCH_MIN = 0.08;    // 最低俯角（rad）
-        private const double CAM_PITCH_MAX = 1.45;    // 最高俯角（rad）
-        private const double CAM_DIST_MIN = 2500;
-        private const double CAM_DIST_MAX = 25000;
-        private const double CAM_SMOOTH = 0.35;    // 焦点平滑系数 0..1
-
-        /// <summary>视角是否锁定在玩家身上。Esc 解除，F 重新锁定。</summary>
-        public bool CameraFocusLocked { get; private set; } = true;
-
-        private double _camYaw = Math.PI / 4;   // 初始 45°
-        private double _camPitch = 0.7;           // 初始约 40°
-        private double _camDist = 10000;
-        private TxVector _camCenter;
-        private bool _camInit;
-
-        // ---------- 干涉集 ----------
+        private readonly Dictionary<string, EnemyRobotAgent> _enemiesById = new Dictionary<string, EnemyRobotAgent>();
+        private readonly Dictionary<string, ProjectileEntity> _activeShots = new Dictionary<string, ProjectileEntity>();
+        private readonly Stack<ProjectileEntity> _shotPool = new Stack<ProjectileEntity>();
+        private readonly List<ProjectileEntity> _shots = new List<ProjectileEntity>();
+        private readonly HashSet<EnemyRobotAgent> _playerContacts = new HashSet<EnemyRobotAgent>();
+        private readonly Dictionary<ProjectileEntity, EnemyRobotAgent> _shotContacts = new Dictionary<ProjectileEntity, EnemyRobotAgent>();
+        private TxDocument _document;
+        private long _documentGeneration;
         private MechArenaCollisionService _collision;
-        public string CollisionStatus
+        private MechArenaCamera _camera;
+        private double _yaw;
+        private double _pitch;
+        private int _step;
+        private int _nextShotStep;
+        private int _aliveEnemies;
+
+        public PlayerEntity Player { get; private set; }
+        public List<EnemyRobotAgent> Enemies { get; } = new List<EnemyRobotAgent>();
+        public BossFormation Boss { get; } = new BossFormation();
+        public int Score { get; private set; }
+        public double Time => _step * StepMilliseconds / 1000.0;
+        public bool IsTour { get; private set; }
+        public bool GameOver => !IsTour && Player.Health == 0;
+        public bool Victory => !IsTour && _aliveEnemies == 0;
+        public int ProjectileCount => _shots.Count;
+        public TxGraphicViewer Viewer => _camera.Viewer;
+        public TxVector AimPoint => Offset(EyePosition, AimDirection, 3000);
+        public bool IsCurrentStudy => _documentGeneration == SceneUndoScope.DocumentGeneration &&
+            Equals(_document, TxApplication.ActiveDocument);
+
+        public void Initialize(bool tour = false)
         {
-            get { return _collision != null ? _collision.StatusText : "未启用"; }
-        }
-
-        private double _lastShotTime = -10;
-
-        // =====================================================================
-        public void Initialize()
-        {
-            Player = new PlayerEntity();
-            Player.Body = MechArenaGeometry.CreateBox(
-                "MechArena_Player_" + Guid.NewGuid().ToString("N").Substring(0, 6),
-                300, 300, 300, new TxColor(60, 220, 80));
-            Player.SetPosition(0, 0, 500);
-            Player.Health = 100;
-
-            var doc = TxApplication.ActiveDocument;
-            if (doc == null) throw new Exception("当前没有活动 study");
-
-            var filter = new TxTypeFilter(typeof(TxRobot));
-            var all = doc.PhysicalRoot.GetAllDescendants(filter);
-            foreach (ITxObject o in all)
+            _document = TxApplication.ActiveDocument ?? throw new InvalidOperationException("请先打开工程。");
+            _documentGeneration = SceneUndoScope.DocumentGeneration;
+            _camera = new MechArenaCamera();
+            IsTour = tour;
+            if (tour)
             {
-                var r = o as TxRobot;
-                if (r == null) continue;
-                var agent = new EnemyRobotAgent { Robot = r, Health = ENEMY_MAX_HP };
-                agent.Init();
-                Enemies.Add(agent);
+                var start = _camera.GetTourStart(out _yaw);
+                Player = new PlayerEntity(start.X, start.Y);
+                return;
             }
 
-            Boss = new BossFormation();
-
-            // 干涉集：玩家×机器人 + 子弹×机器人（子弹对懒创建）
-            try
+            foreach (ITxObject obj in _document.PhysicalRoot.GetAllDescendants(new TxTypeFilter(typeof(TxRobot))))
             {
-                _collision = new MechArenaCollisionService();
-                _collision.Initialize(Player.Body, Enemies.Select(e => e.Robot));
+                if (!(obj is TxRobot robot)) continue;
+                var visibility = robot.Visibility;
+                if (visibility == TxDisplayableObjectVisibility.None ||
+                    visibility == TxDisplayableObjectVisibility.CannotBeDisplayed) continue;
+                var enemy = new EnemyRobotAgent { Robot = robot, Health = ENEMY_MAX_HP };
+                enemy.Init();
+                Enemies.Add(enemy);
+                _enemiesById.Add(robot.Id, enemy);
             }
-            catch { _collision = null; }
+            _aliveEnemies = Enemies.Count;
+            if (_aliveEnemies == 0) throw new InvalidOperationException("当前工程中没有可见的机器人。");
 
-            // 保存原相机（Dispose 时还原），锁定焦点到玩家
-            MechArenaCamera.SaveCurrentCamera();
-            CameraFocusLocked = true;
-            _camInit = false;
-            UpdateFollowCamera(force: true);
-        }
-
-        /// <summary>Esc 解除视角锁定 / F 重新锁定（Form 调用）。</summary>
-        public void SetCameraFocus(bool locked)
-        {
-            CameraFocusLocked = locked;
-            if (locked) _camInit = false;   // 重新锁定时直接对准玩家
-        }
-
-        /// <summary>
-        /// 轨道相机：焦点始终为玩家，yaw/pitch 由鼠标增量控制，距离键控。
-        /// 未锁定时完全不碰相机（交还 PS 原生鼠标操作）。
-        /// </summary>
-        private void UpdateFollowCamera(bool force = false)
-        {
-            if (!CameraFocusLocked) return;
-            try
+            var nearest = Enemies.OrderBy(enemy => enemy.BasePos.X * enemy.BasePos.X +
+                enemy.BasePos.Y * enemy.BasePos.Y).First().BasePos;
+            _yaw = Math.Atan2(nearest.Y, nearest.X);
+            Player = new PlayerEntity
             {
-                var target = new TxVector(Player.X, Player.Y, Player.Z);
-                if (force || !_camInit)
-                {
-                    _camCenter = target;
-                    _camInit = true;
-                }
-                else
-                {
-                    _camCenter = new TxVector(
-                        _camCenter.X + (target.X - _camCenter.X) * CAM_SMOOTH,
-                        _camCenter.Y + (target.Y - _camCenter.Y) * CAM_SMOOTH,
-                        _camCenter.Z + (target.Z - _camCenter.Z) * CAM_SMOOTH);
-                }
-
-                double cp = Math.Cos(_camPitch), sp = Math.Sin(_camPitch);
-                var camPos = new TxVector(
-                    _camCenter.X + _camDist * cp * Math.Cos(_camYaw),
-                    _camCenter.Y + _camDist * cp * Math.Sin(_camYaw),
-                    _camCenter.Z + _camDist * sp);
-
-                // refresh:false —— Update 末尾统一 RefreshDisplay
-                MechArenaCamera.SetLookAtCamera(_camCenter, camPos, refresh: false);
-            }
-            catch { }
-        }
-
-        // =====================================================================
-        public void Update(HashSet<Keys> keys, bool fire, int mouseDx, int mouseDy)
-        {
-            if (GameOver || Victory) return;
-            Time += TICK_SECONDS;
-
-            // ---- 相机输入（即使不移动也生效）----
-            _camYaw += mouseDx * CAM_YAW_SENS;
-            _camPitch = Clamp(_camPitch + mouseDy * CAM_PITCH_SENS,
-                CAM_PITCH_MIN, CAM_PITCH_MAX);
-            if (keys.Contains(Keys.PageUp) || keys.Contains(Keys.Add) ||
-                keys.Contains(Keys.Oemplus))
-                _camDist = Math.Max(CAM_DIST_MIN, _camDist * 0.95);
-            if (keys.Contains(Keys.PageDown) || keys.Contains(Keys.Subtract) ||
-                keys.Contains(Keys.OemMinus))
-                _camDist = Math.Min(CAM_DIST_MAX, _camDist * 1.05);
-
-            Player.MoveByInput(keys);
-
-            if (fire && Time - _lastShotTime > SHOT_COOLDOWN)
-            {
-                FireProjectile();
-                _lastShotTime = Time;
-            }
-
-            for (int i = Projectiles.Count - 1; i >= 0; i--)
-            {
-                var p = Projectiles[i];
-                p.Update();
-                if (p.TimeToLive <= 0) RemoveProjectileAt(i);
-            }
-
-            var pp = new TxVector(Player.X, Player.Y, Player.Z);
-            foreach (var e in Enemies)
-            {
-                if (e.Health <= 0) continue;
-
-                double dx = e.BasePos.X - Player.X;
-                double dy = e.BasePos.Y - Player.Y;
-                double dz = e.BasePos.Z - Player.Z;
-                double dist = Math.Sqrt(dx * dx + dy * dy + dz * dz);
-
-                if (dist <= UPDATE_RANGE)
-                {
-                    e.UpdateAttack(Time, pp, Boss.Active);
-                }
-                else if (!e.WasOutOfViewport)
-                {
-                    e.RestoreOriginalPose();
-                }
-                e.WasOutOfViewport = (dist > UPDATE_RANGE);
-            }
-
-            if (!Boss.Active) Boss.TryActivate(Enemies);
-            Boss.UpdateBoss();
-
-            CheckCollisions(pp);
-
-            UpdateFollowCamera();
-
-            try { TxApplication.RefreshDisplay(); } catch { }
-
-            if (Player.Health <= 0) GameOver = true;
-            if (Enemies.Count > 0 && Enemies.All(x => x.Health <= 0)) Victory = true;
-        }
-
-        private static double Clamp(double v, double lo, double hi)
-        {
-            return v < lo ? lo : (v > hi ? hi : v);
-        }
-
-        // =====================================================================
-        private void FireProjectile()
-        {
-            EnemyRobotAgent target = null;
-            double minDist = double.MaxValue;
-            foreach (var e in Enemies)
-            {
-                if (e.Health <= 0) continue;
-                var c = e.AimCenter;
-                double d = Dist(Player.X, Player.Y, Player.Z, c.X, c.Y, c.Z);
-                if (d < minDist) { minDist = d; target = e; }
-            }
-            if (target == null) return;
-
-            var t = target.AimCenter;
-            double vx = t.X - Player.X;
-            double vy = t.Y - Player.Y;
-            double vz = t.Z - Player.Z;
-            double len = Math.Sqrt(vx * vx + vy * vy + vz * vz);
-            if (len < 1e-3) return;
-            double s = BULLET_SPEED / len;
-            vx *= s; vy *= s; vz *= s;
-
-            TxComponent body;
-            try
-            {
-                body = MechArenaGeometry.CreateBox(
-                    "MechArena_Bullet_" + Guid.NewGuid().ToString("N").Substring(0, 6),
-                    150, 150, 150, new TxColor(230, 80, 40));
-            }
-            catch { return; }
-
-            var p = new ProjectileEntity
-            {
-                Body = body,
-                Position = new TxVector(Player.X, Player.Y, Player.Z),
-                Velocity = new TxVector(vx, vy, vz),
-                TimeToLive = BULLET_LIFETIME,
-                Damage = BULLET_DAMAGE
+                Body = MechArenaGeometry.CreateCollisionBox(GameName("Player"),
+                    PlayerEntity.HitboxWidth, PlayerEntity.HitboxWidth, PlayerEntity.HitboxHeight)
             };
-            p.Apply();
-            Projectiles.Add(p);
-
-            // 子弹加入干涉集
-            try { _collision?.AddBullet(body); } catch { }
+            Player.Apply();
+            _collision = new MechArenaCollisionService(_document.CollisionRoot);
+            var targetList = new TxObjectList();
+            foreach (var enemy in Enemies) targetList.Add(enemy.Robot);
+            _collision.Initialize(Player.Body, targetList);
+            try { _collision.Query((first, second) => { }); }
+            finally { Player.Body.Blank(); }
+            UsePerspective();
+            UpdateCamera();
+            TxApplication.RefreshDisplay();
         }
 
-        /// <summary>统一的子弹移除：先出干涉对，再删几何。</summary>
-        private void RemoveProjectileAt(int idx)
+        public void Turn(int dx, int dy)
         {
-            var p = Projectiles[idx];
-            try { _collision?.RemoveBullet(p.Body); } catch { }
-            try { p.Dispose(); } catch { }
-            Projectiles.RemoveAt(idx);
+            _yaw = Math.IEEERemainder(_yaw - dx * LookSensitivity, 2 * Math.PI);
+            _pitch = Math.Max(-PitchLimit, Math.Min(PitchLimit, _pitch - dy * LookSensitivity));
         }
 
-        // =====================================================================
-        //  碰撞判定：干涉集优先，查询不可用时退回 AABB/距离数学检测
-        // =====================================================================
-        private void CheckCollisions(TxVector playerPos)
+        public void UpdateCamera() => _camera.Look(EyePosition, AimPoint);
+        public void UsePerspective() => _camera.UsePerspective();
+
+        private TxVector EyePosition => new TxVector(Player.Position.X, Player.Position.Y, EyeHeight);
+        private TxVector AimDirection => new TxVector(Math.Cos(_yaw) * Math.Cos(_pitch),
+            Math.Sin(_yaw) * Math.Cos(_pitch), Math.Sin(_pitch));
+
+        internal static TxVector Offset(TxVector origin, TxVector direction, double distance) =>
+            new TxVector(origin.X + direction.X * distance, origin.Y + direction.Y * distance,
+                origin.Z + direction.Z * distance);
+
+        public void Update(bool forward, bool back, bool left, bool right, bool fire)
         {
-            List<MechArenaCollisionService.CollidingPair> colls = null;
-            bool useCS = _collision != null && _collision.QueryUsable;
-            if (useCS)
+            int along = (forward ? 1 : 0) - (back ? 1 : 0);
+            int across = (right ? 1 : 0) - (left ? 1 : 0);
+            Player.Move(along, across, _yaw);
+            if (IsTour) return;
+            _step++;
+
+            Boss.TryActivate(Enemies);
+            var position = Player.Position;
+            foreach (var enemy in Enemies)
             {
-                colls = _collision.Query();
-                useCS = _collision.QueryUsable;   // 查询过程中可能自我判废
+                if (enemy.Health <= 0) continue;
+                double dx = enemy.BasePos.X - position.X;
+                double dy = enemy.BasePos.Y - position.Y;
+                double dz = enemy.BasePos.Z - position.Z;
+                bool outside = dx * dx + dy * dy + dz * dz > UpdateRange * UpdateRange;
+                if (!outside) enemy.UpdateAttack(Time, position, Boss.Active);
+                else if (!enemy.WasOutOfViewport) enemy.RestoreOriginalPose();
+                enemy.WasOutOfViewport = outside;
             }
 
-            // ---- 子弹 × 机器人 ----
-            if (useCS)
+            ProjectileEntity newShot = null;
+            if (fire && _step >= _nextShotStep)
             {
-                var deadBullets = new HashSet<ProjectileEntity>();
-                foreach (var c in colls)
+                newShot = Fire();
+                _nextShotStep = _step + ShotIntervalSteps;
+            }
+
+            bool checkPlayer = Enemies.Any(enemy => enemy.Health > 0 && enemy.State == EnemyRobotAgent.AttackState.Strike);
+            for (int sample = 0; sample < ProjectileSubsteps; sample++)
+            {
+                bool playerSample = checkPlayer && sample == 0;
+                if (!playerSample && _shots.Count == 0) break;
+                foreach (var shot in _shots)
                 {
-                    var proj = ResolveProjectile(c.A);
-                    var other = c.B;
-                    if (proj == null) { proj = ResolveProjectile(c.B); other = c.A; }
-                    if (proj == null || deadBullets.Contains(proj)) continue;
-
-                    var enemy = ResolveEnemy(other);
-                    if (enemy == null || enemy.Health <= 0) continue;
-
-                    DamageEnemy(enemy, proj.Damage);
-                    deadBullets.Add(proj);
+                    // Sample the spawn point as well as the path ahead of it.
+                    if (sample == 0 && shot == newShot) continue;
+                    shot.Advance(ProjectileStep);
                 }
-                for (int i = Projectiles.Count - 1; i >= 0; i--)
-                    if (deadBullets.Contains(Projectiles[i]))
-                        RemoveProjectileAt(i);
+                CheckInterference(playerSample);
+                if (Victory || GameOver) break;
             }
-            else
+
+            for (int i = _shots.Count - 1; i >= 0; i--)
+                if (_step >= _shots[i].ExpiryStep) RecycleShot(i);
+            if (_shots.Count > 0)
             {
-                // AABB 兜底（虚拟包围盒，无实体几何）
-                for (int i = Projectiles.Count - 1; i >= 0; i--)
+                var root = _document.PhysicalRoot;
+                var eye = EyePosition;
+                foreach (var shot in _shots) shot.UpdateTracer(root, eye);
+            }
+            Boss.UpdateBoss();
+        }
+
+        private ProjectileEntity Fire()
+        {
+            var shot = _shotPool.Count == 0
+                ? new ProjectileEntity(MechArenaGeometry.CreateCollisionBox(GameName("Bullet"),
+                    ProjectileHitboxSize, ProjectileHitboxSize, ProjectileHitboxSize))
+                : _shotPool.Pop();
+            _shots.Add(shot);
+            shot.Launch(EyePosition, AimDirection, _step + ProjectileLifetimeSteps);
+            _activeShots.Add(shot.Collider.Id, shot);
+            _collision.AddProjectile(shot.Collider);
+            return shot;
+        }
+
+        private void RecycleShot(int index)
+        {
+            var shot = _shots[index];
+            _collision.RemoveProjectile(shot.Collider);
+            _activeShots.Remove(shot.Collider.Id);
+            shot.Blank();
+            _shotPool.Push(shot);
+            _shots.RemoveAt(index);
+        }
+
+        private void CheckInterference(bool checkPlayer)
+        {
+            _shotContacts.Clear();
+            _playerContacts.Clear();
+            string playerId = Player.Body.Id;
+            // The collision query can ignore blanked objects. Expose the player probe
+            // only for this synchronous query and hide it before the viewport refresh.
+            if (checkPlayer) Player.Body.Display();
+            try
+            {
+                _collision.Query((first, second) =>
                 {
-                    var b = Projectiles[i];
-                    bool hit = false;
-                    foreach (var e in Enemies)
+                    var enemy = ResolveEnemy(second);
+                    var actor = first;
+                    if (enemy == null)
                     {
-                        if (e.Health <= 0) continue;
-                        if (e.CheckBulletHit(b.Position))
+                        enemy = ResolveEnemy(first);
+                        actor = second;
+                    }
+                    if (enemy == null || enemy.Health == 0) return;
+
+                    for (var current = actor; current != null; current = current.Collection as ITxObject)
+                    {
+                        string id = current.Id;
+                        if (id == playerId)
                         {
-                            DamageEnemy(e, b.Damage);
-                            hit = true;
+                            if (checkPlayer && enemy.State == EnemyRobotAgent.AttackState.Strike)
+                                _playerContacts.Add(enemy);
+                            break;
+                        }
+                        if (_activeShots.TryGetValue(id, out var shot))
+                        {
+                            if (!_shotContacts.TryGetValue(shot, out var previous) ||
+                                string.CompareOrdinal(enemy.Robot.Id, previous.Robot.Id) < 0)
+                                _shotContacts[shot] = enemy;
                             break;
                         }
                     }
-                    if (hit) RemoveProjectileAt(i);
-                }
+                });
+            }
+            finally
+            {
+                if (checkPlayer) Player.Body.Blank();
             }
 
-            // ---- 机器人 × 玩家（仅 Strike 状态造成伤害）----
-            foreach (var e in Enemies)
-            {
-                if (e.Health <= 0) continue;
-                if (e.State != EnemyRobotAgent.AttackState.Strike) continue;
+            if (checkPlayer)
+                Player.Health = Math.Max(0, Player.Health - _playerContacts.Count * (Boss.Active ? 8 : 4));
 
-                bool hit = Dist(playerPos, e.GetAttackTip()) < PLAYER_HIT_RADIUS;
-                if (!hit && useCS)
+            for (int i = _shots.Count - 1; i >= 0; i--)
+            {
+                if (!_shotContacts.TryGetValue(_shots[i], out var enemy)) continue;
+                RecycleShot(i);
+                if (enemy.Health == 0) continue;
+                enemy.Health = Math.Max(0, enemy.Health - ProjectileDamage);
+                Score += 10;
+                if (enemy.Health == 0)
                 {
-                    // 干涉集补充：机器人本体与玩家方块真实接触也算命中
-                    foreach (var c in colls)
-                    {
-                        bool aIsPlayer = IsPlayerObject(c.A);
-                        bool bIsPlayer = IsPlayerObject(c.B);
-                        if (!aIsPlayer && !bIsPlayer) continue;
-                        var enemy = ResolveEnemy(aIsPlayer ? c.B : c.A);
-                        if (enemy == e) { hit = true; break; }
-                    }
+                    _aliveEnemies--;
+                    _collision.RemoveEnemy(enemy.Robot);
+                    enemy.OnKilled();
+                    Score += 100;
                 }
-                if (hit)
-                    Player.Health -= Boss.Active ? 8 : 4;
             }
         }
 
-        private void DamageEnemy(EnemyRobotAgent e, int dmg)
+        private EnemyRobotAgent ResolveEnemy(ITxObject obj)
         {
-            e.Health -= dmg;
-            Score += 10;
-            if (e.Health <= 0)
-            {
-                Score += 100;
-                e.OnKilled();
-                try { _collision?.RemoveRobot(e.Robot); } catch { }
-            }
-        }
-
-        // ---------- 对象归属解析 ----------
-        private ProjectileEntity ResolveProjectile(ITxObject o)
-        {
-            if (o == null) return null;
-            string n = null;
-            try { n = o.Name; } catch { }
-            foreach (var p in Projectiles)
-            {
-                if (p.Body == null) continue;
-                try { if (p.Body.Equals(o)) return p; } catch { }
-                try { if (n != null && p.Body.Name == n) return p; } catch { }
-            }
+            for (var current = obj; current != null; current = current.Collection as ITxObject)
+                if (_enemiesById.TryGetValue(current.Id, out var enemy)) return enemy;
             return null;
         }
 
-        private bool IsPlayerObject(ITxObject o)
-        {
-            if (o == null || Player?.Body == null) return false;
-            try { if (Player.Body.Equals(o)) return true; } catch { }
-            try { return o.Name == Player.Body.Name; } catch { }
-            return false;
-        }
+        public void Dispose() => Dispose(beforeModeChange: false);
 
-        /// <summary>
-        /// 干涉结果中的机器人对象可能是机器人本身也可能是其子 link，
-        /// Equals 失败时用位置最近兜底（PS 会返回不同 CLR 代理对象）。
-        /// </summary>
-        private EnemyRobotAgent ResolveEnemy(ITxObject o)
+        internal void Dispose(bool beforeModeChange)
         {
-            if (o == null) return null;
-            foreach (var e in Enemies)
+            if (_document == null) return;
+            // The host raises StudyModeChanging before replacing scene objects, even though
+            // the document generation counter has already advanced.
+            bool canRestore = beforeModeChange ? Equals(_document, TxApplication.ActiveDocument) : IsCurrentStudy;
+            if (canRestore)
             {
-                try { if (e.Robot != null && e.Robot.Equals(o)) return e; } catch { }
-            }
-            try
-            {
-                var lo = o as ITxLocatableObject;
-                if (lo != null)
-                {
-                    var pos = lo.AbsoluteLocation.Translation;
-                    EnemyRobotAgent best = null;
-                    double bd = 5000;   // 5m 内最近
-                    foreach (var e in Enemies)
+                try { _collision?.Dispose(); } catch { }
+                try { Player?.Body?.Delete(); } catch { }
+                foreach (var shot in _shots.Concat(_shotPool))
+                    try { shot.Dispose(); } catch { }
+                if (_step > 0)
+                    foreach (var enemy in Enemies)
                     {
-                        if (e.Health <= 0) continue;
-                        double d = Dist(pos, e.BasePos);
-                        if (d < bd) { bd = d; best = e; }
+                        try { enemy.RestoreOriginalPose(); } catch { }
+                        try { enemy.RestoreOriginalLocation(); } catch { }
+                        try { enemy.RestoreVisibility(); } catch { }
                     }
-                    return best;
-                }
+                try { _camera?.Restore(); } catch { }
+                try { TxApplication.RefreshDisplay(); } catch { }
             }
-            catch { }
-            return null;
-        }
-
-        // =====================================================================
-        /// <summary>
-        /// 清理游戏对象 —— 干涉集 → 实体 → 相机 → 刷新。
-        /// </summary>
-        public void Dispose()
-        {
-            try { _collision?.Dispose(); } catch { }
-            _collision = null;
-
-            try { Player?.Dispose(); } catch { }
-            foreach (var p in Projectiles) { try { p.Dispose(); } catch { } }
-            Projectiles.Clear();
-
-            foreach (var e in Enemies)
+            else
             {
-                try { e.RestoreOriginalPose(); } catch { }
-                try { e.RestoreOriginalLocation(); } catch { }
-                try { MechArenaVisibility.TrySetVisible(e.Robot, true); } catch { }
-                try { e.Dispose(); } catch { }
+                _collision?.ReleaseQuery();
             }
-
-            try { MechArenaCamera.RestoreSavedCamera(); } catch { }
-            try { TxApplication.RefreshDisplay(); } catch { }
+            _shots.Clear();
+            _shotPool.Clear();
+            _activeShots.Clear();
+            _document = null;
         }
 
-        private static double Dist(double x1, double y1, double z1, double x2, double y2, double z2)
-        {
-            double dx = x1 - x2, dy = y1 - y2, dz = z1 - z2;
-            return Math.Sqrt(dx * dx + dy * dy + dz * dz);
-        }
-        private static double Dist(TxVector a, TxVector b) { return Dist(a.X, a.Y, a.Z, b.X, b.Y, b.Z); }
+        private static string GameName(string kind) => "MechArena_" + kind + "_" + Guid.NewGuid().ToString("N").Substring(0, 8);
     }
 
-    // =========================================================================
-    //  玩家（已取消 Q/E 升降，Z 固定）
-    // =========================================================================
-    public class PlayerEntity : IDisposable
+    public sealed class PlayerEntity
     {
-        public TxComponent Body;
-        public double X, Y, Z;
-        public int Health;
-        public double MoveSpeed = 150;
+        internal const double HitboxWidth = 760;
+        internal const double HitboxHeight = 1450;
 
-        public void SetPosition(double x, double y, double z)
+        public TxComponent Body { get; internal set; }
+        public TxVector Position { get; private set; }
+        public int Health { get; internal set; } = 100;
+
+        public PlayerEntity() : this(0, 0) { }
+
+        internal PlayerEntity(double x, double y)
         {
-            X = x; Y = y; Z = z;
-            ApplyPosition();
+            Position = new TxVector(x, y, HitboxHeight / 2);
         }
 
-        public void MoveByInput(HashSet<Keys> keys)
+        public void Move(int forward, int right, double yaw)
         {
-            bool moved = false;
-            if (keys.Contains(Keys.W)) { X += MoveSpeed; moved = true; }
-            if (keys.Contains(Keys.S)) { X -= MoveSpeed; moved = true; }
-            if (keys.Contains(Keys.A)) { Y += MoveSpeed; moved = true; }
-            if (keys.Contains(Keys.D)) { Y -= MoveSpeed; moved = true; }
-            if (moved) ApplyPosition();
-        }
-
-        public void ApplyPosition()
-        {
-            if (Body == null) return;
-            try
-            {
-                var t = new TxTransformation();
-                t.Translation = new TxVector(X, Y, Z);
-                Body.AbsoluteLocation = t;
-            }
-            catch { }
-        }
-
-        public void Dispose()
-        {
-            try { Body?.Delete(); } catch { }
-            Body = null;
-        }
-    }
-
-    // =========================================================================
-    //  子弹
-    // =========================================================================
-    public class ProjectileEntity : IDisposable
-    {
-        public TxComponent Body;
-        public TxVector Position;
-        public TxVector Velocity;
-        public int TimeToLive;
-        public int Damage;
-
-        public void Update()
-        {
-            Position = new TxVector(
-                Position.X + Velocity.X,
-                Position.Y + Velocity.Y,
-                Position.Z + Velocity.Z);
+            if (forward == 0 && right == 0) return;
+            double speed = 150 / Math.Sqrt(forward * forward + right * right);
+            double dx = (forward * Math.Cos(yaw) + right * Math.Sin(yaw)) * speed;
+            double dy = (forward * Math.Sin(yaw) - right * Math.Cos(yaw)) * speed;
+            Position = new TxVector(Position.X + dx, Position.Y + dy, Position.Z);
             Apply();
-            TimeToLive--;
         }
 
         public void Apply()
         {
-            if (Body == null) return;
-            try
+            if (Body != null) Body.AbsoluteLocation = new TxTransformation { Translation = Position };
+        }
+    }
+
+    internal sealed class ProjectileEntity : IDisposable
+    {
+        private const double TracerRadius = 5;
+        private const double TracerNearDistance = 1300;
+
+        public TxComponent Collider { get; }
+        public int ExpiryStep { get; private set; }
+
+        private TxVector _position;
+        private TxVector _direction;
+        private TxManipulator _tracer;
+        private bool _tracerVisible;
+
+        public ProjectileEntity(TxComponent collider) { Collider = collider; }
+
+        public void Launch(TxVector eye, TxVector direction, int expiryStep)
+        {
+            _position = eye;
+            _direction = direction;
+            ExpiryStep = expiryStep;
+            Advance(60);
+            Collider.Display();
+        }
+
+        public void Advance(double distance)
+        {
+            _position = MechArenaEngine.Offset(_position, _direction, distance);
+            Collider.AbsoluteLocation = new TxTransformation { Translation = _position };
+        }
+
+        public void UpdateTracer(TxPhysicalRoot root, TxVector eye)
+        {
+            double dx = _position.X - eye.X;
+            double dy = _position.Y - eye.Y;
+            double dz = _position.Z - eye.Z;
+            if (dx * dx + dy * dy + dz * dz < TracerNearDistance * TracerNearDistance)
             {
-                var t = new TxTransformation();
-                t.Translation = Position;
-                Body.AbsoluteLocation = t;
+                HideTracer();
+                return;
             }
-            catch { }
+
+            var location = new TxTransformation { Translation = _position };
+            if (_tracer == null)
+            {
+                var data = new TxManipulatorCreationData(Collider.Name + "_Tracer", location);
+                data.InsertElementData(new TxManipulatorSphereElementData(new TxTransformation(), TracerRadius)
+                {
+                    Color = new TxColor(160, 126, 92),
+                    Pickable = false,
+                    Emphasizable = false,
+                    Unzoomable = false,
+                    AlwaysOnTop = false
+                });
+                _tracer = root.CreateManipulator(data);
+            }
+            else
+            {
+                _tracer.AbsoluteLocation = location;
+            }
+
+            if (_tracerVisible) return;
+            _tracer.Display();
+            _tracerVisible = true;
+        }
+
+        public void Blank()
+        {
+            HideTracer();
+            Collider.Blank();
+        }
+
+        private void HideTracer()
+        {
+            if (!_tracerVisible) return;
+            _tracer.Blank();
+            _tracerVisible = false;
         }
 
         public void Dispose()
         {
-            try { Body?.Delete(); } catch { }
-            Body = null;
+            try { _tracer?.Delete(); }
+            finally { Collider.Delete(); }
         }
     }
 
-    // =========================================================================
-    //  敌方机器人（实体碰撞盒已移除；AimCenter 为瞄准点/虚拟包围盒中心）
-    // =========================================================================
-    public class EnemyRobotAgent : IDisposable
+    public class EnemyRobotAgent
     {
         public enum AttackState { Track, WindUp, Strike, Recover }
 
@@ -555,11 +437,6 @@ namespace TxTools.MechArena
             get { try { return Robot?.Name ?? "?"; } catch { return "?"; } }
         }
 
-        // 瞄准点 / 虚拟包围盒（仅数学，无实体几何；干涉集失效时的 AABB 兜底）
-        public TxVector AimCenter;
-        public const double AIM_BOX_SX = 2000;
-        public const double AIM_BOX_SY = 2000;
-        public const double AIM_BOX_SZ = 2500;
 
         // 内部
         private double[] _baseJoints;
@@ -582,20 +459,8 @@ namespace TxTools.MechArena
         //   验证通过后锁定该候选，后续不再验证。
         private readonly List<ITxLocatableObject> _moveCandidates = new List<ITxLocatableObject>();
         private readonly List<TxTransformation> _moveOriginalLocs = new List<TxTransformation>();
-        private readonly List<string> _moveCandidateTags = new List<string>();
         private int _moveIdx;
         private bool _moveVerified;
-
-        /// <summary>当前生效的移动目标描述（调试用）。</summary>
-        public string MoveTargetInfo
-        {
-            get
-            {
-                if (_moveCandidates.Count == 0) return "(无候选)";
-                if (_moveIdx >= _moveCandidates.Count) return "(全部失效)";
-                return _moveCandidateTags[_moveIdx] + (_moveVerified ? " ✓" : " ?");
-            }
-        }
 
         /// <summary>机器人基座世界坐标（供视口裁剪用）</summary>
         public TxVector BasePos { get { return _basePos; } }
@@ -668,7 +533,6 @@ namespace TxTools.MechArena
             _originalBasePos = _basePos;
 
             BuildMoveCandidates();
-            SyncAimCenter();
         }
 
         // =====================================================================
@@ -678,12 +542,11 @@ namespace TxTools.MechArena
         {
             _moveCandidates.Clear();
             _moveOriginalLocs.Clear();
-            _moveCandidateTags.Clear();
             _moveIdx = 0;
             _moveVerified = false;
 
             // 候选0：机器人本体
-            AddMoveCandidate(Robot as ITxLocatableObject, "本体");
+            AddMoveCandidate(Robot as ITxLocatableObject);
 
             // 候选1..n：逐级父容器（到 PhysicalRoot 为止）
             try
@@ -699,27 +562,14 @@ namespace TxTools.MechArena
                     if (parent is TxPhysicalRoot) break;
                     if (root != null && ReferenceEquals(parent, root)) break;
 
-                    var loc = parent as ITxLocatableObject;
-                    if (loc != null)
-                    {
-                        string tag = "父级";
-                        try
-                        {
-                            var c = parent as ITxComponent;
-                            if (c != null && c.IsEquipment) tag = "容器";
-                        }
-                        catch { }
-                        string name = "?";
-                        try { name = parent.Name; } catch { }
-                        AddMoveCandidate(loc, tag + ":" + name);
-                    }
+                    AddMoveCandidate(parent as ITxLocatableObject);
                     cur = parent;
                 }
             }
             catch { }
         }
 
-        private void AddMoveCandidate(ITxLocatableObject obj, string tag)
+        private void AddMoveCandidate(ITxLocatableObject obj)
         {
             if (obj == null) return;
             TxTransformation original = null;
@@ -727,7 +577,6 @@ namespace TxTools.MechArena
             if (original == null) return;
             _moveCandidates.Add(obj);
             _moveOriginalLocs.Add(original);
-            _moveCandidateTags.Add(tag);
         }
 
         /// <summary>取父对象：先试 Collection（PS 对象树标准父链），再试 Parent。</summary>
@@ -810,30 +659,29 @@ namespace TxTools.MechArena
             return Math.Sqrt(dx * dx + dy * dy + dz * dz);
         }
 
-        // =====================================================================
-        //  瞄准点同步（原碰撞盒中心公式保留为数学包围盒）
-        // =====================================================================
-        private void SyncAimCenter()
-        {
-            AimCenter = new TxVector(
-                _basePos.X, _basePos.Y,
-                _basePos.Z + AIM_BOX_SZ / 2.0 + 200);
-        }
-
-        /// <summary>AABB 兜底命中判定（干涉集查询不可用时使用）。</summary>
-        public bool CheckBulletHit(TxVector bulletPos)
-        {
-            if (Health <= 0) return false;
-            double dx = Math.Abs(bulletPos.X - AimCenter.X);
-            double dy = Math.Abs(bulletPos.Y - AimCenter.Y);
-            double dz = Math.Abs(bulletPos.Z - AimCenter.Z);
-            return dx < AIM_BOX_SX / 2 && dy < AIM_BOX_SY / 2 && dz < AIM_BOX_SZ / 2;
-        }
+        private readonly List<ITxDisplayableObject> _visibleBeforeDefeat = new List<ITxDisplayableObject>();
 
         public void OnKilled()
         {
-            try { RestoreOriginalPose(); } catch { }
-            MechArenaVisibility.TrySetVisible(Robot, false);
+            RestoreOriginalPose();
+            var display = (ITxDisplayableObject)Robot;
+            if (display.Visibility == TxDisplayableObjectVisibility.Partial)
+            {
+                foreach (ITxObject descendant in Robot.GetAllDescendants(new TxTypeFilter(typeof(ITxDisplayableObject))))
+                    if (descendant is ITxDisplayableObject part && part.Visibility == TxDisplayableObjectVisibility.All)
+                        _visibleBeforeDefeat.Add(part);
+            }
+            else if (display.Visibility == TxDisplayableObjectVisibility.All)
+            {
+                _visibleBeforeDefeat.Add(display);
+            }
+            display.Blank();
+        }
+
+        public void RestoreVisibility()
+        {
+            foreach (var part in _visibleBeforeDefeat) part.Display();
+            _visibleBeforeDefeat.Clear();
         }
 
         // =====================================================================
@@ -929,7 +777,6 @@ namespace TxTools.MechArena
                 // 以读回的真实位置为准更新 _basePos
                 try { _basePos = Robot.AbsoluteLocation.Translation; }
                 catch { _basePos = newPos; }
-                SyncAimCenter();
             }
         }
 
@@ -1086,19 +933,6 @@ namespace TxTools.MechArena
             return null;
         }
 
-        // ---------- 工具 ----------
-        public TxVector GetAttackTip()
-        {
-            try
-            {
-                var tcpf = Robot.TCPF;
-                if (tcpf != null) return tcpf.AbsoluteLocation.Translation;
-            }
-            catch { }
-            try { return Robot.AbsoluteLocation.Translation; }
-            catch { return _basePos; }
-        }
-
         public void RestoreOriginalPose()
         {
             if (_jointCount == 0) return;
@@ -1118,11 +952,6 @@ namespace TxTools.MechArena
                 catch { }
             }
             _basePos = _originalBasePos;
-        }
-
-        public void Dispose()
-        {
-            // 实体碰撞盒已移除，无需清理几何
         }
 
         private static double[] InterpolateJoints(double[] a, double[] b, double t)

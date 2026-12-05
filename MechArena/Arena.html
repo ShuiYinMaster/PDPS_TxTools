@@ -1,0 +1,195 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>机器人大作战</title>
+<style>
+  :root {
+    color-scheme: dark;
+    font-family: "Segoe UI", "Microsoft YaHei UI", sans-serif;
+    color: #eaf3f1;
+    background: #101a1c;
+    --muted: #a9bdba;
+    --mint: #a5fcde;
+    --orange: #ffb17b;
+    --line: #314645;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; min-height: 100vh; background: radial-gradient(ellipse at 90% 0, #25413c, transparent 60%); }
+  main.arena { display: grid; gap: 15px; max-width: 640px; margin: auto; padding: 21px 19px 18px; }
+  .arena header { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+  .arena h1, .arena h2, .arena p { margin: 0; }
+  .arena h1 { font-size: 23px; line-height: 1.25; }
+  .arena .phase { flex: none; border: 1px solid var(--line); padding: 4px 8px; border-radius: 4px; font-size: 12px; color: var(--muted); }
+  .arena[data-mode="live"] .phase, .arena[data-mode="victory"] .phase { color: var(--mint); border-color: #537d70; }
+  .arena[data-mode="defeat"] .phase, .arena[data-mode="error"] .phase { color: var(--orange); }
+  .arena .hint { min-height: 35px; color: var(--muted); font-size: 13px; line-height: 1.5; }
+  .arena .hint[data-error="true"] { color: var(--orange); }
+  .arena .stats, .arena .roster { background: #152124; border: 1px solid var(--line); border-radius: 8px; padding: 12px; }
+  .arena .health-line, .arena .row-head, .arena .roster-title { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
+  .arena .caption, .arena .roster small { color: var(--muted); font-size: 12px; }
+  .arena .value { font: 600 20px/1.3 Consolas, monospace; font-variant-numeric: tabular-nums; }
+  .arena .player-health { color: var(--mint); font-size: 25px; }
+  .arena progress { display: block; appearance: none; width: 100%; height: 5px; margin: 5px 0 0; border: 0; border-radius: 6px; overflow: hidden; background: #2b3d40; }
+  .arena progress::-webkit-progress-bar { background: #2b3d40; }
+  .arena progress::-webkit-progress-value { background: var(--meter, #81b5ae); border-radius: 6px; }
+  .arena .stats progress { --meter: var(--mint); }
+  .arena .metrics { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 11px 0 0; padding-top: 9px; border-top: 1px solid var(--line); }
+  .arena dt { font-size: 12px; color: var(--muted); }
+  .arena dd { margin: 3px 0 0; }
+  .arena h2 { font-size: 14px; }
+  .arena ol { display: grid; gap: 8px; max-height: 110px; overflow-y: auto; scrollbar-width: thin; scrollbar-color: #4c6763 #152124; list-style: none; margin: 7px 0 0; padding: 0 4px 0 0; }
+  .arena ol:empty { display: none; }
+  .arena li { min-width: 0; }
+  .arena li[data-boss="true"] { --meter: var(--orange); }
+  .arena li[data-dead="true"] { color: var(--muted); }
+  .arena .robot-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
+  .arena .robot-hp { white-space: nowrap; font: 12px Consolas, monospace; }
+  .arena .keys { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 9px; font-size: 12px; color: var(--muted); }
+  .arena kbd { display: inline-block; margin-right: 3px; padding: 1px 4px; border: 1px solid #46615d; border-radius: 3px; color: #eaf3f1; font: inherit; white-space: nowrap; }
+  .arena footer { display: flex; gap: 8px; }
+  .arena button { flex: 1; min-height: 33px; border: 1px solid #456662; border-radius: 5px; background: #1a2a2c; color: #eaf3f1; padding: 6px 10px; font-family: inherit; font-size: 13px; font-weight: 600; cursor: pointer; }
+  .arena .start-action { border-color: var(--mint); color: #0e2721; background: var(--mint); font-weight: 700; }
+  .arena button:disabled { opacity: .42; cursor: default; }
+  .arena button:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+  .arena[data-tour="true"] .combat { display: none; }
+  @media (max-height: 525px) {
+    main.arena { gap: 10px; padding-top: 14px; }
+    .arena ol { max-height: 85px; }
+  }
+</style>
+</head>
+<body>
+<main class="arena" data-mode="idle">
+  <header>
+    <h1 id="title">机器人大作战</h1>
+    <span id="phase" class="phase">待开始</span>
+  </header>
+  <p id="hint" class="hint" aria-live="polite">开始后，点击 Process Simulate 的主 3D 视口进入对战。</p>
+
+  <section class="stats combat" aria-label="对战数据">
+    <div class="health-line">
+      <span class="caption">玩家生命</span>
+      <strong class="value player-health" id="health">—</strong>
+    </div>
+    <progress id="healthBar" max="100" value="0" aria-label="玩家生命"></progress>
+    <dl class="metrics">
+      <div><dt>分数</dt><dd id="score" class="value">0</dd></div>
+      <div><dt>用时</dt><dd id="time" class="value">0.0 s</dd></div>
+      <div><dt>飞行中子弹</dt><dd id="shots" class="value">0</dd></div>
+    </dl>
+  </section>
+
+  <section class="roster combat">
+    <div class="roster-title">
+      <h2>敌方机器人</h2><small id="enemyCount">—</small>
+    </div>
+    <ol id="enemies" tabindex="0" aria-label="敌方机器人血量"></ol>
+  </section>
+  <div class="keys" aria-label="操作方式">
+    <span><kbd>W A S D</kbd> 移动</span>
+    <span><kbd>鼠标</kbd> <span id="lookAction">瞄准</span></span>
+    <span class="combat"><kbd>左键 / 空格</kbd> 射击</span>
+    <span><kbd>Esc</kbd> 释放鼠标并暂停</span>
+  </div>
+  <footer>
+    <button type="button" id="start" class="start-action" disabled>开始对战</button>
+    <button type="button" id="stop" disabled>结束本局</button>
+    <button type="button" id="switch" disabled>产线游览</button>
+  </footer>
+</main>
+<script>
+  const byId = id => document.getElementById(id)
+  const host = window.chrome?.webview
+  const labels = {
+    idle: '待开始', ready: '等待进入', live: '对战中', paused: '已暂停',
+    defeat: '战败', victory: '胜利', error: '已停止'
+  }
+  const hints = {
+    idle: '开始后，点击 Process Simulate 的主 3D 视口进入对战。',
+    ready: '点击主 3D 视口捕获鼠标并显示准星。',
+    live: '用准星瞄准机器人，按住左键或空格连续射击。',
+    paused: '点击主 3D 视口继续本局。',
+    victory: '所有机器人已被击败。',
+    error: '本局已停止。'
+  }
+  const tourHints = {
+    idle: '进入游览后，点击 Process Simulate 的主 3D 视口。',
+    ready: '点击主 3D 视口开始游览。',
+    live: '移动鼠标转动视角，使用 W A S D 沿产线移动。',
+    paused: '点击主 3D 视口继续游览。',
+    error: '游览已停止。'
+  }
+  let previousRoster = ''
+
+  function renderRoster(enemies) {
+    const cache = JSON.stringify(enemies)
+    if (cache === previousRoster) return
+    const list = byId('enemies')
+    const scrollTop = list.scrollTop
+    const items = enemies.map(enemy => {
+      const item = document.createElement('li')
+      item.dataset.boss = enemy.boss
+      item.dataset.dead = enemy.health === 0
+      const row = document.createElement('div')
+      row.className = 'row-head'
+      const name = document.createElement('span')
+      name.className = 'robot-name'
+      name.textContent = enemy.boss ? enemy.name + ' · 首领' : enemy.name
+      name.title = name.textContent
+      const hp = document.createElement('span')
+      hp.className = 'robot-hp'
+      hp.textContent = enemy.health + ' / ' + enemy.max
+      const bar = document.createElement('progress')
+      bar.max = enemy.max
+      bar.value = enemy.health
+      bar.setAttribute('aria-label', name.textContent + '生命')
+      row.append(name, hp)
+      item.append(row, bar)
+      return item
+    })
+    list.replaceChildren(...items)
+    list.scrollTop = scrollTop
+    byId('enemyCount').textContent = enemies.length
+      ? enemies.filter(enemy => enemy.health > 0).length + ' / ' + enemies.length
+      : '—'
+    previousRoster = cache
+  }
+
+  function render(state) {
+    const { tour, mode, error, health, score, time, shots, restart } = state
+    const panel = document.querySelector('main')
+    panel.dataset.mode = mode
+    panel.dataset.tour = Boolean(tour)
+    byId('title').textContent = tour ? '产线游览' : '机器人大作战'
+    byId('phase').textContent = tour && mode === 'live' ? '游览中' : labels[mode]
+    const hint = error || (tour ? tourHints[mode] : mode === 'defeat' ? restart + ' 秒后自动重新开始。' : hints[mode])
+    if (byId('hint').textContent !== hint) byId('hint').textContent = hint
+    byId('hint').dataset.error = Boolean(error)
+    byId('health').textContent = health == null ? '—' : health + ' / 100'
+    byId('healthBar').value = health ?? 0
+    byId('score').textContent = score
+    byId('time').textContent = time.toFixed(1) + ' s'
+    byId('shots').textContent = shots
+    const canRestart = mode === 'victory' || mode === 'defeat'
+    byId('start').textContent = tour ? '开始游览' : canRestart ? '再来一局' : '开始对战'
+    byId('start').disabled = !canRestart && mode !== 'idle' && mode !== 'error'
+    byId('stop').textContent = tour ? '结束游览' : '结束本局'
+    byId('stop').disabled = mode === 'idle' || mode === 'error'
+    byId('switch').textContent = tour ? '返回对战' : '产线游览'
+    byId('switch').disabled = false
+    byId('lookAction').textContent = tour ? '转动视角' : '瞄准'
+    if (!tour) renderRoster(state.enemies ?? [])
+  }
+
+  if (host) {
+    host.addEventListener('message', event => render(event.data))
+    for (const action of ['start', 'stop', 'switch']) {
+      byId(action).addEventListener('click', () => host.postMessage(action))
+    }
+    host.postMessage('ready')
+  }
+</script>
+</body>
+</html>
