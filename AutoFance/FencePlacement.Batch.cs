@@ -199,17 +199,22 @@ namespace TxTools.FenceBuilder
                         if (shifts.TryGetValue(other, out var existing))
                         {
                             if (!Near(existing, shift, GateSettingTolerance))
-                                throw new InvalidOperationException("所选网片形成闭环，统一改宽无法同时保持原有方向和共用立柱。请分段调整。");
+                                throw new InvalidOperationException($"所选网片形成闭环，{DescribeWidthPanel(edge.Panel.Edit)} 处的共用立柱无法同时满足目标宽度。请分段调整。");
                         }
                         else { shifts.Add(other, shift); queue.Enqueue(other); }
                     }
                 }
-                var cornerShifts = shifts.Where(pair => fixedCorners.Contains(pair.Key)).Select(pair => pair.Value).ToList();
-                TxVector centerShift = cornerShifts.FirstOrDefault() ??
+                var cornerShifts = shifts.Where(pair => fixedCorners.Contains(pair.Key)).ToList();
+                TxVector centerShift = cornerShifts.FirstOrDefault().Value ??
                     new TxVector(component.Average(i => (shifts[edges[i].From].X + shifts[edges[i].To].X) / 2),
                         component.Average(i => (shifts[edges[i].From].Y + shifts[edges[i].To].Y) / 2), 0);
-                if (cornerShifts.Any(shift => !Near(shift, centerShift, GateSettingTolerance)))
-                    throw new InvalidOperationException("两侧拐角限制了网片宽度。可将相邻网片一起选中调整，或先插入立柱拆分相邻网片。");
+                var conflict = cornerShifts.FirstOrDefault(pair => !Near(pair.Value, centerShift, GateSettingTolerance));
+                if (conflict.Key != null)
+                {
+                    var edge = edges[component.First(i => edges[i].From == conflict.Key || edges[i].To == conflict.Key)];
+                    var fixedEnd = edge.From == conflict.Key ? edge.A : edge.B;
+                    throw new InvalidOperationException($"{DescribeWidthPanel(edge.Panel.Edit)} 的拐角固定端（X {fixedEnd.X:F0}，Y {fixedEnd.Y:F0}）限制了目标宽度。可将相邻网片一起选中调整。");
+                }
                 foreach (int i in component)
                 {
                     var edge = edges[i];
@@ -218,6 +223,12 @@ namespace TxTools.FenceBuilder
                 }
             }
             return targets;
+        }
+
+        private static string DescribeWidthPanel(FencePanelEdit panel)
+        {
+            var center = panel.Center;
+            return $"「{panel.Owner.Name}」内中心 X {center.X:F0}、Y {center.Y:F0} 的网片";
         }
 
         private Batch Prepare(IReadOnlyList<Target> targets)

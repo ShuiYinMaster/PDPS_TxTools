@@ -982,7 +982,7 @@ namespace TxTools.FenceBuilder
             catch (Exception ex) { log?.Invoke("[围栏编辑] 无法清理空组：" + ex.Message); }
         }
 
-        internal TxManipulator Highlight(TxPhysicalRoot root, double? insert = null, bool? hingeAtEnd = null)
+        internal TxManipulator Highlight(TxPhysicalRoot root, double? insert = null, bool? hingeAtEnd = null, bool linked = false)
         {
             TxVector a = Hinge, b = Latch;
             var preview = root.CreateManipulator(new TxManipulatorCreationData("围栏选片", new TxTransformation()));
@@ -998,7 +998,7 @@ namespace TxTools.FenceBuilder
                 {
                     var up = new TxVector(0, 0, height);
                     var corners = new[] { start, end, Add(end, up), Add(start, up), start };
-                    var color = new TxColor(30, 205, 245);
+                    var color = linked ? new TxColor(108, 146, 165) : new TxColor(30, 205, 245);
                     for (int i = 1; i < corners.Length; i++)
                         preview.AddElement(new TxManipulatorLineElementData(new TxTransformation(), corners[i - 1], corners[i])
                         { Color = color, Pickable = false, AlwaysOnTop = true });
@@ -1012,7 +1012,8 @@ namespace TxTools.FenceBuilder
                 }
                 else
                 {
-                    if (Data.IsOpen) b = new TxVector(a.X - (b.Y - a.Y), a.Y + (b.X - a.X), a.Z);
+                    if (Data.IsOpen && Data.HingeRight) a = QuarterTurn(b, -1).Transform(a);
+                    else if (Data.IsOpen) b = QuarterTurn(a, 1).Transform(b);
                     Outline(a, b, Data.Height);
                 }
                 double width = Length(a, b);

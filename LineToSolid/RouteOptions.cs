@@ -31,6 +31,7 @@ namespace TxTools.LineToSolid
     }
 
     internal enum RouteMode { Tray, Pipes, Both }
+    internal enum RouteDirection { Free, WorldAxes, Diagonal }
 
     internal sealed class RouteOptions
     {
@@ -47,6 +48,8 @@ namespace TxTools.LineToSolid
         public double Sagitta { get; set; } = 0.5;
         public bool Snap { get; set; } = true;
         public bool Orthogonal { get; set; }
+        public bool Snap45 { get; set; }
+        public double? LockedZ { get; set; }
 
         internal string Prefix => Mode == RouteMode.Both ? "LTS_Route"
             : Mode == RouteMode.Tray ? Tray.PartNamePrefix : Pipes.PartNamePrefix;
@@ -67,7 +70,8 @@ namespace TxTools.LineToSolid
                 !RoutePoint.Finite(Pipes.OffsetX) || !RoutePoint.Finite(Pipes.OffsetY) ||
                 !NonNegative(Pipes.PipeSpacing) || !NonNegative(Pipes.BendRadius) ||
                 !Enum.IsDefined(typeof(MultiPipeLayout), Pipes.PipeLayout) ||
-                Pipes.PipeCount < 1 || Pipes.PipeCount > 1000 || !Positive(Sagitta))
+                Pipes.PipeCount < 1 || Pipes.PipeCount > 1000 || !Positive(Sagitta) ||
+                (LockedZ.HasValue && !RoutePoint.Finite(LockedZ.Value)))
                 throw new InvalidOperationException("截面或路径参数无效。");
         }
 

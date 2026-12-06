@@ -185,12 +185,12 @@ namespace TxTools.LineToSolid
             try
             {
                 TxVector world = drag.UseElevation
-                    ? ViewportDrawing.PointOnGround(_viewer, pixel, drag.HandlePoint.Z, _snap.Checked, keepSnapElevation: true)
+                    ? ViewportDrawing.PointOnGround(_viewer, pixel, drag.HandlePoint.Z, _snap.Checked, keepSnapElevation: !LockedZ.HasValue)
                     : ProjectAtHandleDepth(pixel, drag.HandlePoint);
                 if (world == null) return;
                 RoutePoint delta = Point(world) - drag.GrabPoint;
                 if (!delta.IsFinite) return;
-                if (_orthogonal.Checked) delta = AlongDominantAxis(delta);
+                delta = ConstrainDrag(drag, delta);
                 if ((delta - drag.Delta).Length < 0.0001) return;
                 MoveNodes(drag.Nodes, delta);
                 if (!DraftSegmentsValid())
@@ -229,11 +229,24 @@ namespace TxTools.LineToSolid
             return Math.Abs(direction.Z) > direction.Length * 0.15;
         }
 
-        private static RoutePoint AlongDominantAxis(RoutePoint delta)
+        private RoutePoint ConstrainDrag(RouteDrag drag, RoutePoint delta)
         {
-            double x = Math.Abs(delta.X), y = Math.Abs(delta.Y), z = Math.Abs(delta.Z);
-            if (x >= y && x >= z) return new RoutePoint(delta.X, 0, 0);
-            return y >= z ? new RoutePoint(0, delta.Y, 0) : new RoutePoint(0, 0, delta.Z);
+            delta = RouteConstraints.AtElevation(delta, LockedZ.HasValue ? (double?)0 : null);
+            if (Direction != RouteDirection.Diagonal || drag.Nodes.Count != 1)
+                return RouteConstraints.Guide(delta, Direction);
+
+            var node = drag.Nodes[0];
+            var path = node.Path;
+            if (path.Nodes.Count < 2) return RouteConstraints.Guide(delta, Direction);
+            bool forward = path.Closed || node.Index > 0;
+            int anchorIndex = forward ? (node.Index + path.Nodes.Count - 1) % path.Nodes.Count : 1;
+            RoutePoint anchor = Point(path.Nodes[anchorIndex]);
+            int refIndex = forward ? anchorIndex - 1 : anchorIndex + 1;
+            if (path.Closed) refIndex = (refIndex + path.Nodes.Count) % path.Nodes.Count;
+            RoutePoint incoming = refIndex >= 0 && refIndex < path.Nodes.Count && refIndex != node.Index
+                ? anchor - Point(path.Nodes[refIndex]) : default;
+            RoutePoint target = anchor + RouteConstraints.Guide(node.Start + delta - anchor, Direction, incoming);
+            return RouteConstraints.AtElevation(target, LockedZ) - node.Start;
         }
 
         private void EndRouteDrag(bool cancel)

@@ -327,7 +327,7 @@ namespace TxTools.LineToSolid
                 int parameters = page.Controls[0].GetPreferredSize(new Size(Math.Max(1, page.ClientSize.Width), 0)).Height;
                 int frame = _sectionCard.Height - page.ClientSize.Height;
                 int outside = Height - _bodyLayout.Height;
-                int minimum = (int)Math.Round(425 * FormUiKit.GetLayoutScale(this));
+                int minimum = (int)Math.Round(470 * FormUiKit.GetLayoutScale(this));
                 int target = outside + Math.Max(minimum, parameters + page.Padding.Vertical + frame);
                 int maxHeight = Screen.FromControl(this).WorkingArea.Height - 16;
                 Height = Math.Min(maxHeight, Math.Max(MinimumSize.Height, target));
@@ -678,7 +678,8 @@ namespace TxTools.LineToSolid
         private RouteOptions CollectOptions() => new RouteOptions
         {
             Mode = SelectedMode, Tray = CollectRectParams(), Pipes = CollectCylParams(),
-            Sagitta = (double)_numSagitta.Value, Snap = _snap.Checked, Orthogonal = _orthogonal.Checked
+            Sagitta = (double)_numSagitta.Value, Snap = _snap.Checked, Orthogonal = Direction == RouteDirection.WorldAxes,
+            Snap45 = Direction == RouteDirection.Diagonal, LockedZ = LockedZ
         };
 
         private void ApplyOptions(RouteOptions options)
@@ -701,7 +702,9 @@ namespace TxTools.LineToSolid
             _txtCylPrefix.Text = options.Pipes.PartNamePrefix;
             SetNumeric(_numSagitta, options.Sagitta);
             _snap.Checked = options.Snap;
-            _orthogonal.Checked = options.Orthogonal;
+            _direction.SelectedIndex = options.Snap45 ? (int)RouteDirection.Diagonal
+                : options.Orthogonal ? (int)RouteDirection.WorldAxes : (int)RouteDirection.Free;
+            RestoreZLock(options.LockedZ.HasValue, options.LockedZ ?? 0);
             if (!_editMode.HasValue)
             {
                 _routeMode.SelectedIndex = (int)options.Mode;
@@ -739,6 +742,11 @@ namespace TxTools.LineToSolid
         private void OnBuild()
         {
             if (_building || _drawingActive || _drag != null || !EnsureCurrentScene()) return;
+            if (_editMode.HasValue && _editingRoute == null)
+            {
+                _buildStatus.Text = "原资源已不可用，请重新拾取并载入。";
+                return;
+            }
             bool resumeEditor = _viewportEditing;
             StopViewportEditor();
             _building = true;
@@ -753,17 +761,20 @@ namespace TxTools.LineToSolid
                 var paths = (drawn ? DrawingPaths(null, out _) : _featurePaths)
                     .Where(path => path.Segments.Count > 0).Select(path => path.ToRoute()).ToList();
                 var options = CollectOptions();
-                _buildStatus.Text = editing == null ? "正在当前 PS 工程生成…" : $"正在更新{EditTargetName}…";
+                if (!drawn) options.LockedZ = null;
+                _buildStatus.Text = editing == null ? "正在当前 PS 工程生成…" : $"正在原资源内更新{EditTargetName}…";
                 UpdatePickerAvailability();
                 RemovePreview();
                 batch = new SceneCreationBatch();
-                var result = GeometryBuilder.Build(_sceneDocument, paths, options, editing, batch, Log);
+                var result = editing == null
+                    ? GeometryBuilder.Create(_sceneDocument, paths, options, batch, Log)
+                    : GeometryBuilder.Update(_sceneDocument, paths, options, editing, batch, Log);
                 completed = true;
                 if (editing == null)
                 {
                     _lastBatch = batch;
                     _lastGeneratedOwnerId = result.CreatedPart.Id;
-                    SavePreferences(options);
+                    SavePreferences(drawn ? options : CollectOptions());
                 }
                 else
                 {
@@ -774,7 +785,7 @@ namespace TxTools.LineToSolid
                 if (drawn && editing == null) ClearRouteDraft();
                 _buildStatus.Text = editing == null
                     ? $"已生成 {result.SuccessCount} 个实体并保存路径。"
-                    : $"已更新{EditTargetName}（{result.SuccessCount} 个实体）。可继续编辑或切换对象。";
+                    : $"已在「{result.CreatedPart.Name}」内更新{EditTargetName}（{result.SuccessCount} 个实体）。";
                 Log(_buildStatus.Text);
                 try { _savedResource.Object = result.CreatedPart; }
                 catch (Exception ex) { Log("[资源拾取] " + ex.Message); }

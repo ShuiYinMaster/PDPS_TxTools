@@ -16,6 +16,8 @@ namespace TxTools.LineToSolid
         private TableLayoutPanel _resourceRow, _selectionPanel, _editTargetRow;
         private ComboBox _editTarget;
         private Button _loadRoute, _editPoints, _applyPosition, _applyLength, _insertPoint, _deletePoint, _undoEdit;
+        private FlowLayoutPanel _chamferRow;
+        private NumericUpDown _chamferSetback;
         private Label _selectionTitle, _coordinateLabel;
         private NumericUpDown[] _coordinate;
         private NumericUpDown _segmentLength;
@@ -117,6 +119,15 @@ namespace TxTools.LineToSolid
             actions.Controls.AddRange(new Control[] { _insertPoint, _deletePoint, _undoEdit });
             AddDrawingRow(_selectionPanel, actions);
 
+            _chamferRow = NewDrawingRow();
+            _chamferRow.Controls.Add(new Label { Text = "退距（mm）", AutoSize = true, Margin = new Padding(0, 7, 4, 0) });
+            _chamferSetback = MkNud(200, 0.001m, 2000000000m, 3);
+            _chamferSetback.Width = 96;
+            _chamferSetback.AccessibleName = "45 度倒角两侧退距";
+            _chamferRow.Controls.Add(_chamferSetback);
+            _chamferRow.Controls.Add(NewActionButton("45° 倒角", ChamferCorner));
+            AddDrawingRow(_selectionPanel, _chamferRow);
+
             var toggles = NewDrawingRow();
             _moveAll = new CheckBox { Text = "整体平移当前路线", AutoSize = true };
             _hideOriginal = new CheckBox { Text = "隐藏当前原实体", AutoSize = true, Checked = true };
@@ -180,7 +191,7 @@ namespace TxTools.LineToSolid
                         return path;
                     }).ToList(),
                     Elevation = routes[0].Nodes[0].Z,
-                    Options = _editingRoute.Options
+                    Options = _editingRoute.EditOptions(mode, routes)
                 };
                 if (!next.Paths.Last().Closed) next.ActivePath = next.Paths.Last();
             }
@@ -281,10 +292,14 @@ namespace TxTools.LineToSolid
             _coordinateLabel.Text = segment ? "线段中点 XYZ（mm）" : "节点世界 XYZ（mm）";
             _applyPosition.Enabled = available;
             foreach (var control in _coordinate) control.Enabled = available;
+            _coordinate[2].Enabled = available && !LockedZ.HasValue;
             _segmentLength.Enabled = _applyLength.Enabled = available && segment;
             _insertPoint.Enabled = available && segment;
             _deletePoint.Enabled = available && !segment &&
                 _draft[handle.PathIndex].Nodes.Count > (_draft[handle.PathIndex].Closed ? 3 : 2);
+            _chamferRow.Visible = selected && !segment &&
+                (_draft[handle.PathIndex].Closed || (handle.Index > 0 && handle.Index < _draft[handle.PathIndex].Nodes.Count - 1));
+            _chamferRow.Enabled = available;
             _undoEdit.Enabled = _drag == null && !_building && _editHistory.Count > 0;
             _moveAll.Enabled = _drag == null && !_building;
             _hideOriginal.Visible = _editingRoute != null;
@@ -325,7 +340,8 @@ namespace TxTools.LineToSolid
             if (!_applyPosition.Enabled || !EnsureCurrentScene() || !_selectedHandle.HasValue) return;
             RouteHandle handle = _selectedHandle.Value;
             var target = new RoutePoint((double)_coordinate[0].Value, (double)_coordinate[1].Value, (double)_coordinate[2].Value);
-            RoutePoint delta = target - HandleAnchor(handle);
+            RoutePoint anchor = HandleAnchor(handle);
+            RoutePoint delta = RouteConstraints.AtElevation(target, LockedZ) - anchor;
             if (delta.Length < 1e-6) return;
             ApplyRouteEdit(() => MoveNodes(EditNodes(handle), delta));
         }
@@ -365,6 +381,27 @@ namespace TxTools.LineToSolid
             });
         }
 
+        private void ChamferCorner()
+        {
+            if (!_chamferRow.Visible || !_chamferRow.Enabled || !EnsureCurrentScene() || !_selectedHandle.HasValue) return;
+            RouteHandle handle = _selectedHandle.Value;
+            var path = _draft[handle.PathIndex];
+            int node = handle.Index;
+            int previous = (node + path.Nodes.Count - 1) % path.Nodes.Count;
+            try
+            {
+                var chamfer = RouteConstraints.ChamferRightAngle(Point(path.Nodes[previous]), Point(path.Nodes[node]),
+                    Point(path.Nodes[EndIndex(path, node)]), (double)_chamferSetback.Value);
+                ApplyRouteEdit(() =>
+                {
+                    path.Nodes[node] = Vector(RouteConstraints.AtElevation(chamfer.Before, LockedZ));
+                    path.Nodes.Insert(node + 1, Vector(RouteConstraints.AtElevation(chamfer.After, LockedZ)));
+                    _selectedHandle = new RouteHandle(handle.PathIndex, node, true);
+                });
+            }
+            catch (InvalidOperationException ex) { EditChanged(ex.Message); }
+        }
+
         private void ApplyRouteEdit(Action change)
         {
             var undo = CaptureRouteEdit();
@@ -384,11 +421,13 @@ namespace TxTools.LineToSolid
             EditChanged();
         }
 
-        private Action CaptureRouteEdit()
+        private Action CaptureRouteEdit(bool? lockBeforeChange = null)
         {
             var paths = _draft.Select(path => path.Nodes.ToArray()).ToArray();
             RouteHandle? previous = _selectedHandle;
             double elevation = _drawingZ;
+            bool locked = lockBeforeChange ?? LockedZ.HasValue;
+            double zValue = (double)_zValue.Value;
             return () =>
             {
                 for (int i = 0; i < paths.Length; i++)
@@ -398,6 +437,7 @@ namespace TxTools.LineToSolid
                 }
                 _selectedHandle = previous;
                 _drawingZ = elevation;
+                RestoreZLock(locked, zValue);
             };
         }
 

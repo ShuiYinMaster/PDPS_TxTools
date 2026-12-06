@@ -132,6 +132,8 @@ namespace TxTools.FenceBuilder
         }
 
         internal bool MovesGate => _selected.Count == 1 && _selected[0].Edit.Data.IsGate;
+        internal IEnumerable<FencePanelEdit> MovingPanels => _selected.Select(panel => panel.Edit);
+        internal IEnumerable<FencePanelEdit> LinkedPanels => _panels.Where(panel => !panel.IsSelected).Select(panel => panel.Edit);
         internal bool IsApplying => _applying;
         internal bool IsVisible => !_disposed && !_restartRequired && (_numericOnly || _manipulator?.IsVisible == true);
         internal bool NeedsBaselineReload { get; private set; }

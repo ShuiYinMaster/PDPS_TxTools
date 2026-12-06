@@ -33,7 +33,10 @@ namespace TxTools.LineToSolid
         private IDisposable _escape;
         private TxFrameEditBoxCtrl _drawingFrame;
         private Label _drawingFrameLabel;
-        private CheckBox _snap, _orthogonal;
+        private CheckBox _snap, _lockZ;
+        private ComboBox _direction;
+        private NumericUpDown _zValue;
+        private bool _restoringZLock;
         private Button _start, _undoNode, _break, _closePath, _finish, _clear;
         private Label _drawingStatus;
         private string _drawingMessage, _previewMessage;
@@ -62,12 +65,24 @@ namespace TxTools.LineToSolid
 
             var options = NewDrawingRow();
             _snap = new CheckBox { Text = "吸附模型三维顶点和边", Checked = true, AutoSize = true };
-            _orthogonal = new CheckBox { Text = "沿世界轴正交", AutoSize = true };
+            _direction = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 125, AccessibleName = "路线方向约束" };
+            _direction.Items.AddRange(new object[] { "自由方向", "90° 正交", "45° 转向" });
+            _direction.SelectedIndex = (int)RouteDirection.Free;
             _snap.CheckedChanged += (s, e) => DrawingChanged();
-            _orthogonal.CheckedChanged += (s, e) => DrawingChanged();
+            _direction.SelectedIndexChanged += (s, e) => DrawingChanged();
             options.Controls.Add(_snap);
-            options.Controls.Add(_orthogonal);
+            options.Controls.Add(_direction);
             AddDrawingRow(layout, options);
+
+            var elevation = NewDrawingRow();
+            _lockZ = new CheckBox { Text = "固定路线 Z（mm）", AutoSize = true };
+            _zValue = MkNud(0, -2000000000m, 2000000000m, 3);
+            _zValue.Width = 110;
+            _zValue.AccessibleName = "固定路线世界 Z";
+            _lockZ.CheckedChanged += (s, e) => ChangeZLock();
+            elevation.Controls.Add(_lockZ);
+            elevation.Controls.Add(_zValue);
+            AddDrawingRow(layout, elevation);
 
             var actions = NewDrawingRow();
             _start = NewActionButton("开始绘制", StartDrawing);
@@ -133,7 +148,7 @@ namespace TxTools.LineToSolid
         {
             PickFocus.SetSuspended(_featureGrid, DrawingTabSelected || _building);
             bool suspended = !DrawingTabSelected || _drawingActive || _viewportEditing || _building || _draft.Count > 0;
-            PickFocus.SetSuspended(_drawingFrame, suspended);
+            PickFocus.SetSuspended(_drawingFrame, suspended || LockedZ.HasValue);
             PickFocus.SetSuspended(_savedResource, suspended);
         }
 
@@ -205,8 +220,8 @@ namespace TxTools.LineToSolid
                 _selectedHandle = null;
                 _editHistory.Clear();
                 if (_draft.Count == 0)
-                    _drawingZ = _drawingFrame.GetLocation()?.Translation.Z ?? 0;
-                if (!ViewportDrawing.IsFinite(_drawingZ) || (_frameInvalid && _draft.Count == 0))
+                    _drawingZ = LockedZ ?? _drawingFrame.GetLocation()?.Translation.Z ?? 0;
+                if (!ViewportDrawing.IsFinite(_drawingZ) || (_frameInvalid && _draft.Count == 0 && !LockedZ.HasValue))
                     throw new InvalidOperationException("请重新拾取有效的参考坐标系。");
                 CaptureViewport();
                 _drawingActive = true;
@@ -468,12 +483,53 @@ namespace TxTools.LineToSolid
 
         private TxVector DrawingPoint(Point pixel)
         {
-            TxVector point = ViewportDrawing.PointOnGround(_viewer, pixel, _drawingZ, _snap.Checked, keepSnapElevation: true);
-            if (point == null || !_orthogonal.Checked || _activePath == null) return point;
-            TxVector previous = _activePath.Nodes.Last();
-            double dx = Math.Abs(point.X - previous.X), dy = Math.Abs(point.Y - previous.Y), dz = Math.Abs(point.Z - previous.Z);
-            if (dx >= dy && dx >= dz) return new TxVector(point.X, previous.Y, previous.Z);
-            return dy >= dz ? new TxVector(previous.X, point.Y, previous.Z) : new TxVector(previous.X, previous.Y, point.Z);
+            double? z = LockedZ;
+            var point = ViewportDrawing.PointOnGround(_viewer, pixel, z ?? _drawingZ, _snap.Checked, keepSnapElevation: !z.HasValue);
+            if (point == null) return null;
+            var candidate = RouteConstraints.AtElevation(RouteVectors.Point(point), z);
+            if (_activePath == null || Direction == RouteDirection.Free) return RouteVectors.Vector(candidate);
+            int last = _activePath.Nodes.Count - 1;
+            var anchor = RouteVectors.Point(_activePath.Nodes[last]);
+            var incoming = last > 0 ? anchor - RouteVectors.Point(_activePath.Nodes[last - 1]) : default;
+            return RouteVectors.Vector(RouteConstraints.AtElevation(anchor + RouteConstraints.Guide(candidate - anchor, Direction, incoming), z));
+        }
+
+        private RouteDirection Direction => (RouteDirection)_direction.SelectedIndex;
+        private double? LockedZ => _lockZ?.Checked == true ? (double?)_zValue.Value : null;
+
+        private void RestoreZLock(bool locked, double value)
+        {
+            _restoringZLock = true;
+            try
+            {
+                SetNumeric(_zValue, value);
+                _lockZ.Checked = locked;
+            }
+            finally { _restoringZLock = false; }
+        }
+
+        private void ChangeZLock()
+        {
+            if (_restoringZLock) return;
+            double? z = LockedZ;
+            if (z.HasValue && _draft.Any(path => path.Nodes.Any(node => Math.Abs(node.Z - z.Value) > 1e-8)))
+            {
+                var undo = CaptureRouteEdit(false);
+                foreach (var path in _draft)
+                    for (int i = 0; i < path.Nodes.Count; i++)
+                        path.Nodes[i] = RouteVectors.Vector(RouteConstraints.AtElevation(RouteVectors.Point(path.Nodes[i]), z));
+                if (!DraftSegmentsValid())
+                {
+                    undo();
+                    EditChanged("固定标高会使竖直段或相邻节点重合，请先调整路线。");
+                    return;
+                }
+                _editHistory.Push(undo);
+                _drawingZ = z.Value;
+                EditChanged($"当前路线已固定在世界 Z = {z.Value:F3} mm。");
+                return;
+            }
+            DrawingChanged();
         }
 
         private static bool UsableSegment(TxVector start, TxVector end)
@@ -575,9 +631,12 @@ namespace TxTools.LineToSolid
             bool drawing = DrawingTabSelected;
             bool hasDraft = _draft.Count > 0;
             var last = _activePath ?? _draft.LastOrDefault();
-            _drawingFrame.Enabled = hasScene && !_building && !_drawingActive && !hasDraft;
-            _drawingFrameLabel.Visible = _drawingFrame.Visible = !hasDraft && !_viewportEditing;
-            _start.Enabled = hasScene && !_building && !_drawingActive && _drag == null && (!_frameInvalid || hasDraft);
+            _drawingFrame.Enabled = hasScene && !_building && !_drawingActive && !hasDraft && !LockedZ.HasValue;
+            _drawingFrameLabel.Visible = _drawingFrame.Visible = !hasDraft && !_viewportEditing && !LockedZ.HasValue;
+            _start.Enabled = hasScene && !_building && !_drawingActive && _drag == null && (!_frameInvalid || hasDraft || LockedZ.HasValue);
+            _direction.Enabled = !_building && _drag == null;
+            _lockZ.Enabled = !_building && _drag == null && (!_drawingActive || !hasDraft);
+            _zValue.Enabled = _lockZ.Enabled && !LockedZ.HasValue;
             _start.Text = !hasDraft ? "开始绘制" : _activePath == null ? "绘制新路径" : "继续绘制";
             _undoNode.Visible = _break.Visible = _closePath.Visible = _finish.Visible = !_viewportEditing;
             _undoNode.Enabled = !_building && hasDraft;
@@ -596,7 +655,7 @@ namespace TxTools.LineToSolid
             _editPoints.Enabled = hasScene && !_building && !_drawingActive && _drag == null && _drawnSegmentCount > 0;
             _btnRefresh.Visible = !drawing;
             _btnRefresh.Enabled = hasScene && !_building;
-            _btnBuild.Text = _editingRoute != null ? "更新" + EditTargetName
+            _btnBuild.Text = _editingRoute != null ? "原位更新" + EditTargetName
                 : SelectedMode == RouteMode.Tray ? "生成线槽"
                 : SelectedMode == RouteMode.Pipes ? "生成水管" : "生成线槽和水管";
             _btnBuild.Enabled = hasScene && !_building && !_drawingActive && _drag == null &&
@@ -611,10 +670,10 @@ namespace TxTools.LineToSolid
                 : _drawingActive
                     ? (_activePath == null ? "在当前 PS 三维视口左键选择起点。"
                         : "继续在视口左键落点。Esc 断开另起，双击或点击「完成绘制」结束。")
-                    : _viewportEditing ? "在视口拖动节点或线段。点击选中后可输入精确数值，Esc 可取消拖动。"
+                    : _viewportEditing ? "在视口拖动节点或线段。选中直角节点可做 45° 倒角，Esc 可取消拖动。"
                     : _editingRoute != null ? $"可继续编辑或更新{EditTargetName}。"
                     : _drawnSegmentCount > 0 ? "确认路径和截面后生成，也可继续绘制或编辑路线。"
-                    : _frameInvalid ? "请在当前 PS 工程重新拾取参考坐标系。"
+                    : _frameInvalid && !LockedZ.HasValue ? "请在当前 PS 工程重新拾取参考坐标系。"
                     : "可在当前 PS 工程拾取参考标高，然后点击「开始绘制」。");
             string counts = hasDraft ? $"\n{_drawnPathCount} 条有效路径 · {_draft.Sum(path => path.Nodes.Count)} 个节点 · {_drawnLength:F1} mm" : "";
             string preview = string.IsNullOrEmpty(_previewMessage) ? "" : "\n" + _previewMessage;

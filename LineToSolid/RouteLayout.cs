@@ -27,6 +27,44 @@ namespace TxTools.LineToSolid
         public static RoutePoint operator *(RoutePoint a, double scale) => new RoutePoint(a.X * scale, a.Y * scale, a.Z * scale);
     }
 
+    internal static class RouteConstraints
+    {
+        internal static RoutePoint AtElevation(RoutePoint point, double? z) =>
+            z.HasValue ? new RoutePoint(point.X, point.Y, z.Value) : point;
+
+        internal static RoutePoint Guide(RoutePoint delta, RouteDirection direction, RoutePoint reference = default)
+        {
+            if (direction == RouteDirection.WorldAxes)
+            {
+                double x = Math.Abs(delta.X), y = Math.Abs(delta.Y), z = Math.Abs(delta.Z);
+                if (x >= y && x >= z) return new RoutePoint(delta.X, 0, 0);
+                return y >= z ? new RoutePoint(0, delta.Y, 0) : new RoutePoint(0, 0, delta.Z);
+            }
+            if (direction != RouteDirection.Diagonal || (delta.X == 0 && delta.Y == 0)) return delta;
+            const double step = Math.PI / 4;
+            double heading = Math.Atan2(reference.Y, reference.X);
+            double angle = Math.Atan2(delta.Y, delta.X) - heading;
+            double snapped = heading + Math.Round(angle / step, MidpointRounding.AwayFromZero) * step;
+            double xAxis = Math.Cos(snapped), yAxis = Math.Sin(snapped);
+            double distance = delta.X * xAxis + delta.Y * yAxis;
+            return new RoutePoint(xAxis * distance, yAxis * distance, delta.Z);
+        }
+
+        internal static (RoutePoint Before, RoutePoint After) ChamferRightAngle(
+            RoutePoint before, RoutePoint corner, RoutePoint after, double setback)
+        {
+            var incoming = corner - before;
+            var outgoing = after - corner;
+            if (!RoutePoint.Finite(setback) || setback < RoutePath.MinLength ||
+                setback > Math.Min(incoming.Length, outgoing.Length) - RoutePath.MinLength)
+                throw new InvalidOperationException("倒角退距须小于两侧直段的长度。");
+            if (Math.Abs(incoming.Z) > RoutePath.MinLength || Math.Abs(outgoing.Z) > RoutePath.MinLength ||
+                Math.Abs(RoutePoint.Dot(incoming.Unit(), outgoing.Unit())) > Math.Sin(Math.PI / 360))
+                throw new InvalidOperationException("45° 倒角适用于同一标高的直角节点。");
+            return (corner - incoming.Unit() * setback, corner + outgoing.Unit() * setback);
+        }
+    }
+
     internal sealed class RoutePath
     {
         internal const double MinLength = 0.001;

@@ -11,6 +11,7 @@ namespace TxTools.LineToSolid
         public List<RoutePath> Paths;
         public List<string> SolidIds;
         public string GroupId;
+        public bool LockElevation;
     }
 
     internal sealed class RouteDesign
@@ -53,6 +54,15 @@ namespace TxTools.LineToSolid
 
         internal List<RoutePath> GetWorldPaths(RouteMode mode) => Map(Part(mode).Paths, _loadedPose);
 
+        internal RouteOptions EditOptions(RouteMode mode, IReadOnlyList<RoutePath> paths)
+        {
+            var options = Options.Copy();
+            double firstZ = paths[0].Nodes[0].Z;
+            options.LockedZ = Part(mode).LockElevation && paths.All(path => path.Nodes.All(node => Math.Abs(node.Z - firstZ) < 1e-5))
+                ? (double?)firstZ : null;
+            return options;
+        }
+
         internal RouteMode ModeForSelection(ITxObject picked)
         {
             for (var obj = picked; obj != null && !Equals(obj, Owner); obj = obj.Collection)
@@ -83,9 +93,9 @@ namespace TxTools.LineToSolid
             else (Options.Mode == RouteMode.Tray ? trays : pipes).AddRange(SolidIds);
 
             if (Options.Mode != RouteMode.Pipes)
-                Tray = CreatePart(Paths, trays, TrayGroupId);
+                Tray = CreatePart(Paths, trays, TrayGroupId, false);
             if (Options.Mode != RouteMode.Tray)
-                Pipes = CreatePart(Paths, pipes, PipeGroupId);
+                Pipes = CreatePart(Paths, pipes, PipeGroupId, false);
         }
 
         internal static RouteMode ClassifyLegacySolid(bool inTrayGroup, bool inPipeGroup, string name)
@@ -128,7 +138,7 @@ namespace TxTools.LineToSolid
             }
         }
 
-        internal static RoutePartDesign CreatePart(List<RoutePath> localPaths, IEnumerable<string> solidIds, string groupId)
+        internal static RoutePartDesign CreatePart(List<RoutePath> localPaths, IEnumerable<string> solidIds, string groupId, bool lockElevation)
         {
             if (localPaths.Any(path => path?.Nodes == null))
                 throw new InvalidOperationException("保存的路径为空。");
@@ -136,7 +146,8 @@ namespace TxTools.LineToSolid
             {
                 Paths = localPaths.Select(path => new RoutePath { Nodes = path.Nodes.ToList(), Closed = path.Closed }).ToList(),
                 SolidIds = solidIds.Distinct(StringComparer.Ordinal).ToList(),
-                GroupId = groupId
+                GroupId = groupId,
+                LockElevation = lockElevation
             };
         }
 
@@ -150,7 +161,7 @@ namespace TxTools.LineToSolid
                 Mode = Options.Mode,
                 Tray = options.Mode == RouteMode.Tray ? options.Tray : Options.Tray,
                 Pipes = options.Mode == RouteMode.Pipes ? options.Pipes : Options.Pipes,
-                Sagitta = Options.Sagitta, Snap = options.Snap, Orthogonal = options.Orthogonal
+                Sagitta = Options.Sagitta, Snap = options.Snap, Orthogonal = options.Orthogonal, Snap45 = options.Snap45
             };
             return options.Mode == RouteMode.Tray ? NewDesign(settings, part, Pipes) : NewDesign(settings, Tray, part);
         }

@@ -65,15 +65,28 @@ namespace TxTools.LineToSolid
                 options.Mode = RouteMode.Pipes;
                 options.Pipes = parameters;
             }
-            return Build(TxApplication.ActiveDocument, paths, options, null, new SceneCreationBatch(), null);
+            return Create(TxApplication.ActiveDocument, paths, options, new SceneCreationBatch(), null);
         }
 
-        internal static BuildResult Build(TxDocument document, IReadOnlyList<RoutePath> paths, RouteOptions options,
+        internal static BuildResult Create(TxDocument document, IReadOnlyList<RoutePath> paths, RouteOptions options,
+            SceneCreationBatch batch, Action<string> log) => Build(document, paths, options, null, batch, log);
+
+        internal static BuildResult Update(TxDocument document, IReadOnlyList<RoutePath> paths, RouteOptions options,
+            RouteDesign target, SceneCreationBatch batch, Action<string> log)
+        {
+            if (target?.Owner == null || !Equals(document.GetObjectById(target.Owner.Id), target.Owner))
+                throw new InvalidOperationException("原资源已不可用，请在当前工程重新拾取并载入。");
+            return Build(document, paths, options, target, batch, log);
+        }
+
+        private static BuildResult Build(TxDocument document, IReadOnlyList<RoutePath> paths, RouteOptions options,
             RouteDesign editing, SceneCreationBatch batch, Action<string> log)
         {
             if (paths.Count == 0) throw new InvalidOperationException("请先确认至少一段路径。");
             if (editing != null && (options.Mode == RouteMode.Both || editing.Part(options.Mode) == null))
                 throw new InvalidOperationException("请选择该资源中的线槽或水管作为更新对象。");
+            if (options.LockedZ is double z && paths.Any(path => path.Nodes.Any(node => Math.Abs(node.Z - z) > 1e-5)))
+                throw new InvalidOperationException("路线包含高于或低于固定 Z 的节点，请重新应用标高锁定。");
             RouteLayout layout = RouteLayout.Plan(paths, options);
             using (var undo = SceneUndoScope.Begin(document, editing == null ? "生成线槽、水管" : "更新线槽、水管"))
             {
@@ -86,7 +99,7 @@ namespace TxTools.LineToSolid
                 try
                 {
                     undo.EnsureDocument();
-                    if (owner == null)
+                    if (editing == null)
                     {
                         string prefix = string.IsNullOrWhiteSpace(options.Prefix) ? "LTS_Route" : options.Prefix.Trim();
                         owner = document.PhysicalRoot.CreateResource(
@@ -95,11 +108,15 @@ namespace TxTools.LineToSolid
                         batch.AddNewContainer(owner);
                     }
                     undo.EnsureDocument();
-                    if (!owner.IsOpenForModeling)
+                    if (!owner.IsOpenForModeling || document.CurrentModelingWorkingSpace?.Id != owner.Id)
                     {
-                        if (!owner.CanOpenForModeling) throw new InvalidOperationException("该资源无法打开进行建模。");
+                        if (!owner.IsOpenForModeling && !owner.CanOpenForModeling)
+                            throw new InvalidOperationException("该资源无法打开进行建模。");
                         owner.SetModelingScope();
                     }
+                    undo.EnsureDocument();
+                    if (editing != null && (!owner.IsOpenForModeling || document.CurrentModelingWorkingSpace?.Id != owner.Id))
+                        throw new InvalidOperationException("无法将建模范围切换到原资源，更新已停止。");
 
                     string suffix = editing == null ? "" : "_" + Guid.NewGuid().ToString("N").Substring(0, 8);
                     var trays = new TxObjectList();
@@ -110,13 +127,14 @@ namespace TxTools.LineToSolid
                     undo.EnsureDocument();
                     editing?.EnsureCurrent();
                     var localPaths = RouteDesign.Map(paths, owner.AbsoluteLocation.Inverse);
-                    var tray = trayGroup == null ? null : RouteDesign.CreatePart(localPaths, trays.Cast<ITxObject>().Select(solid => solid.Id), trayGroup.Id);
-                    var pipe = pipeGroup == null ? null : RouteDesign.CreatePart(localPaths, pipes.Cast<ITxObject>().Select(solid => solid.Id), pipeGroup.Id);
+                    bool lockElevation = options.LockedZ.HasValue;
+                    var tray = trayGroup == null ? null : RouteDesign.CreatePart(localPaths, trays.Cast<ITxObject>().Select(solid => solid.Id), trayGroup.Id, lockElevation);
+                    var pipe = pipeGroup == null ? null : RouteDesign.CreatePart(localPaths, pipes.Cast<ITxObject>().Select(solid => solid.Id), pipeGroup.Id, lockElevation);
                     RoutePartDesign replacement = tray ?? pipe;
                     var design = editing == null ? RouteDesign.NewDesign(options, tray, pipe) : editing.ReplacePart(options, replacement);
                     // Keep both sets of IDs recoverable until all replaced solids are removed.
                     var pending = previous.Count == 0 ? design : editing.ReplacePart(options,
-                        RouteDesign.CreatePart(localPaths, replacement.SolidIds.Concat(previous.Select(solid => solid.Id)), replacement.GroupId));
+                        RouteDesign.CreatePart(localPaths, replacement.SolidIds.Concat(previous.Select(solid => solid.Id)), replacement.GroupId, lockElevation));
                     pending.Save(owner);
                     metadataWritten = true;
                     foreach (var solid in previous)
@@ -162,7 +180,7 @@ namespace TxTools.LineToSolid
             {
                 var section = layout.Trays[i];
                 string name = $"Tray_{i + 1:D4}{suffix}";
-                Record(CreateTray(owner, section, name, batch), name, trayColor, trays, batch);
+                Record(owner, CreateTray(owner, section, name, batch), name, trayColor, trays, batch);
             }
             double radius = options.Pipes.Diameter / 2;
             for (int i = 0; i < layout.Pipes.Count; i++)
@@ -171,7 +189,7 @@ namespace TxTools.LineToSolid
                 string name = $"Pipe_{section.PipeIndex + 1:D2}_{i + 1:D4}{suffix}";
                 TxColor color = RouteAppearance.Pipe(section.PipeIndex);
                 SceneUndoScope.EnsureActiveDocument();
-                Record(owner.CreateSolidCylinder(new TxCylinderCreationData(name,
+                Record(owner, owner.CreateSolidCylinder(new TxCylinderCreationData(name,
                     Vector(section.Start), Vector(section.End), radius)), name, color, pipes, batch);
                 if (section.Bend != null)
                     CreateBend(owner, section.Bend, radius, name + "_Bend", color, pipes, batch);
@@ -257,17 +275,19 @@ namespace TxTools.LineToSolid
             SceneUndoScope.EnsureActiveDocument();
             var sweep = new TxSolidSweepCreationData(name, new TxTransformation(), arc,
                 new[] { new TxSolidSweepCreationData.TxProfile(circle, Vector(bend.Start)) });
-            Record(owner.CreateSolidBySweep(sweep), name, color, pipes, batch);
+            Record(owner, owner.CreateSolidBySweep(sweep), name, color, pipes, batch);
             SceneUndoScope.EnsureActiveDocument();
             circle.Delete();
             arc.Delete();
         }
 
-        private static void Record(TxSolid solid, string name, TxColor color, TxObjectList solids, SceneCreationBatch batch)
+        private static void Record(TxComponent owner, TxSolid solid, string name, TxColor color, TxObjectList solids, SceneCreationBatch batch)
         {
             if (solid == null) throw new InvalidOperationException($"创建 {name} 失败。");
             batch.Add(solid);
             SceneUndoScope.EnsureActiveDocument();
+            if (!Equals(solid.Collection, owner))
+                throw new InvalidOperationException($"实体「{name}」未创建在指定资源内。");
             solid.Color = color;
             solids.Add(solid);
         }
