@@ -7,7 +7,7 @@ using TxTools.Common;
 
 namespace TxTools.FenceBuilder
 {
-    internal sealed class FenceSettingsForm : TxForm
+    internal sealed class FenceSettingsForm : PickAwareTxForm
     {
         private static readonly Size DesignSize = new Size(652, 484);
         private readonly FencePreferences _draft;
@@ -56,6 +56,23 @@ namespace TxTools.FenceBuilder
             Check(rules, "基线强制正交", p.ForceAxisAligned, value => p.ForceAxisAligned = value);
             Check(rules, "基线生成到当前建模资源", p.CreateUnderActiveModeling, value => p.CreateUnderActiveModeling = value);
 
+            TableLayoutPanel drawing = Section(left, "交互绘制");
+            var elevation = Number(drawing, "新围栏世界 Z (mm)", _draft.DrawingGroundZ, -10000000, 10000000,
+                value => _draft.DrawingGroundZ = value, 2);
+            var frame = new TxFrameEditBoxCtrl
+            {
+                Dock = DockStyle.Fill, Height = 27, Font = FormUiKit.BaseFont, ListenToPick = true,
+                EnableRelativeToWorkingFrameCoordinates = false, AccessibleName = "拾取参考坐标系读取世界 Z"
+            };
+            PickFocus.Wire(frame);
+            frame.ValidFrameSet += (s, e) =>
+            {
+                double z = e.Location?.Translation?.Z ?? double.NaN;
+                if (FenceDesign.IsFinite(z) && z >= (double)elevation.Minimum && z <= (double)elevation.Maximum)
+                    elevation.Value = (decimal)Math.Round(z, elevation.DecimalPlaces);
+            };
+            AddField(drawing, "从参考坐标系读取 Z", frame);
+
             TableLayoutPanel posts = Section(right, "立柱与底板");
             Number(posts, "立柱截面 (mm)", p.PostWidth, 20, 300, value => p.PostWidth = p.PostThickness = value);
             Number(posts, "立柱与网片间隙 (mm)", p.PostGap, 0, 200, value => p.PostGap = value);
@@ -79,8 +96,9 @@ namespace TxTools.FenceBuilder
             Check(dxf, "生成时平移到原点", _draft.DxfToOrigin, value => _draft.DxfToOrigin = value);
 
             var actions = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, FlowDirection = FlowDirection.RightToLeft };
-            var save = new Button { Text = "保存", AutoSize = true };
-            var cancel = new Button { Text = "取消", AutoSize = true, DialogResult = DialogResult.Cancel };
+            var save = FormUiKit.MkFuncButton("保存", FormUiKit.Theme.BtnPrimary);
+            var cancel = FormUiKit.MkFuncButton("取消", FormUiKit.Theme.BtnSecondary);
+            cancel.DialogResult = DialogResult.Cancel;
             actions.Controls.Add(save);
             actions.Controls.Add(cancel);
             root.Controls.Add(actions, 0, 1);
@@ -163,14 +181,15 @@ namespace TxTools.FenceBuilder
 
         private Button ColorField(TableLayoutPanel table, string label, Color value, Action<Color> setter)
         {
-            var button = new Button { Dock = DockStyle.Fill, BackColor = value, UseVisualStyleBackColor = false, AccessibleName = label };
+            var button = new FormUiKit.FlatColorButton { Dock = DockStyle.Fill, BgColor = value,
+                BorderColor = FormUiKit.Theme.BtnBorder, HoverColor = FormUiKit.Theme.BtnHover, AccessibleName = label };
             button.Click += (s, e) =>
             {
-                using (var picker = new ColorDialog { Color = button.BackColor, FullOpen = true })
-                    if (picker.ShowDialog(this) == DialogResult.OK) button.BackColor = picker.Color;
+                using (var picker = new ColorDialog { Color = button.BgColor, FullOpen = true })
+                    if (picker.ShowDialog(this) == DialogResult.OK) button.BgColor = picker.Color;
             };
             AddField(table, label, button);
-            _readControls.Add(() => setter(button.BackColor));
+            _readControls.Add(() => setter(button.BgColor));
             return button;
         }
     }

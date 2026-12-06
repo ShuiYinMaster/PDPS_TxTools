@@ -1,7 +1,9 @@
 using System;
 using System.Collections;
 using System.Collections.Generic;
+using System.Linq;
 using Tecnomatix.Engineering;
+using static TxTools.LineToSolid.RouteVectors;
 
 namespace TxTools.LineToSolid
 {
@@ -9,93 +11,108 @@ namespace TxTools.LineToSolid
     {
         private static readonly TxColor PathColor = new TxColor(42, 172, 232);
         private static readonly TxColor CursorColor = new TxColor(246, 171, 46);
-        private static readonly TxColor InvalidColor = new TxColor(230, 94, 62);
 
-        internal static bool Draw(TxManipulator preview, IReadOnlyList<GeometryPath> paths, GeometryParams parameters,
-            IEnumerable<TxVector> startPoints, TxVector cursor, LineSegment cursorSegment, bool showSections)
+        internal static string Draw(TxManipulator preview, IReadOnlyList<GeometryPath> paths, RouteOptions options,
+            IEnumerable<TxVector> startPoints, TxVector cursor, LineSegment cursorSegment)
         {
             preview.RemoveAllElements();
             var identity = new TxTransformation();
-            bool hasShortPipe = false;
+            int count = 0;
             foreach (var path in paths)
-            for (int i = 0; i < path.Segments.Count; i++)
+            foreach (var segment in path.Segments)
             {
-                var segment = path.Segments[i];
-                var color = ReferenceEquals(segment, cursorSegment) ? CursorColor : PathColor;
+                count++;
                 preview.AddElement(new TxManipulatorLineElementData(identity, segment.Start, segment.End)
                 {
-                    Color = color, Pickable = false
+                    Color = ReferenceEquals(segment, cursorSegment) ? CursorColor : PathColor, Pickable = false
                 });
-                if (!showSections) continue;
+            }
+            foreach (var point in startPoints) AddMarker(preview, point, PathColor);
+            if (cursor != null) AddMarker(preview, cursor, CursorColor);
 
-                path.GetNeighbors(i, out LineSegment previous, out LineSegment next);
-                if (parameters.Section == CrossSectionType.Rectangle)
+            string message = null;
+            int detail = options.Mode == RouteMode.Tray ? 1 : options.Pipes.PipeCount + (options.Mode == RouteMode.Both ? 1 : 0);
+            if ((long)count * detail > 160) message = "路径较多，当前显示中心线。";
+            else if (count > 0)
+            {
+                RouteLayout layout = null;
+                try { layout = RouteLayout.Plan(paths.Where(path => path.Segments.Count > 0).Select(path => path.ToRoute()), options); }
+                catch (InvalidOperationException ex) { message = ex.Message; }
+                if (layout != null) DrawSections(preview, layout, options);
+            }
+            preview.Display();
+            return message;
+        }
+
+        private static void DrawSections(TxManipulator preview, RouteLayout layout, RouteOptions options)
+        {
+            TxColor trayColor = RouteAppearance.Tray(options.Tray);
+            foreach (var tray in layout.Trays)
+            {
+                if (tray.Base.Length == 1)
                 {
-                    TxTransformation location = GeometryBuilder.PlaceBox(segment, next, parameters, out TxVector size);
-                    location.Translation = location.Transform(new TxVector(0, 0, size.Z / 2));
-                    preview.AddElement(new TxManipulatorBoxElementData(location, size)
+                    RoutePoint axis = tray.VerticalEnd - tray.Base[0];
+                    var location = new TxTransformation(Vector(tray.Base[0] + axis * 0.5), Vector(axis.Unit()));
+                    preview.AddElement(new TxManipulatorBoxElementData(location, new TxVector(tray.Width, tray.Height, axis.Length))
                     {
-                        Color = color, Pickable = false
+                        Color = trayColor, Pickable = false
                     });
                     continue;
                 }
-
-                int count = 0;
-                foreach (var run in GeometryBuilder.PlaceCylinders(segment, previous, next, parameters))
-                {
-                    AddTubeOutline(preview, run.Start, run.End, segment.Direction, parameters.Diameter / 2, color);
-                    count++;
-                }
-                if (count < parameters.PipeCount)
-                {
-                    hasShortPipe = true;
-                    preview.AddElement(new TxManipulatorLineElementData(identity, segment.Start, segment.End)
-                    {
-                        Color = InvalidColor, Pickable = false
-                    });
-                }
+                RoutePoint rise = RoutePoint.Up * tray.Height;
+                AddOutline(preview, tray.Base.Append(tray.Base[0]), trayColor);
+                AddOutline(preview, tray.Base.Append(tray.Base[0]).Select(point => point + rise), trayColor);
+                foreach (var point in tray.Base) AddOutline(preview, new[] { point, point + rise }, trayColor);
             }
 
-            double markerRadius = Math.Max(1, Math.Min(8, (parameters.Section == CrossSectionType.Rectangle
-                ? Math.Min(parameters.Width, parameters.Height) : parameters.Diameter) / 5));
-            foreach (var point in startPoints)
-                AddMarker(preview, point, markerRadius, PathColor);
-            if (cursor != null) AddMarker(preview, cursor, markerRadius, CursorColor);
-            preview.Display();
-            return hasShortPipe;
+            double radius = options.Pipes.Diameter / 2;
+            foreach (var pipe in layout.Pipes)
+            {
+                TxColor color = RouteAppearance.Pipe(pipe.PipeIndex);
+                DrawPipe(preview, pipe, radius, color);
+                if (pipe.Bend != null)
+                {
+                    var arc = Enumerable.Range(0, 17).Select(i => pipe.Bend.Sample(i / 16.0)).ToArray();
+                    AddOutline(preview, arc.Select(point => point + pipe.Bend.Normal * radius), color);
+                    AddOutline(preview, arc.Select(point => point - pipe.Bend.Normal * radius), color);
+                    AddOutline(preview, arc.Select(point => point + (point - pipe.Bend.Center).Unit() * radius), color);
+                    AddOutline(preview, arc.Select(point => point - (point - pipe.Bend.Center).Unit() * radius), color);
+                }
+            }
         }
 
-        private static void AddMarker(TxManipulator preview, TxVector point, double radius, TxColor color)
+        private static void DrawPipe(TxManipulator preview, PipeSection pipe, double radius, TxColor color)
         {
-            preview.AddElement(new TxManipulatorSphereElementData(new TxTransformation(point, new TxVector(0, 0, 1)), radius)
+            RoutePoint dir = (pipe.End - pipe.Start).Unit();
+            RoutePoint axis = Math.Abs(dir.Z) > 0.99 ? new RoutePoint(1, 0, 0) : RoutePoint.Up;
+            RoutePoint x = RoutePoint.Cross(axis, dir).Unit();
+            RoutePoint y = RoutePoint.Cross(dir, x).Unit();
+            var ring = Enumerable.Range(0, 17).Select(i =>
+            {
+                double angle = 2 * Math.PI * i / 16;
+                return x * (radius * Math.Cos(angle)) + y * (radius * Math.Sin(angle));
+            }).ToArray();
+            AddOutline(preview, ring.Select(point => pipe.Start + point), color);
+            AddOutline(preview, ring.Select(point => pipe.End + point), color);
+            for (int i = 0; i < 16; i += 4)
+                AddOutline(preview, new[] { pipe.Start + ring[i], pipe.End + ring[i] }, color);
+        }
+
+        private static void AddOutline(TxManipulator preview, IEnumerable<RoutePoint> points, TxColor color)
+        {
+            var vertices = new ArrayList(points.Select(Vector).ToArray());
+            preview.AddElement(new TxManipulatorPolylineElementData(new TxTransformation(), vertices)
             {
                 Color = color, Pickable = false
             });
         }
 
-        private static void AddTubeOutline(TxManipulator preview, TxVector start, TxVector end, TxVector direction,
-            double radius, TxColor color)
+        private static void AddMarker(TxManipulator preview, TxVector point, TxColor color)
         {
-            const int sides = 16;
-            var from = new TxTransformation(start, direction);
-            var to = new TxTransformation(end, direction);
-            var startRing = new ArrayList(sides + 1);
-            var endRing = new ArrayList(sides + 1);
-            var identity = new TxTransformation();
-            for (int i = 0; i < sides; i++)
+            preview.AddElement(new TxManipulatorSphereElementData(new TxTransformation(point, new TxVector(0, 0, 1)), 8)
             {
-                double angle = 2 * Math.PI * i / sides;
-                var radial = new TxVector(radius * Math.Cos(angle), radius * Math.Sin(angle), 0);
-                TxVector a = from.Transform(radial), b = to.Transform(radial);
-                startRing.Add(a);
-                endRing.Add(b);
-                if (i % (sides / 4) == 0)
-                    preview.AddElement(new TxManipulatorLineElementData(identity, a, b) { Color = color, Pickable = false });
-            }
-            startRing.Add(startRing[0]);
-            endRing.Add(endRing[0]);
-            preview.AddElement(new TxManipulatorPolylineElementData(identity, startRing) { Color = color, Pickable = false });
-            preview.AddElement(new TxManipulatorPolylineElementData(identity, endRing) { Color = color, Pickable = false });
+                Color = color, Pickable = false
+            });
         }
     }
 }

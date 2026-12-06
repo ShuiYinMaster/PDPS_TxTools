@@ -145,14 +145,14 @@ namespace TxTools.ProcessDesigner
 
         internal static async Task<DesignerImportPackage> BuildParts(CatiaImportSource source, StructureNode draft, string name,
             string systemRoot, string outputFolder, CancellationToken cancel, IProgress<string> progress,
-            IReadOnlyDictionary<string, string> folders = null)
+            IReadOnlyDictionary<string, string> folders = null, bool skipHidden = false)
         {
             string staging = null;
             using (var batch = new DesignerCadPackage(DesignerTree.Part, systemRoot, outputFolder, name, folders))
             {
                 try
                 {
-                    var conversion = CatiaImportSession.ForJtExport(source, draft);
+                    var conversion = CatiaImportSession.ForJtExport(source, draft, skipHidden);
                     var placements = new Dictionary<string, (double[] Position, double[] Rotation)>();
                     foreach (var instance in conversion.Items.Where(item => !item.Container))
                     {
@@ -168,7 +168,7 @@ namespace TxTools.ProcessDesigner
                     }
                     return await Task.Run(() =>
                     {
-                        batch.AddPart(draft, batch._root, batch._rootLayout, source, conversion, placements, cancel);
+                        batch.AddPart(draft, batch._root, batch._rootLayout, source, conversion, placements, skipHidden, cancel);
                         return batch.Save(cancel);
                     }, cancel);
                 }
@@ -176,52 +176,74 @@ namespace TxTools.ProcessDesigner
             }
         }
 
-        internal static DesignerImportPackage BuildResources(IReadOnlyList<(string File, string Name)> models, string name,
+        internal static async Task<DesignerImportPackage> BuildResources(IReadOnlyList<(string File, string Name)> models, string name,
             string systemRoot, string outputFolder, CancellationToken cancel, IProgress<string> progress,
-            IReadOnlyDictionary<string, string> folders = null, IReadOnlyDictionary<string, ResourcePrototype> types = null)
+            IReadOnlyDictionary<string, string> folders = null, IReadOnlyDictionary<string, ResourcePrototype> types = null,
+            bool skipHidden = false)
         {
             if (models.Count == 0) throw new InvalidOperationException("请添加资源模型。");
-            using (var batch = new DesignerCadPackage(DesignerTree.Resource, systemRoot, outputFolder, name, folders))
+            var converted = new (string Staging, string Jt, string[] Warnings, bool Hidden)[models.Count];
+            int completed = 0;
+            var progressGate = new object();
+            try
             {
-                for (int i = 0; i < models.Count; i++)
+                await CatiaImportSession.RunConversionBatchAsync(Enumerable.Range(0, models.Count).ToArray(),
+                    ResourceImportSession.ConversionParallelism, cancel, index =>
                 {
-                    cancel.ThrowIfCancellationRequested();
-                    var model = models[i];
+                    var model = models[index];
                     var label = StructureEngine.Clean(model.Name);
-                    string staging = TxToolsTemp.SessionDirectory("ProcessDesigner", "jt");
                     try
                     {
-                        progress.Report("转换资源 " + (i + 1) + "/" + models.Count + " · " + label);
+                        string staging = converted[index].Staging = TxToolsTemp.SessionDirectory("ProcessDesigner", "jt");
                         string jt = Path.Combine(staging, "model.jt");
-                        try
-                        {
-                            foreach (string warning in ResourceConversion.Convert(model.File, jt, staging, cancel))
-                                batch._warnings.Add(label + "：" + warning);
-                        }
-                        catch (OperationCanceledException) { throw; }
-                        catch (Exception error)
-                        {
-                            batch._warnings.Add("未生成 JT · " + label + "：" + error.GetBaseException().Message);
-                            batch._missingGeometry++;
-                            jt = null;
-                        }
+                        converted[index].Warnings = ResourceConversion.Convert(model.File, jt, staging, cancel, skipHidden);
+                        converted[index].Jt = jt;
+                    }
+                    catch (OperationCanceledException) { throw; }
+                    catch (HiddenResourceGeometryException error)
+                    {
+                        converted[index].Hidden = true;
+                        converted[index].Warnings = new[] { error.Message };
+                    }
+                    catch (Exception error)
+                    {
+                        converted[index].Warnings = new[] { "未生成 JT · " + error.GetBaseException().Message };
+                    }
+                    finally
+                    {
+                        lock (progressGate) progress.Report("转换资源 " + (++completed) + "/" + models.Count + " · " + label);
+                    }
+                });
+                cancel.ThrowIfCancellationRequested();
+                if (converted.All(result => result.Hidden)) throw new HiddenResourceGeometryException();
+                using (var batch = new DesignerCadPackage(DesignerTree.Resource, systemRoot, outputFolder, name, folders))
+                {
+                    for (int i = 0; i < models.Count; i++)
+                    {
+                        cancel.ThrowIfCancellationRequested();
+                        var model = models[i];
+                        var label = StructureEngine.Clean(model.Name);
+                        var result = converted[i];
+                        foreach (string warning in result.Warnings) batch._warnings.Add(label + "：" + warning);
+                        if (result.Hidden) continue;
+                        if (result.Jt == null) batch._missingGeometry++;
                         string type = types != null && types.TryGetValue(model.File, out var selected)
                             ? selected.Type : ResourcePrototype.BaseType;
-                        var prototype = batch.AddPrototype(model.File, label, jt, type);
+                        var prototype = batch.AddPrototype(model.File, label, result.Jt, type);
                         batch.AddInstance(label, prototype, (Zero, Zero), batch._root, batch._rootLayout);
                     }
-                    finally { ResourceConversion.DeleteWorkDirectory(staging); }
+                    return batch.Save(cancel);
                 }
-                return batch.Save(cancel);
             }
+            finally { foreach (var result in converted) ResourceConversion.DeleteWorkDirectory(result.Staging); }
         }
 
         private void AddPart(StructureNode node, XElement parent, XElement parentLayout, CatiaImportSource source,
             CatiaImportSession conversion, IReadOnlyDictionary<string, (double[] Position, double[] Rotation)> placements,
-            CancellationToken cancel)
+            bool skipHidden, CancellationToken cancel)
         {
             cancel.ThrowIfCancellationRequested();
-            if (!node.Include) return;
+            if (!node.Include || (skipHidden && source.IsHidden(node.Key))) return;
             if (node.IsContainer)
             {
                 if (!node.SkipLevel)
@@ -231,7 +253,7 @@ namespace TxTools.ProcessDesigner
                     parent = compound.Node;
                     parentLayout = compound.Layout;
                 }
-                foreach (var child in node.Children) AddPart(child, parent, parentLayout, source, conversion, placements, cancel);
+                foreach (var child in node.Children) AddPart(child, parent, parentLayout, source, conversion, placements, skipHidden, cancel);
             }
             else
             {

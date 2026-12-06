@@ -73,9 +73,9 @@ namespace TxTools.CatiaPartTree.Core
             string name = string.IsNullOrWhiteSpace(partNumber) ? instanceName : partNumber;
             return string.IsNullOrWhiteSpace(name) ? stem : CatiaLibraryDestination.FolderSegment(name);
         }
-        private static string GeometryIssue(ZipArchiveEntry entry, string name, string format, bool allowXmlGeometry)
+        private static (string Issue, bool XmlGeometry) GeometryStatus(ZipArchiveEntry entry, string name, string format, bool allowXmlGeometry)
         {
-            if (entry == null) return "3DXML 缺少包内几何：" + name;
+            if (entry == null) return ("3DXML 缺少包内几何：" + name, false);
             try
             {
                 var header = new byte[8];
@@ -86,14 +86,14 @@ namespace TxTools.CatiaPartTree.Core
                     if (offset == header.Length)
                     {
                         string magic = Encoding.ASCII.GetString(header);
-                        if (magic == "V5_CFV2\0" || magic == "V5_CFV3\0") return null;
+                        if (magic == "V5_CFV2\0" || magic == "V5_CFV3\0") return (null, false);
                     }
                 }
-                if (allowXmlGeometry && IsXmlRepresentation(name)) return null;
-                return "3DXML 表示格式非 CGR（" + format + "）：" + name;
+                if (allowXmlGeometry && IsXmlRepresentation(name)) return (null, true);
+                return ("3DXML 表示格式非 CGR（" + format + "）：" + name, false);
             }
             catch (Exception error) when (error is IOException || error is InvalidDataException || error is NotSupportedException)
-            { return "3DXML 几何无法读取：" + name + "；" + error.Message; }
+            { return ("3DXML 几何无法读取：" + name + "；" + error.Message, false); }
         }
         private static Frame12 LocalFrame(XElement instance)
         {
@@ -173,11 +173,19 @@ namespace TxTools.CatiaPartTree.Core
             using (var archive = new ZipArchive(file, ZipArchiveMode.Read))
             {
                 var entries = new Dictionary<string, ZipArchiveEntry>(StringComparer.OrdinalIgnoreCase);
+                var duplicates = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 foreach (var e in archive.Entries)
                 {
                     cancel.ThrowIfCancellationRequested();
                     string name = e.FullName.Replace('\\', '/');
-                    if (entries.ContainsKey(name)) throw new InvalidDataException("3DXML 包内文件名重复：" + name);
+                    // Some exporters append the same member twice. The first copy
+                    // is used; the duplicate is reported as a file warning instead
+                    // of rejecting the whole package.
+                    if (entries.ContainsKey(name))
+                    {
+                        duplicates.Add(name);
+                        continue;
+                    }
                     entries.Add(name, e);
                 }
                 ZipArchiveEntry manifest;
@@ -211,7 +219,9 @@ namespace TxTools.CatiaPartTree.Core
                 if (!references.ContainsKey(rootId)) throw new InvalidDataException("3DXML 根引用不存在：" + rootId);
                 var hiddenOccurrences = readVisibility ? HiddenOccurrences(model, rootFile, rootId) : null;
                 var source = new CatiaImportSource { DocumentPath = path };
-                var issues = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                foreach (string duplicate in duplicates)
+                    source.Warnings.Add("3DXML 包内文件名重复，已使用第一个：" + duplicate);
+                var geometryStatus = new Dictionary<string, (string Issue, bool XmlGeometry)>(StringComparer.OrdinalIgnoreCase);
                 int count = 0;
                 StructureNode Expand(string id, string instanceName, string instancePath, Frame12 frame, HashSet<string> ancestors, bool parentHidden)
                 {
@@ -226,6 +236,7 @@ namespace TxTools.CatiaPartTree.Core
                         SourceName = instanceName ?? (string)reference.Attribute("name") ?? id,
                         PartNumber = partNumber,
                         IsContainer = children[id].Count > 0 || geometry[id].Count != 1 };
+                    if (hidden && node.IsContainer) source.HiddenContainers.Add(node.Key);
                     // Geometry owned by an assembly becomes a separate part beneath it.
                     // This preserves both its own representation and its child products.
                     var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -236,10 +247,10 @@ namespace TxTools.CatiaPartTree.Core
                         var representation = representations[Link(repInstance, "IsInstanceOf")];
                         string member = EntryName((string)representation.Attribute("associatedFile"));
                         entries.TryGetValue(member, out var entry);
-                        if (!issues.TryGetValue(member, out string issue))
+                        if (!geometryStatus.TryGetValue(member, out var status))
                         {
-                            issue = GeometryIssue(entry, member, (string)representation.Attribute("format"), allowXmlGeometry);
-                            issues.Add(member, issue);
+                            status = GeometryStatus(entry, member, (string)representation.Attribute("format"), allowXmlGeometry);
+                            geometryStatus.Add(member, status);
                         }
                         var partNode = node;
                         string partPath = instancePath;
@@ -253,7 +264,8 @@ namespace TxTools.CatiaPartTree.Core
                             node.Add(partNode);
                         }
                         source.Parts.Add(partNode.Key, new CatiaSourcePart { File = path, Frame = frame.ThenChild(LocalFrame(repInstance)).Components,
-                            ReferenceId = id, InstancePath = partPath, GeometryEntries = new[] { entry?.FullName ?? member }, ConversionIssue = issue,
+                            ReferenceId = id, InstancePath = partPath, GeometryEntries = new[] { entry?.FullName ?? member },
+                            ConversionIssue = status.Issue, XmlGeometry = status.XmlGeometry,
                             Hidden = hidden || hiddenOccurrences?.Contains(instancePath + "/" + Id(repInstance)) == true });
                     }
                     foreach (var child in children[id])

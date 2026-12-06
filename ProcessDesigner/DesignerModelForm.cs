@@ -32,6 +32,7 @@ namespace TxTools.ProcessDesigner
         private readonly TextBox _cojtFolder = new TextBox { Dock = DockStyle.Fill };
         private readonly CheckBox _documentFolder = FormUiKit.MkCheckBox("以来源文档名建子文件夹", true);
         private readonly CheckBox _geometry = FormUiKit.MkCheckBox("导入零件几何", true);
+        private readonly CheckBox _skipHidden = FormUiKit.MkCheckBox("跳过隐藏几何体（3DXML / STEP）", true);
         private readonly CheckBox _keepRoot = FormUiKit.MkCheckBox("保留来源根层", false);
         private readonly Label _status = WorkflowUi.Label("");
         private readonly FlowLayoutPanel _sourceActions = WorkflowUi.Bar(), _options = WorkflowUi.Bar();
@@ -90,6 +91,15 @@ namespace TxTools.ProcessDesigner
 
             _options.Controls.Add(WorkflowUi.Label(parts ? "复合零件名称" : "复合资源名称"));
             _options.Controls.Add(_name);
+            _options.Controls.Add(_skipHidden);
+            _skipHidden.CheckedChanged += (sender, args) =>
+            {
+                if (!_parts || _source == null) return;
+                foreach (var node in WorkflowUi.Nodes(_structure.Nodes))
+                    node.ForeColor = _skipHidden.Checked && _source.IsHidden(((StructureNode)node.Tag).Key)
+                        ? SystemColors.GrayText : SystemColors.WindowText;
+                RefreshFolderPreview();
+            };
             if (parts) ConfigureParts();
             else ConfigureResources();
             Shown += (sender, args) =>
@@ -158,11 +168,12 @@ namespace TxTools.ProcessDesigner
                         _ = ReadParts(() => RunSta(() => CatiaImportSource.ReadProductFile(path)));
                         return true;
                     case ".3dxml":
-                        _ = ReadParts(() => Task.Run(() => ThreeDXmlSource.Read(path, _work.Token, allowXmlGeometry: true), _work.Token));
+                        _ = ReadParts(() => Task.Run(() => ThreeDXmlSource.Read(path, _work.Token, allowXmlGeometry: true,
+                            readVisibility: true), _work.Token));
                         return true;
                     case ".step":
                     case ".stp":
-                        _ = ReadParts(() => Task.Run(() => StepSource.Read(path, _work.Token), _work.Token));
+                        _ = ReadParts(() => Task.Run(() => StepSource.Read(path, _work.Token, readVisibility: true), _work.Token));
                         return true;
                 }
             }
@@ -445,7 +456,8 @@ namespace TxTools.ProcessDesigner
             string icon = source.IsContainer ? "container" : "part";
             var node = new TreeNode(source.Label)
             {
-                Tag = source, Checked = true, ToolTipText = PartTip(source), ImageKey = icon, SelectedImageKey = icon
+                Tag = source, Checked = true, ToolTipText = PartTip(source), ImageKey = icon, SelectedImageKey = icon,
+                ForeColor = _skipHidden.Checked && _source.IsHidden(source.Key) ? SystemColors.GrayText : SystemColors.WindowText
             };
             foreach (var child in source.Children) node.Nodes.Add(Preview(child));
             return node;
@@ -460,7 +472,7 @@ namespace TxTools.ProcessDesigner
                 else if (_source.GeometryIssues.TryGetValue(part.File, out var error)) issue = error;
                 issue += (issue.Length == 0 ? "" : Environment.NewLine) + "COJT · " + FolderFor(part.AssetKey);
             }
-            return issue;
+            return _source.IsHidden(source.Key) ? "来源标记为隐藏。" + Environment.NewLine + issue : issue;
         }
 
         private static StructureNode Draft(TreeNode visual)
@@ -483,6 +495,7 @@ namespace TxTools.ProcessDesigner
                 var folders = _assignedFolders.ToDictionary(pair => pair.Key, pair => (string)pair.Value.Tag, StringComparer.OrdinalIgnoreCase);
                 var progress = new Progress<string>(message => { if (_work != null) _status.Text = message; });
                 var token = _work.Token;
+                bool skipHidden = _skipHidden.Checked;
                 DesignerImportPackage package;
                 _status.Text = "正在准备 eBOP 数据…";
                 if (_parts)
@@ -492,14 +505,16 @@ namespace TxTools.ProcessDesigner
                     draft.SkipLevel = !_keepRoot.Checked;
                     if (outputFolder != null && _documentFolder.Checked)
                         outputFolder = CatiaLibraryDestination.DocumentFolder(outputFolder, source.DocumentPath);
-                    package = await DesignerCadPackage.BuildParts(source, draft, name, systemRoot, outputFolder, token, progress, folders);
+                    package = await DesignerCadPackage.BuildParts(source, draft, name, systemRoot, outputFolder, token, progress, folders,
+                        skipHidden);
                 }
                 else
                 {
                     var files = _files.Items.Cast<ListViewItem>().Select(item => (File: (string)item.Tag, Name: item.Text)).ToArray();
                     var types = files.ToDictionary(item => item.File,
                         item => _resourceTypes.TryGetValue(item.File, out var type) ? type : DefaultPrototype, StringComparer.OrdinalIgnoreCase);
-                    package = await Task.Run(() => DesignerCadPackage.BuildResources(files, name, systemRoot, outputFolder, token, progress, folders, types), token);
+                    package = await Task.Run(() => DesignerCadPackage.BuildResources(files, name, systemRoot, outputFolder, token,
+                        progress, folders, types, skipHidden), token);
                 }
                 _folderEdits.RefreshMaterialized();
                 var dialog = new DesignerImportDialog(package, systemRoot);

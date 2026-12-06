@@ -19,7 +19,7 @@ namespace TxTools.LineToSolid
 
         private const double MinimumSegmentLength = 0.001;
         private readonly List<DrawnPath> _draft = new List<DrawnPath>();
-        private readonly Timer _sceneTimer = new Timer { Interval = 80 };
+        private readonly Timer _sceneTimer = new Timer { Interval = 50 };
         private DrawnPath _activePath;
         private TxDocument _sceneDocument;
         private long _sceneGeneration;
@@ -32,6 +32,7 @@ namespace TxTools.LineToSolid
         private TxManipulator _preview;
         private IDisposable _escape;
         private TxFrameEditBoxCtrl _drawingFrame;
+        private Label _drawingFrameLabel;
         private CheckBox _snap, _orthogonal;
         private Button _start, _undoNode, _break, _closePath, _finish, _clear;
         private Label _drawingStatus;
@@ -47,7 +48,8 @@ namespace TxTools.LineToSolid
             };
             PluginUiPolicy.AllowListScrolling(layout);
             layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
-            AddDrawingRow(layout, new Label { Text = "空白处落点标高（默认世界 Z = 0）", AutoSize = true });
+            _drawingFrameLabel = new Label { Text = "空白处落点标高（默认世界 Z = 0）", AutoSize = true };
+            AddDrawingRow(layout, _drawingFrameLabel);
             _drawingFrame = new TxFrameEditBoxCtrl
             {
                 Dock = DockStyle.Top, Height = 28, Font = FormUiKit.BaseFont,
@@ -73,10 +75,11 @@ namespace TxTools.LineToSolid
             _break = NewActionButton("断开另起", BreakPath);
             _closePath = NewActionButton("闭合路径", ToggleClosed);
             _finish = NewActionButton("完成绘制", FinishDrawing);
-            _clear = NewActionButton("清空草稿", () => { ResetPaths(); DrawingChanged(); });
+            _clear = NewActionButton("清空草稿", ClearRouteDraft);
             actions.Controls.AddRange(new Control[] { _start, _undoNode, _break, _closePath, _finish, _clear });
             AddDrawingRow(layout, actions);
 
+            BuildRouteEditingRows(layout);
             _drawingStatus = NewStatusLabel(92);
             AddDrawingRow(layout, _drawingStatus);
             _drawingPage.Controls.Add(layout);
@@ -117,6 +120,7 @@ namespace TxTools.LineToSolid
         private void OnSourceChanged(object sender, EventArgs e)
         {
             if (_drawingActive) FinishDrawing();
+            StopViewportEditor();
             RemovePreview();
             _previewMessage = null;
             _previewDirty = true;
@@ -128,7 +132,9 @@ namespace TxTools.LineToSolid
         private void UpdatePickerAvailability()
         {
             PickFocus.SetSuspended(_featureGrid, DrawingTabSelected || _building);
-            PickFocus.SetSuspended(_drawingFrame, !DrawingTabSelected || _drawingActive || _building || _draft.Count > 0);
+            bool suspended = !DrawingTabSelected || _drawingActive || _viewportEditing || _building || _draft.Count > 0;
+            PickFocus.SetSuspended(_drawingFrame, suspended);
+            PickFocus.SetSuspended(_savedResource, suspended);
         }
 
         private bool EnsureCurrentScene()
@@ -143,6 +149,7 @@ namespace TxTools.LineToSolid
             catch (Exception ex)
             {
                 StopDrawing();
+                StopViewportEditor();
                 _drawingMessage = "无法访问当前 PS 工程。" + ex.Message;
                 _buildStatus.Text = _drawingMessage;
                 UpdatePickerAvailability();
@@ -154,7 +161,7 @@ namespace TxTools.LineToSolid
                 return _sceneDocument != null;
 
             bool switched = _sceneKnown;
-            ResetPaths();
+            ClearRouteDraft();
             _sceneDocument = document;
             _sceneGeneration = generation;
             _sceneKnown = true;
@@ -164,10 +171,12 @@ namespace TxTools.LineToSolid
                 _featurePaths.Clear();
                 _featureSummary = null;
                 _lastBatch = null;
+                _lastGeneratedOwnerId = null;
                 _frameInvalid = false;
                 try
                 {
                     _featureGrid.Objects = new TxObjectList();
+                    _savedResource.Object = null;
                     _drawingFrame.SetLocation(new TxTransformation());
                 }
                 catch (Exception ex) { Log("[工程切换] " + ex.Message); }
@@ -187,20 +196,20 @@ namespace TxTools.LineToSolid
             if (_building || _drawingActive || !EnsureCurrentScene()) return;
             try
             {
+                if (_viewportEditing && _selectedHandle.HasValue)
+                {
+                    DrawnPath path = _draft[_selectedHandle.Value.PathIndex];
+                    _activePath = path.Closed ? null : path;
+                }
+                StopViewportEditor();
+                _selectedHandle = null;
+                _editHistory.Clear();
                 if (_draft.Count == 0)
                     _drawingZ = _drawingFrame.GetLocation()?.Translation.Z ?? 0;
                 if (!ViewportDrawing.IsFinite(_drawingZ) || (_frameInvalid && _draft.Count == 0))
                     throw new InvalidOperationException("请重新拾取有效的参考坐标系。");
-                _viewer = GetViewer() ?? throw new InvalidOperationException("当前工程的三维视口不可用。");
-                if (!ViewportDrawing.TryBegin(this))
-                    throw new InvalidOperationException("请先完成另一个工具中的视口绘制。");
+                CaptureViewport();
                 _drawingActive = true;
-                UpdatePickerAvailability();
-                _escape = PickFocus.ListenForHostEscape(this, HandleEscape);
-                TxGraphicViewer.MouseMove += OnViewerMove;
-                TxGraphicViewer.MouseDown += OnViewerDown;
-                TxGraphicViewer.MouseUp += OnViewerUp;
-                TxGraphicViewer.MouseDoubleClick += OnViewerDoubleClick;
                 DrawingChanged();
             }
             catch (Exception ex)
@@ -214,6 +223,31 @@ namespace TxTools.LineToSolid
         {
             if (!_drawingActive) return;
             _drawingActive = false;
+            ReleaseViewport();
+        }
+
+        private void CaptureViewport()
+        {
+            _viewer = GetViewer() ?? throw new InvalidOperationException("当前工程的三维视口不可用。");
+            if (!ViewportDrawing.TryBegin(this))
+                throw new InvalidOperationException("请先完成另一个工具中的视口绘制。");
+            try
+            {
+                _escape = PickFocus.ListenForHostEscape(this, HandleEscape);
+                TxGraphicViewer.MouseMove += OnViewerMove;
+                TxGraphicViewer.MouseDown += OnViewerDown;
+                TxGraphicViewer.MouseUp += OnViewerUp;
+                TxGraphicViewer.MouseDoubleClick += OnViewerDoubleClick;
+            }
+            catch
+            {
+                ReleaseViewport();
+                throw;
+            }
+        }
+
+        private void ReleaseViewport()
+        {
             TxGraphicViewer.MouseMove -= OnViewerMove;
             TxGraphicViewer.MouseDown -= OnViewerDown;
             TxGraphicViewer.MouseUp -= OnViewerUp;
@@ -231,6 +265,7 @@ namespace TxTools.LineToSolid
             DiscardSinglePoint();
             StopDrawing();
             DrawingChanged();
+            StartViewportEditor();
         }
 
         private void BreakPath()
@@ -251,7 +286,10 @@ namespace TxTools.LineToSolid
         private void ResetPaths()
         {
             StopDrawing();
+            StopViewportEditor();
             RemovePreview();
+            _selectedHandle = null;
+            _editHistory.Clear();
             _draft.Clear();
             _activePath = null;
             _drawnPathCount = _drawnSegmentCount = 0;
@@ -262,6 +300,8 @@ namespace TxTools.LineToSolid
 
         private void UndoNode()
         {
+            _selectedHandle = null;
+            _editHistory.Clear();
             var path = _activePath ?? _draft.LastOrDefault();
             if (path == null) return;
             path.Closed = false;
@@ -279,6 +319,8 @@ namespace TxTools.LineToSolid
         {
             var path = _activePath ?? _draft.LastOrDefault();
             if (path == null || path.Nodes.Count < 3) return;
+            _selectedHandle = null;
+            _editHistory.Clear();
             if (!path.Closed && !UsableSegment(path.Nodes.Last(), path.Nodes[0]))
             {
                 if (path.Nodes.Count == 3)
@@ -302,7 +344,7 @@ namespace TxTools.LineToSolid
 
         private bool InDrawingViewer()
         {
-            if (InvokeRequired || !_drawingActive || !DrawingTabSelected || !EnsureCurrentScene()) return false;
+            if (InvokeRequired || !(_drawingActive || _viewportEditing) || !DrawingTabSelected || !EnsureCurrentScene()) return false;
             var viewer = GetViewer();
             if (viewer == null) return false;
             if (_viewer == null || viewer.InstanceIndex != _viewer.InstanceIndex)
@@ -310,6 +352,9 @@ namespace TxTools.LineToSolid
                 _viewer = viewer;
                 _cursorPixel = null;
                 _pressed = false;
+                EndRouteDrag(cancel: true);
+                _hoverHandle = null;
+                _overlayDirty = true;
             }
             return true;
         }
@@ -319,6 +364,18 @@ namespace TxTools.LineToSolid
             if (!InDrawingViewer()) return;
             bool navigating = (Control.MouseButtons & (MouseButtons.Middle | MouseButtons.Right)) != MouseButtons.None;
             Point? pixel = !navigating && Control.ModifierKeys == Keys.None ? new Point(e.X, e.Y) : (Point?)null;
+            if (_viewportEditing)
+            {
+                if (_drag != null && !pixel.HasValue) EndRouteDrag(cancel: true);
+                if (_drag != null) e.Handled = true;
+                _editPixel = pixel;
+                if (!pixel.HasValue && _hoverHandle.HasValue)
+                {
+                    _hoverHandle = null;
+                    _overlayDirty = true;
+                }
+                return;
+            }
             if (_cursorPixel == pixel) return;
             _cursorPixel = pixel;
             _drawingMessage = null;
@@ -328,6 +385,11 @@ namespace TxTools.LineToSolid
         private void OnViewerDown(object sender, TxGraphicViewer_MouseEventArgs e)
         {
             if (e.Button != MouseButtons.Left || Control.ModifierKeys != Keys.None || !InDrawingViewer()) return;
+            if (_viewportEditing)
+            {
+                if (EditMouseDown(new Point(e.X, e.Y))) e.Handled = _pressed = true;
+                return;
+            }
             e.Handled = _pressed = true;
             _cursorPixel = null;
             try
@@ -359,11 +421,16 @@ namespace TxTools.LineToSolid
             if (e.Button != MouseButtons.Left || !_pressed || InvokeRequired) return;
             _pressed = false;
             e.Handled = true;
+            if (_viewportEditing)
+            {
+                if (InDrawingViewer() && _drag != null) DragTo(new Point(e.X, e.Y));
+                EndRouteDrag(cancel: false);
+            }
         }
 
         private void OnViewerDoubleClick(object sender, TxGraphicViewer_MouseEventArgs e)
         {
-            if (e.Button != MouseButtons.Left || Control.ModifierKeys != Keys.None ||
+            if (!_drawingActive || e.Button != MouseButtons.Left || Control.ModifierKeys != Keys.None ||
                 _activePath == null || _activePath.Nodes.Count < 2 || !InDrawingViewer()) return;
             e.Handled = true;
             FinishDrawing();
@@ -371,6 +438,13 @@ namespace TxTools.LineToSolid
 
         private bool HandleEscape()
         {
+            if (_viewportEditing)
+            {
+                if (_drag != null) EndRouteDrag(cancel: true);
+                else if (_selectedHandle.HasValue) SelectHandle(null);
+                else return false;
+                return true;
+            }
             if (!_drawingActive || !EnsureCurrentScene()) return false;
             BreakPath();
             return true;
@@ -378,6 +452,19 @@ namespace TxTools.LineToSolid
 
         protected override bool ProcessCmdKey(ref Message msg, Keys keyData) =>
             (keyData == Keys.Escape && HandleEscape()) || base.ProcessCmdKey(ref msg, keyData);
+
+        protected override bool ProcessDialogKey(Keys keyData) =>
+            (keyData == Keys.Escape && HandleEscape()) || base.ProcessDialogKey(keyData);
+
+        protected override void OnKeyDown(KeyEventArgs e)
+        {
+            if (e.KeyData == Keys.Escape && HandleEscape())
+            {
+                e.Handled = e.SuppressKeyPress = true;
+                return;
+            }
+            base.OnKeyDown(e);
+        }
 
         private TxVector DrawingPoint(Point pixel)
         {
@@ -423,8 +510,13 @@ namespace TxTools.LineToSolid
             if (_building || !EnsureCurrentScene()) return;
             try
             {
+                bool edited = UpdateEditOverlay();
                 if (!DrawingTabSelected && _featuresDirty) RefreshSegmentInfo();
-                if (!_previewDirty) return;
+                if (!_previewDirty)
+                {
+                    if (edited) (GetViewer() ?? _viewer)?.Refresh();
+                    return;
+                }
                 _previewDirty = false;
                 _previewMessage = null;
                 TxVector cursor = DrawingTabSelected && _drawingActive && _cursorPixel.HasValue
@@ -437,19 +529,13 @@ namespace TxTools.LineToSolid
                     RemovePreview();
                     return;
                 }
-                var parameters = CollectParams();
-                bool circle = parameters.Section == CrossSectionType.Circle;
-                bool detailed = (long)segments * (circle ? parameters.PipeCount : 1) <= 160;
                 if (_preview == null)
                     _preview = _sceneDocument.PhysicalRoot.CreateManipulator(
                         new TxManipulatorCreationData("TxTools 线槽、水管预览", new TxTransformation()));
-                IEnumerable<TxVector> startPoints = DrawingTabSelected
+                IEnumerable<TxVector> startPoints = DrawingTabSelected && !_viewportEditing
                     ? _draft.Select(path => path.Nodes[0]) : Enumerable.Empty<TxVector>();
-                bool shortPipe = GeometryPreview.Draw(_preview, paths, parameters, startPoints, cursor, cursorSegment, detailed);
+                _previewMessage = GeometryPreview.Draw(_preview, paths, CollectOptions(), startPoints, cursor, cursorSegment);
                 (GetViewer() ?? _viewer)?.Refresh();
-                if (!detailed) _previewMessage = "路径较多，当前显示中心线。";
-                else if (shortPipe) _previewMessage = "红色段偏短，可减小拐弯半径或调整路径。";
-                else if (circle && parameters.RoundCornerForCylinder) _previewMessage = "预览显示直管，拐角过渡在生成时创建。";
             }
             catch (Exception ex)
             {
@@ -484,33 +570,50 @@ namespace TxTools.LineToSolid
 
         private void UpdateWorkflowControls()
         {
+            if (_btnBuild == null || _routeMode == null) return;
             bool hasScene = _sceneDocument != null;
             bool drawing = DrawingTabSelected;
             bool hasDraft = _draft.Count > 0;
             var last = _activePath ?? _draft.LastOrDefault();
             _drawingFrame.Enabled = hasScene && !_building && !_drawingActive && !hasDraft;
-            _start.Enabled = hasScene && !_building && !_drawingActive && (!_frameInvalid || hasDraft);
+            _drawingFrameLabel.Visible = _drawingFrame.Visible = !hasDraft && !_viewportEditing;
+            _start.Enabled = hasScene && !_building && !_drawingActive && _drag == null && (!_frameInvalid || hasDraft);
             _start.Text = !hasDraft ? "开始绘制" : _activePath == null ? "绘制新路径" : "继续绘制";
+            _undoNode.Visible = _break.Visible = _closePath.Visible = _finish.Visible = !_viewportEditing;
             _undoNode.Enabled = !_building && hasDraft;
             _break.Enabled = !_building && _drawingActive && _activePath != null;
             _closePath.Enabled = !_building && last?.Nodes.Count >= 3;
             _closePath.Text = last?.Closed == true ? "打开闭环" : "闭合路径";
             _finish.Enabled = _drawingActive;
-            _clear.Enabled = !_building && (_drawingActive || hasDraft);
+            _clear.Text = _editingRoute == null ? "清空草稿" : "退出编辑";
+            _clear.Enabled = !_building && _drag == null && (_drawingActive || hasDraft || _editingRoute != null);
+            _resourceRow.Visible = !hasDraft && !_drawingActive && _editingRoute == null;
+            _savedResource.Enabled = _loadRoute.Enabled = hasScene && !_building && !_drawingActive && !hasDraft && _editingRoute == null;
+            _editTargetRow.Visible = _editingRoute?.Options.Mode == RouteMode.Both;
+            _editTarget.Enabled = !_building && !_drawingActive && _drag == null;
+            _editPoints.Visible = _drawnSegmentCount > 0 && !_drawingActive;
+            _editPoints.Text = _viewportEditing ? "暂停视口编辑" : "编辑路线";
+            _editPoints.Enabled = hasScene && !_building && !_drawingActive && _drag == null && _drawnSegmentCount > 0;
             _btnRefresh.Visible = !drawing;
             _btnRefresh.Enabled = hasScene && !_building;
-            _btnBuild.Text = _tabs.SelectedTab == _tabCyl ? "生成水管" : "生成线槽";
-            _btnBuild.Enabled = hasScene && !_building && !_drawingActive &&
+            _btnBuild.Text = _editingRoute != null ? "更新" + EditTargetName
+                : SelectedMode == RouteMode.Tray ? "生成线槽"
+                : SelectedMode == RouteMode.Pipes ? "生成水管" : "生成线槽和水管";
+            _btnBuild.Enabled = hasScene && !_building && !_drawingActive && _drag == null &&
                 (drawing ? _drawnSegmentCount > 0 : _featurePaths.Count > 0);
-            _btnCleanup.Enabled = hasScene && !_building && !_drawingActive && _lastBatch?.Count > 0;
+            _btnCleanup.Enabled = hasScene && !_building && !_drawingActive && _drag == null && _editingRoute == null && _lastBatch?.Count > 0;
             _sourceTabs.Enabled = !_building;
             _tabs.Enabled = !_building;
+            _generationModeRow.Visible = _editingRoute == null;
+            _routeMode.Enabled = !_building;
 
             string instruction = _drawingMessage ?? (!hasScene ? "请先打开 PS 工程。"
                 : _drawingActive
                     ? (_activePath == null ? "在当前 PS 三维视口左键选择起点。"
                         : "继续在视口左键落点。Esc 断开另起，双击或点击「完成绘制」结束。")
-                    : _drawnSegmentCount > 0 ? "确认路径和截面后生成，也可继续绘制。"
+                    : _viewportEditing ? "在视口拖动节点或线段。点击选中后可输入精确数值，Esc 可取消拖动。"
+                    : _editingRoute != null ? $"可继续编辑或更新{EditTargetName}。"
+                    : _drawnSegmentCount > 0 ? "确认路径和截面后生成，也可继续绘制或编辑路线。"
                     : _frameInvalid ? "请在当前 PS 工程重新拾取参考坐标系。"
                     : "可在当前 PS 工程拾取参考标高，然后点击「开始绘制」。");
             string counts = hasDraft ? $"\n{_drawnPathCount} 条有效路径 · {_draft.Sum(path => path.Nodes.Count)} 个节点 · {_drawnLength:F1} mm" : "";
@@ -518,6 +621,7 @@ namespace TxTools.LineToSolid
             _drawingStatus.Text = instruction + counts + (drawing ? preview : "");
             _lblSegInfo.Text = (hasScene ? _featureSummary ?? "在当前 PS 工程用列表拾取曲线。" : "请先打开 PS 工程。")
                 + (drawing ? "" : preview);
+            UpdateSelectionControls();
         }
     }
 }

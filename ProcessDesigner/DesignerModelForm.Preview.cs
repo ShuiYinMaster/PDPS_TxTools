@@ -106,6 +106,7 @@ namespace TxTools.ProcessDesigner
         {
             if (!node.Checked) return;
             var source = (StructureNode)node.Tag;
+            if (_skipHidden.Checked && _source.IsHidden(source.Key)) return;
             if (_source.Parts.TryGetValue(source.Key, out var part) && shown.Add(part.AssetKey))
                 AddPlacement(part.AssetKey, string.IsNullOrWhiteSpace(source.PartNumber) ? StructureEngine.Clean(node.Text) : source.PartNumber,
                     "part", part.File);

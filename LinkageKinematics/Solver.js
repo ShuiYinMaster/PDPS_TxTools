@@ -236,7 +236,7 @@
   const isDrive = member => DRIVE_TYPES.includes(member.type);
   const namePattern = /^[A-Za-z_][A-Za-z_0-9]*$/;
 
-  function validate(model) {
+  function validate(model, { draft = false } = {}) {
     const { nodes, members, outputs } = model;
     if (!Array.isArray(nodes) || !Array.isArray(members) || !Array.isArray(outputs)) {
       throw new Error("工程需要 nodes、members、outputs 三个列表。");
@@ -276,7 +276,7 @@
           !["rotary", "linear"].includes(member.type) || byMember.get(member.ref).type === "linear")) {
         throw new Error("杆件 " + member.name + " 的方向参考无效。");
       }
-      if (isDrive(member)) {
+      if (!draft && isDrive(member)) {
         if (member.gain === 0) throw new Error("驱动 " + member.driver + " 的传动倍率不能为零。");
         checkJointName(member.driver);
       }

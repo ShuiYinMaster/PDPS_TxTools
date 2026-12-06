@@ -14,6 +14,8 @@
 2. 在 Process Designer 打开 eMServer 工程。零件和资源使用 **导入当前工程**，插件先提交库原型，确认后再提交项目结构。焊点使用 **导入到 MfgLibrary**。无法生成 JT 的实例保留在结构中，可在 **转换提示** 查看原因。
 3. 提交后自动核对目标库、复合对象位置和实例的原型关联。使用 **核对入库结果** 可重新查询。签出、导入权限和签入按项目流程处理。
 
+零件和资源均默认勾选 **跳过隐藏几何体（3DXML / STEP）**，与 Process Simulate 使用相同的源文件可见性规则。取消勾选可保留隐藏几何，未记录可见性的几何照常导入。资源按 CPU 逻辑处理器数量并行转换，再按来源列表顺序准备 COJT 和 eBOP 导入数据。
+
 ## SDK 接入
 
 插件使用 `IEmpProjectManager.GetCurrentProject` 取得当前工程，在其规划树中解析目标库。原型和结构各自生成 EmpXML，通过 `IEmpImportCollection` 分别提交到目标库和工程根节点。零件和资源分别使用 `PmCompoundPart` / `PmPartInstance`、`PmCompoundResource` / `PmToolInstance`。实例按外部 ID 引用库原型，已生成 JT 的原型关联几何表示。零件的刚性位姿沿用来源装配坐标。焊点用 `PmWeldPoint` 表达名称和坐标，零件关联和焊接操作可在 Process Designer 的工艺流程中配置。

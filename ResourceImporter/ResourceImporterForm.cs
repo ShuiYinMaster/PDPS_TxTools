@@ -42,7 +42,7 @@ namespace TxTools.ResourceImporter
         };
         private readonly ToolStripControlHost _searchHost;
         private List<ResourceFolderMatch> _folderMatches = new List<ResourceFolderMatch>();
-        private readonly CheckBox _skipHidden = FormUiKit.MkCheckBox("跳过隐藏几何体（3DXML / STEP）");
+        private readonly CheckBox _skipHidden = FormUiKit.MkCheckBox("跳过隐藏几何体（3DXML / STEP）", true);
         private readonly Label _status = new Label { AutoSize = true, Anchor = AnchorStyles.Left };
         private readonly ProgressBar _progressBar = new ProgressBar
         {
@@ -543,6 +543,7 @@ namespace TxTools.ResourceImporter
                 placementNode.ImageKey = placementNode.SelectedImageKey = row.ImageKey;
             string result = item.Imported ? (item.Warnings.Length == 0 ? " · 已导入" : " · 已导入（有转换提示）") :
                 item.SceneWriteAttempted ? " · 核对场景" :
+                item.SkippedHidden ? " · 已跳过（隐藏）" :
                 item.Error == null ? "" : " · 失败";
             row.SubItems[1].Text = (item.Prototype?.Label ?? "请选择原型") + result;
             row.ToolTipText = item.File + "\nCOJT：" + (item.Package ?? item.Folder ?? "待指定") +
@@ -720,11 +721,13 @@ namespace TxTools.ResourceImporter
                 foreach (var row in rows) RefreshRow(row);
                 int imported = items.Count(item => item.Imported);
                 int partial = items.Count(item => item.Imported && item.Warnings.Length != 0);
-                int failed = items.Count(item => !item.SceneWriteAttempted && item.Error != null);
+                int skippedHidden = items.Count(item => item.SkippedHidden);
+                int failed = items.Count(item => !item.SceneWriteAttempted && !item.SkippedHidden && item.Error != null);
                 int review = items.Count(item => item.SceneWriteAttempted && !item.Imported);
                 SetStatus((stop == null ? "" : stop + " · ") + "已导入 " + imported + " · 失败 " + failed +
                     " · 待核对 " + review + (partial == 0 ? "" : " · " + partial + " 个文件有转换提示") +
-                    (failed + review + partial == 0 ? "" : "（悬停文件查看原因）"));
+                    (skippedHidden == 0 ? "" : " · 已跳过 " + skippedHidden + " 个全隐藏文件") +
+                    (failed + review + partial + skippedHidden == 0 ? "" : "（悬停文件查看原因）"));
             }
         }
 

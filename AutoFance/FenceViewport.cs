@@ -7,7 +7,9 @@ namespace TxTools.FenceBuilder
     internal static class FenceViewport
     {
         internal static void Draw(TxManipulator preview, IReadOnlyList<BaseSegmentChain> chains, FenceLayout layout,
-            FenceParameters parameters, IEnumerable<TxVector> firstNodes, BaseSegment invalidSegment)
+            FenceParameters parameters, IEnumerable<TxVector> firstNodes, BaseSegment invalidSegment,
+            FenceSceneBaseline existing = null, IReadOnlyList<TxSolid> removed = null, bool showAddedLinks = false,
+            double ground = 0)
         {
             preview.RemoveAllElements();
             var identity = new TxTransformation();
@@ -15,25 +17,38 @@ namespace TxTools.FenceBuilder
             var postColor = new TxColor(246, 171, 46);
             var panelColor = new TxColor(76, 183, 231);
             var invalidColor = new TxColor(230, 94, 62);
+            void DrawLine(TxVector a, TxVector b, TxColor color, bool alwaysOnTop = false) => preview.AddElement(
+                new TxManipulatorLineElementData(identity, a, b) { Color = color, Pickable = false, AlwaysOnTop = alwaysOnTop });
+            void DrawNode(TxVector point, TxColor color, double radius) => preview.AddElement(
+                new TxManipulatorSphereElementData(At(point, 1, 0), radius) { Color = color, Pickable = false });
+            if (existing != null)
+            {
+                var existingColor = new TxColor(110, 169, 150);
+                var excluded = new HashSet<string>();
+                if (removed != null)
+                    foreach (var solid in removed) excluded.Add(solid.Id);
+                var posts = new Dictionary<string, TxVector>();
+                foreach (var item in existing.Posts)
+                {
+                    if (excluded.Contains(item.Key.Id)) continue;
+                    posts[item.Key.Id] = item.Value;
+                    DrawNode(item.Value, existingColor, 10);
+                }
+                TxVector EndPoint(TxSolid post, TxVector edge) => post != null && posts.TryGetValue(post.Id, out var point)
+                    ? point : new TxVector(edge.X, edge.Y, ground);
+                foreach (var panel in existing.Topology)
+                {
+                    if (panel.Edit.Solids.Exists(part => excluded.Contains(part.Id))) continue;
+                    DrawLine(EndPoint(panel.StartPost, panel.Edit.Hinge), EndPoint(panel.EndPost, panel.Edit.Latch),
+                        existingColor, panel.Edit.IsDoubleGate);
+                }
+            }
             foreach (BaseSegmentChain chain in chains)
             foreach (BaseSegment segment in chain.Segments)
-            {
-                var line = new TxManipulatorLineElementData(identity, segment.Start, segment.End)
-                {
-                    Color = ReferenceEquals(segment, invalidSegment) ? invalidColor : pathColor,
-                    Pickable = false
-                };
-                preview.AddElement(line);
-            }
+                if (!ReferenceEquals(segment, invalidSegment)) DrawLine(segment.Start, segment.End, pathColor);
+            if (invalidSegment != null) DrawLine(invalidSegment.Start, invalidSegment.End, invalidColor);
             foreach (TxVector firstNode in firstNodes)
-            {
-                var marker = new TxManipulatorSphereElementData(At(firstNode, 1, 0), 15)
-                {
-                    Color = pathColor,
-                    Pickable = false
-                };
-                preview.AddElement(marker);
-            }
+                DrawNode(firstNode, pathColor, 15);
             if (layout != null)
             {
                 double postTop = layout.GroundZ + parameters.GroundClearance + parameters.MeshHeight + parameters.PostTopMargin;
@@ -55,6 +70,7 @@ namespace TxTools.FenceBuilder
                 }
                 foreach (MeshPanelPlacement panel in layout.Panels)
                 {
+                    if (showAddedLinks) DrawLine(panel.LeftPostCenter, panel.RightPostCenter, pathColor);
                     var center = new TxVector((panel.LeftPostCenter.X + panel.RightPostCenter.X) / 2,
                         (panel.LeftPostCenter.Y + panel.RightPostCenter.Y) / 2, panelMidZ);
                     AddBox(preview, center, panel.DirAlong, panel.ActualWidth,

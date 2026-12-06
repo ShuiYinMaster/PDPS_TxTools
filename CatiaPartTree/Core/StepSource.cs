@@ -63,6 +63,7 @@ namespace TxTools.CatiaPartTree.Core
                     PartNumber = definitionName, IsContainer = element.Name == "assembly" };
                 if (node.IsContainer)
                 {
+                    if (hidden) source.HiddenContainers.Add(key);
                     int index = 0;
                     foreach (var child in element.Elements())
                         node.Add(ReadNode(child, key + "/" + ++index, frame, depth + 1, hidden));
@@ -103,6 +104,42 @@ namespace TxTools.CatiaPartTree.Core
             string list = Path.Combine(staging, "parts.txt");
             File.WriteAllLines(list, definitions, Encoding.ASCII);
             RunReader(cancel, skipHidden ? "visible-mesh" : "mesh", source, list, staging);
+        }
+
+        internal static string[] PrepareMeshesWithFallback(string source, string[] definitions, string staging, CancellationToken cancel,
+            bool skipHidden)
+        {
+            try
+            {
+                PrepareMeshes(source, definitions, staging, cancel, skipHidden);
+                return Array.Empty<string>();
+            }
+            catch (Exception error) when (error is IOException || error is InvalidDataException)
+            {
+                var warnings = new List<string> { "STEP 网格批量读取失败，改为逐零件读取：" + error.GetBaseException().Message };
+                int consecutive = 0;
+                foreach (string definition in definitions)
+                {
+                    cancel.ThrowIfCancellationRequested();
+                    string mesh = Path.Combine(staging, definition + ".mesh");
+                    if (File.Exists(mesh) || File.Exists(Path.ChangeExtension(mesh, ".error"))) continue;
+                    try
+                    {
+                        PrepareMeshes(source, new[] { definition }, staging, cancel, skipHidden);
+                        consecutive = 0;
+                    }
+                    catch (Exception single) when (single is IOException || single is InvalidDataException)
+                    {
+                        warnings.Add("STEP 零件 " + definition + " 读取器失败：" + single.GetBaseException().Message);
+                        if (++consecutive >= 3)
+                        {
+                            warnings.Add("STEP 读取器连续失败，停止逐零件重试。");
+                            break;
+                        }
+                    }
+                }
+                return warnings.ToArray();
+            }
         }
 
         internal static string MeshIssue(string meshPath)

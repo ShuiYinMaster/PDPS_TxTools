@@ -16,7 +16,7 @@ namespace TxTools.FenceBuilder
     {
         private FencePreferences _preferences;
         private TxObjGridCtrl _baselineGrid;
-        private Button _btnDxfClear, _btnGenerate;
+        private Button _btnDxfClear, _btnGenerate, _btnUndoLast;
         private Label _baselineSummary;
         private string _dxfSummary = "DXF 未导入";
         private string _baselineStatus;
@@ -31,14 +31,20 @@ namespace TxTools.FenceBuilder
 
         private readonly Font _baseFont = FormUiKit.BaseFont;
         private readonly Font _boldFont = FormUiKit.BoldFont;
-        private static readonly Size DesignSize = new Size(644, 334);
+        private static readonly Size DesignSize = new Size(624, 548);
+        private const int DrawingHeight = 290, BaselineHeight = 386;
         private bool _dpiApplied;
 
         public FenceBuilderForm()
         {
             SemiModal = false;
-            FormUiKit.InitStandardForm(this, "围栏生成器", DesignSize, new Size(604, 324));
+            FormUiKit.InitStandardForm(this, "围栏生成器", DesignSize, new Size(604, DrawingHeight));
             BuildUI();
+            DpiChanged += (s, e) =>
+            {
+                FitPickGrids(DeviceDpi / 96f);
+                FitWorkspaceHeight();
+            };
             try { _preferences = FencePreferences.Load(FencePreferences.SettingsPath); }
             catch (Exception ex)
             {
@@ -50,20 +56,47 @@ namespace TxTools.FenceBuilder
         protected override void OnLoad(EventArgs e)
         {
             base.OnLoad(e);
-            FormUiKit.ApplyDpiScaling(this, ref _dpiApplied, DesignSize, FitBaselineGrid);
+            FormUiKit.ApplyDpiScaling(this, ref _dpiApplied, DesignSize, FitPickGrids);
+            FitWorkspaceHeight();
         }
 
-        private void FitBaselineGrid(float scale)
+        protected override void OnShown(EventArgs e)
+        {
+            base.OnShown(e);
+            RefreshWorkspaceInput();
+            WatchActiveSelection();
+            _drawingEscape = PickFocus.ListenForHostEscape(this, () => HandleDrawingKey(Keys.Escape));
+            _drawingTimer.Start();
+            FollowActiveFenceSelection(initial: true);
+        }
+
+        private void FitPickGrids(float scale)
         {
             // SDK 网格在最小窗口下也要保留一行表头和五行对象。
             int height = (int)Math.Ceiling(32 * scale + 5 * Math.Max(27 * scale, _baselineGrid.Font.Height + 10 * scale));
             _baselineGrid.MinimumSize = new Size(0, height);
+            _fenceEditor.FitGrid();
+        }
+
+        private void FitWorkspaceHeight()
+        {
+            if (!_dpiApplied || _closingFence || !IsHandleCreated) return;
+            int designHeight = !DrawingTabSelected ? BaselineHeight : _showEditWorkspace ? DesignSize.Height : DrawingHeight;
+            Rectangle work = Screen.FromControl(this).WorkingArea;
+            int height = Math.Min(work.Height, (int)Math.Ceiling(designHeight * FormUiKit.GetLayoutScale(this)));
+            height = Math.Max(height, MinimumSize.Height);
+            if (Height != height) Height = height;
+            if (Bottom > work.Bottom) Top = Math.Max(work.Top, work.Bottom - Height);
         }
 
         protected override void Dispose(bool disposing)
         {
-            if (disposing)
+            if (disposing && !_closingFence)
             {
+                _closingFence = true;
+                SetObservedSelection(null);
+                _drawingEscape?.Dispose();
+                _drawingEscape = null;
                 StopDrawing();
                 _drawingTimer.Dispose();
                 RemoveDrawingPreview();
@@ -112,9 +145,9 @@ namespace TxTools.FenceBuilder
             _btnGenerate = NewFlatButton("生成围栏", 104, true);
             _btnGenerate.Click += OnGenerate;
             footer.Controls.Add(_btnGenerate, 0, 0);
-            var undo = NewFlatButton("清理上次生成", 106);
-            undo.Click += OnUndoLast;
-            footer.Controls.Add(undo, 1, 0);
+            _btnUndoLast = NewFlatButton("清理上次生成", 106);
+            _btnUndoLast.Click += OnUndoLast;
+            footer.Controls.Add(_btnUndoLast, 1, 0);
 
             var settings = NewFlatButton("参数设置…", 90);
             settings.Click += (s, e) => ShowFenceSettings();
@@ -194,7 +227,9 @@ namespace TxTools.FenceBuilder
         private void ShowFenceSettings()
         {
             bool resume = _drawingActive;
+            _switchingWorkspaces = true;
             if (resume) StopDrawing();
+            else RefreshWorkspaceInput();
             try
             {
                 FencePreferences initial = _preferences.Copy();
@@ -215,6 +250,16 @@ namespace TxTools.FenceBuilder
                         _dxfDirty = true;
 
                     _preferences = saved;
+                    if (_drawingTarget == null)
+                    {
+                        _drawingZ = saved.DrawingGroundZ;
+                        foreach (var path in _drawingPaths)
+                            for (int i = 0; i < path.Nodes.Count; i++)
+                            {
+                                var node = path.Nodes[i];
+                                path.Nodes[i] = new FencePathNode(node.Id, new TxVector(node.X, node.Y, _drawingZ));
+                            }
+                    }
                     if (DrawingTabSelected)
                     {
                         _loadedDrawingParameters = _drawingTarget == null ? null : saved.Parameters;
@@ -229,6 +274,8 @@ namespace TxTools.FenceBuilder
             }
             finally
             {
+                _switchingWorkspaces = false;
+                RefreshWorkspaceInput();
                 if (resume && DrawingDocumentIsCurrent()) StartDrawing();
             }
         }
@@ -236,7 +283,9 @@ namespace TxTools.FenceBuilder
         private void ShowFenceLog()
         {
             bool resume = _drawingActive;
+            _switchingWorkspaces = true;
             if (resume) StopDrawing();
+            else RefreshWorkspaceInput();
             try
             {
                 using (var dialog = new Form
@@ -252,26 +301,19 @@ namespace TxTools.FenceBuilder
             }
             finally
             {
+                _switchingWorkspaces = false;
+                RefreshWorkspaceInput();
                 if (resume && DrawingDocumentIsCurrent()) StartDrawing();
             }
         }
 
         private Button NewFlatButton(string text, int width, bool primary = false)
         {
-            FormUiKit.FlatColorButton b = new FormUiKit.FlatColorButton
-            {
-                Text = text,
-                Width = width,
-                Height = 26,
-                FlatStyle = FlatStyle.Flat,
-                BgColor = primary ? Theme.BtnPrimary : SystemColors.ControlLight,
-                ForeColor = primary ? Theme.BtnFore : SystemColors.ControlText,
-                BorderColor = FormUiKit.Theme.BtnBorder,
-                HoverColor = FormUiKit.Theme.BtnHover,
-                Font = primary ? _boldFont : _baseFont,
-                Margin = new Padding(0, 0, 4, 0)
-            };
-            return b;
+            var button = FormUiKit.MkFuncButton(text, primary ? Theme.BtnPrimary : Theme.BtnSecondary);
+            button.Font = primary ? _boldFont : _baseFont;
+            button.Width = Math.Max(width, PluginUiPolicy.MeasureButtonWidth(text, button.Font));
+            button.Margin = new Padding(0, 0, 4, 0);
+            return button;
         }
 
         // ===================== 操作 =====================
@@ -344,7 +386,6 @@ namespace TxTools.FenceBuilder
 
         private void OnGenerate(object sender, EventArgs e)
         {
-            if (_fenceEditor != null) return;
             if (DrawingTabSelected)
             {
                 GenerateDrawing();
@@ -452,7 +493,7 @@ namespace TxTools.FenceBuilder
             }
             finally
             {
-                _btnGenerate.Enabled = true;
+                UpdateDrawingControls();
             }
         }
 
@@ -593,6 +634,7 @@ namespace TxTools.FenceBuilder
                 TxApplication.RefreshDisplay();
             }
             catch (Exception ex) { Log("[清理] 已停止: " + ex.Message); }
+            finally { UpdateDrawingControls(); }
         }
 
         private List<ITxObject> ReadGridObjects()

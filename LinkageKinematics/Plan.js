@@ -90,12 +90,13 @@
     const showMember = sketch.members.filter(member => member.type === "cylinder").length > 1;
     for (const member of sketch.members) {
       if (member.type === "cylinder") {
-        tasks.push({ key: barrelKey(member.id), caption: (showMember ? member.name + " " : "") + "缸体几何", required: physical, tone: "barrel" });
+        tasks.push({ key: barrelKey(member.id), caption: (showMember ? member.name + " " : "") + "缸体几何",
+          required: physical, tone: "barrel", color: member.barrelColor });
       }
       tasks.push({ key: bodyKey(member.id),
         caption: member.type === "cylinder" ? (showMember ? member.name + " " : "") + "活塞杆几何" :
           member.bindingCaption || member.name + " 几何",
-        required: physical && !(fixed.has(member.a) && fixed.has(member.b)),
+        required: physical && !(fixed.has(member.a) && fixed.has(member.b)), color: member.color,
         tone: member.type === "cylinder" ? "rod" : fixed.has(member.a) && fixed.has(member.b) ? "base" : "arm" });
     }
     return tasks;

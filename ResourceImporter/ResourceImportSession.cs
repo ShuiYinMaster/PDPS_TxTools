@@ -21,7 +21,7 @@ namespace TxTools.ResourceImporter
         internal ResourcePrototype Prototype;
         internal string Folder, Package, Error;
         internal string[] Warnings = Array.Empty<string>();
-        internal bool CreateFolder, SceneWriteAttempted, Imported;
+        internal bool CreateFolder, SceneWriteAttempted, Imported, SkippedHidden;
         internal string Name => Path.GetFileName(File);
     }
 
@@ -88,6 +88,7 @@ namespace TxTools.ResourceImporter
             {
                 item.Error = null;
                 item.Warnings = Array.Empty<string>();
+                item.SkippedHidden = false;
             }
             EnsureDocument();
             var target = SelectedCompoundResource();
@@ -106,6 +107,11 @@ namespace TxTools.ResourceImporter
                         entry.Item.Warnings = prepared.Warnings;
                     }
                     catch (OperationCanceledException) { throw; }
+                    catch (HiddenResourceGeometryException error)
+                    {
+                        entry.Item.SkippedHidden = true;
+                        entry.Item.Error = error.Message;
+                    }
                     catch (Exception error) { entry.Item.Error = error.GetBaseException().Message; }
                     finally { lock (progressGate) conversionProgress.Report(++completed); }
                 });

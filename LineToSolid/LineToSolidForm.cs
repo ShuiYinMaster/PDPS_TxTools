@@ -29,18 +29,22 @@ namespace TxTools.LineToSolid
         private TabControl _tabs;
         private TabPage _tabRect;
         private TabPage _tabCyl;
+        private ComboBox _routeMode;
+        private TableLayoutPanel _generationModeRow;
         private FormUiKit.FlatColorButton _btnBuild;
         private FormUiKit.FlatColorButton _btnCleanup;
         private Label _buildStatus;
         private bool _building;
         private SceneCreationBatch _lastBatch;
+        private string _lastGeneratedOwnerId;
 
         // 矩形参数
         private NumericUpDown _numWidth;
         private NumericUpDown _numHeight;
         private NumericUpDown _numRectOffsetX;
         private NumericUpDown _numRectOffsetY;
-        private CheckBox _chkRectOnGround;
+        private FormUiKit.FlatColorButton _trayColorButton;
+        private Color _trayColor = Color.Orange;
         private TextBox _txtRectPrefix;
 
         // 圆柱参数
@@ -69,7 +73,7 @@ namespace TxTools.LineToSolid
         private string _featureSummary;
 
         // ── DPI ─────────────────────────────────────────────────────────
-        private static readonly Size _designSize = new Size(792, 500);
+        private static readonly Size _designSize = new Size(850, 570);
         private bool _dpiApplied;
 
         // =================================================================
@@ -87,7 +91,15 @@ namespace TxTools.LineToSolid
             _bodyLayout.BringToFront();
 
             _sourceTabs.SelectedIndexChanged += OnSourceChanged;
+            _sourceTabs.Selecting += (s, e) =>
+            {
+                if (_editingRoute == null || e.TabPage == _drawingPage) return;
+                e.Cancel = true;
+                _buildStatus.Text = "请先更新资源或退出路径编辑。";
+            };
             _sceneTimer.Tick += UpdateScene;
+            try { ApplyOptions(RoutePreferences.Load()); }
+            catch (Exception ex) { Log("[参数] 读取设置失败，使用默认值。" + ex.Message); }
             UpdateWorkflowControls();
         }
 
@@ -115,11 +127,18 @@ namespace TxTools.LineToSolid
             _featureGrid.EnableRecurringObjects = false;
         }
 
+        protected override void OnFormClosing(FormClosingEventArgs e)
+        {
+            base.OnFormClosing(e);
+            if (!e.Cancel) SavePreferences(_beforeEditing ?? CollectOptions());
+        }
+
         protected override void Dispose(bool disposing)
         {
             if (disposing)
             {
                 StopDrawing();
+                StopViewportEditor();
                 _sceneTimer.Dispose();
                 RemovePreview();
             }
@@ -217,7 +236,7 @@ namespace TxTools.LineToSolid
         {
             var card = new FormUiKit.ColoredGroupBox
             {
-                Text = "截面参数",
+                Text = "生成参数",
                 Dock = DockStyle.Fill,
                 HeaderColor = Theme.CardTitle,
                 ForeColor = Theme.CardTitle,
@@ -231,14 +250,14 @@ namespace TxTools.LineToSolid
                 Font = FormUiKit.BaseFont
             };
 
-            _tabRect = new TabPage("矩形截面")
+            _tabRect = new TabPage("线槽参数")
             {
                 Padding = new Padding(6),
                 UseVisualStyleBackColor = true
             };
             _tabRect.Controls.Add(BuildRectTable());
 
-            _tabCyl = new TabPage("圆柱截面")
+            _tabCyl = new TabPage("水管参数")
             {
                 Padding = new Padding(6),
                 UseVisualStyleBackColor = true
@@ -247,6 +266,11 @@ namespace TxTools.LineToSolid
 
             _tabs.TabPages.Add(_tabRect);
             _tabs.TabPages.Add(_tabCyl);
+            _tabs.Selecting += (s, e) =>
+            {
+                if (_editMode.HasValue)
+                    e.Cancel = e.TabPage != (_editMode == RouteMode.Tray ? _tabRect : _tabCyl);
+            };
             _tabs.SelectedIndexChanged += (s, e) =>
             {
                 _previewDirty = true;
@@ -273,8 +297,21 @@ namespace TxTools.LineToSolid
             _btnCleanup.Dock = DockStyle.Fill;
             footer.Controls.Add(_btnCleanup, 1, 1);
 
+            _generationModeRow = MkParamTable();
+            _routeMode = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Font = FormUiKit.BaseFont };
+            _routeMode.Items.AddRange(new object[] { "线槽", "水管", "线槽和水管同路生成" });
+            _routeMode.SelectedIndex = (int)RouteMode.Tray;
+            _routeMode.SelectedIndexChanged += (s, e) =>
+            {
+                if (SelectedMode == RouteMode.Tray) _tabs.SelectedTab = _tabRect;
+                if (SelectedMode == RouteMode.Pipes) _tabs.SelectedTab = _tabCyl;
+                _previewDirty = true;
+                UpdateWorkflowControls();
+            };
+            AddRow(_generationModeRow, "生成内容", _routeMode);
             card.Controls.Add(_tabs);
             card.Controls.Add(footer);
+            card.Controls.Add(_generationModeRow);
             return card;
         }
 
@@ -290,7 +327,7 @@ namespace TxTools.LineToSolid
                 int parameters = page.Controls[0].GetPreferredSize(new Size(Math.Max(1, page.ClientSize.Width), 0)).Height;
                 int frame = _sectionCard.Height - page.ClientSize.Height;
                 int outside = Height - _bodyLayout.Height;
-                int minimum = (int)Math.Round(330 * FormUiKit.GetLayoutScale(this));
+                int minimum = (int)Math.Round(425 * FormUiKit.GetLayoutScale(this));
                 int target = outside + Math.Max(minimum, parameters + page.Padding.Vertical + frame);
                 int maxHeight = Screen.FromControl(this).WorkingArea.Height - 16;
                 Height = Math.Min(maxHeight, Math.Max(MinimumSize.Height, target));
@@ -372,33 +409,22 @@ namespace TxTools.LineToSolid
         {
             var t = MkParamTable();
 
-            _numWidth = MkNud(50, 0.01m, 100000m, 2);
+            _numWidth = MkNud(400, 0.01m, 100000m, 2);
             AddRow(t, "宽（mm）", _numWidth);
 
-            _numHeight = MkNud(50, 0.01m, 100000m, 2);
-            _numHeight.ValueChanged += (s, e) =>
-            {
-                if (_chkRectOnGround.Checked) _numRectOffsetY.Value = _numHeight.Value / 2m;
-            };
+            _numHeight = MkNud(200, 0.01m, 100000m, 2);
             AddRow(t, "高（mm）", _numHeight);
 
             _numRectOffsetX = MkNud(0, -100000m, 100000m, 2);
-            AddRow(t, "局部X偏移", _numRectOffsetX);
+            AddRow(t, "侧向偏移（mm）", _numRectOffsetX);
 
-            _numRectOffsetY = MkNud(0, -100000m, 100000m, 2);
-            AddRow(t, "局部Y偏移", _numRectOffsetY);
+            _numRectOffsetY = MkNud(200, -100000m, 100000m, 2);
+            AddRow(t, "底面离地（mm）", _numRectOffsetY);
 
-            _chkRectOnGround = new CheckBox
-            {
-                Text = "底面贴地（自动按高/2 设 Y 偏移）",
-                AutoSize = true,
-                Font = FormUiKit.BaseFont
-            };
-            _chkRectOnGround.CheckedChanged += (s, e) =>
-            {
-                if (_chkRectOnGround.Checked) _numRectOffsetY.Value = _numHeight.Value / 2m;
-            };
-            AddSpanRow(t, _chkRectOnGround);
+            _trayColorButton = NewActionButton("选择颜色…", ChooseTrayColor);
+            _trayColorButton.AccessibleName = "选择线槽颜色";
+            SetTrayColor(_trayColor);
+            AddRow(t, "颜色", _trayColorButton);
 
             _txtRectPrefix = new TextBox { Text = "LTS_Rect", Font = FormUiKit.BaseFont };
             AddRow(t, "Resource 前缀", _txtRectPrefix);
@@ -420,12 +446,12 @@ namespace TxTools.LineToSolid
             };
             AddRow(t, "直径（mm）", _numDiameter);
 
-            _numPipeCount = MkNud(1, 1m, 1000m, 0);
+            _numPipeCount = MkNud(3, 1m, 1000m, 0);
             _numPipeCount.ValueChanged += (s, e) => UpdateCylEnabledState();
-            AddRow(t, "圆柱根数", _numPipeCount);
+            AddRow(t, "水管根数", _numPipeCount);
 
             _numPipeSpacing = MkNud(50, 0m, 100000m, 2);
-            AddRow(t, "圆柱间距（mm）", _numPipeSpacing);
+            AddRow(t, "中心间距（mm）", _numPipeSpacing);
 
             _cmbPipeLayout = new ComboBox
             {
@@ -439,26 +465,30 @@ namespace TxTools.LineToSolid
             AddRow(t, "排列方式", _cmbPipeLayout);
 
             _numCylOffsetX = MkNud(0, -100000m, 100000m, 2);
-            AddRow(t, "局部X偏移", _numCylOffsetX);
+            AddRow(t, "侧向偏移（mm）", _numCylOffsetX);
 
-            _numCylOffsetY = MkNud(0, -100000m, 100000m, 2);
-            AddRow(t, "局部Y偏移", _numCylOffsetY);
+            _numCylOffsetY = MkNud(15, -100000m, 100000m, 3);
+            AddRow(t, "中心离地（mm）", _numCylOffsetY);
 
             _chkCylOnGround = new CheckBox
             {
-                Text = "底面贴地（自动按直径/2 设 Y 偏移）",
+                Text = "底面贴地",
+                Checked = true,
                 AutoSize = true,
                 Font = FormUiKit.BaseFont
             };
             _chkCylOnGround.CheckedChanged += (s, e) =>
             {
                 if (_chkCylOnGround.Checked) _numCylOffsetY.Value = _numDiameter.Value / 2m;
+                UpdateCylEnabledState();
+                _previewDirty = true;
             };
             AddSpanRow(t, _chkCylOnGround);
 
             _chkRoundCorner = new CheckBox
             {
-                Text = "拐角过渡（单根球体 / 多根圆环）",
+                Text = "拐角平滑过渡",
+                Checked = true,
                 AutoSize = true,
                 Font = FormUiKit.BaseFont
             };
@@ -470,7 +500,7 @@ namespace TxTools.LineToSolid
             AddSpanRow(t, _chkRoundCorner);
 
             _numBendRadius = MkNud(0, 0m, 100000m, 2);
-            AddRow(t, "拐弯半径（mm）", _numBendRadius);
+            AddRow(t, "拐弯半径（0 自动）", _numBendRadius);
 
             _txtCylPrefix = new TextBox { Text = "LTS_Cyl", Font = FormUiKit.BaseFont };
             AddRow(t, "Resource 前缀", _txtCylPrefix);
@@ -487,6 +517,8 @@ namespace TxTools.LineToSolid
             if (_cmbPipeLayout != null) _cmbPipeLayout.Enabled = multi;
             if (_numBendRadius != null && _chkRoundCorner != null)
                 _numBendRadius.Enabled = _chkRoundCorner.Checked;
+            if (_numCylOffsetY != null && _chkCylOnGround != null)
+                _numCylOffsetY.Enabled = !_chkCylOnGround.Checked;
         }
 
         // =================================================================
@@ -614,6 +646,7 @@ namespace TxTools.LineToSolid
                 Height = (double)_numHeight.Value,
                 OffsetX = (double)_numRectOffsetX.Value,
                 OffsetY = (double)_numRectOffsetY.Value,
+                TrayColorArgb = _trayColor.ToArgb(),
                 PartNamePrefix = string.IsNullOrEmpty(_txtRectPrefix.Text)
                     ? "LTS_Rect" : _txtRectPrefix.Text.Trim()
             };
@@ -631,7 +664,8 @@ namespace TxTools.LineToSolid
                     ? MultiPipeLayout.SymmetricCentered
                     : MultiPipeLayout.OffsetFromStart,
                 OffsetX = (double)_numCylOffsetX.Value,
-                OffsetY = (double)_numCylOffsetY.Value,
+                OffsetY = _chkCylOnGround.Checked ? (double)_numDiameter.Value / 2 : (double)_numCylOffsetY.Value,
+                PipeOnGround = _chkCylOnGround.Checked,
                 RoundCornerForCylinder = _chkRoundCorner.Checked,
                 BendRadius = (double)_numBendRadius.Value,
                 PartNamePrefix = string.IsNullOrEmpty(_txtCylPrefix.Text)
@@ -639,56 +673,127 @@ namespace TxTools.LineToSolid
             };
         }
 
-        private GeometryParams CollectParams() =>
-            _tabs.SelectedTab == _tabCyl ? CollectCylParams() : CollectRectParams();
+        private RouteMode SelectedMode => _editMode ?? (RouteMode)_routeMode.SelectedIndex;
+
+        private RouteOptions CollectOptions() => new RouteOptions
+        {
+            Mode = SelectedMode, Tray = CollectRectParams(), Pipes = CollectCylParams(),
+            Sagitta = (double)_numSagitta.Value, Snap = _snap.Checked, Orthogonal = _orthogonal.Checked
+        };
+
+        private void ApplyOptions(RouteOptions options)
+        {
+            SetNumeric(_numWidth, options.Tray.Width);
+            SetNumeric(_numHeight, options.Tray.Height);
+            SetNumeric(_numRectOffsetX, options.Tray.OffsetX);
+            SetNumeric(_numRectOffsetY, options.Tray.OffsetY);
+            SetTrayColor(Color.FromArgb(options.Tray.TrayColorArgb));
+            _txtRectPrefix.Text = options.Tray.PartNamePrefix;
+            SetNumeric(_numDiameter, options.Pipes.Diameter);
+            SetNumeric(_numPipeCount, options.Pipes.PipeCount);
+            SetNumeric(_numPipeSpacing, options.Pipes.PipeSpacing);
+            SetNumeric(_numCylOffsetX, options.Pipes.OffsetX);
+            _chkCylOnGround.Checked = options.Pipes.PipeOnGround;
+            SetNumeric(_numCylOffsetY, options.Pipes.PipeOnGround ? options.Pipes.Diameter / 2 : options.Pipes.OffsetY);
+            _cmbPipeLayout.SelectedIndex = (int)options.Pipes.PipeLayout;
+            _chkRoundCorner.Checked = options.Pipes.RoundCornerForCylinder;
+            SetNumeric(_numBendRadius, options.Pipes.BendRadius);
+            _txtCylPrefix.Text = options.Pipes.PartNamePrefix;
+            SetNumeric(_numSagitta, options.Sagitta);
+            _snap.Checked = options.Snap;
+            _orthogonal.Checked = options.Orthogonal;
+            if (!_editMode.HasValue)
+            {
+                _routeMode.SelectedIndex = (int)options.Mode;
+                if (options.Mode != RouteMode.Both)
+                    _tabs.SelectedTab = options.Mode == RouteMode.Tray ? _tabRect : _tabCyl;
+            }
+            _previewDirty = true;
+        }
+
+        private static void SetNumeric(NumericUpDown input, double value) =>
+            input.Value = (decimal)Math.Max((double)input.Minimum, Math.Min((double)input.Maximum, value));
+
+        private void ChooseTrayColor()
+        {
+            using (var dialog = new ColorDialog { Color = _trayColor, FullOpen = true })
+                if (dialog.ShowDialog(this) == DialogResult.OK) SetTrayColor(dialog.Color);
+        }
+
+        private void SetTrayColor(Color color)
+        {
+            _trayColor = color;
+            _trayColorButton.Text = $"#{color.R:X2}{color.G:X2}{color.B:X2}…";
+            _trayColorButton.BgColor = color;
+            _trayColorButton.ForeColor = color.GetBrightness() < 0.45 ? Color.White : Color.Black;
+            _trayColorButton.Invalidate();
+            _previewDirty = true;
+        }
+
+        private void SavePreferences(RouteOptions options)
+        {
+            try { RoutePreferences.Save(options); }
+            catch (Exception ex) { Log("[参数] 保存设置失败。" + ex.Message); }
+        }
 
         private void OnBuild()
         {
-            if (_building || _drawingActive || !EnsureCurrentScene()) return;
+            if (_building || _drawingActive || _drag != null || !EnsureCurrentScene()) return;
+            bool resumeEditor = _viewportEditing;
+            StopViewportEditor();
             _building = true;
             UpdateWorkflowControls();
             SceneCreationBatch batch = null;
             bool completed = false;
+            var editing = _editingRoute;
             try
             {
                 bool drawn = DrawingTabSelected;
                 if (!drawn) RefreshSegmentInfo();
-                var paths = drawn ? DrawingPaths(null, out _) : _featurePaths;
-                if (paths.All(path => path.Segments.Count == 0))
-                {
-                    _buildStatus.Text = "请先确认至少一段路径。";
-                    return;
-                }
-
-                _buildStatus.Text = "正在当前 PS 工程生成…";
+                var paths = (drawn ? DrawingPaths(null, out _) : _featurePaths)
+                    .Where(path => path.Segments.Count > 0).Select(path => path.ToRoute()).ToList();
+                var options = CollectOptions();
+                _buildStatus.Text = editing == null ? "正在当前 PS 工程生成…" : $"正在更新{EditTargetName}…";
                 UpdatePickerAvailability();
                 RemovePreview();
                 batch = new SceneCreationBatch();
-                var result = GeometryBuilder.BuildPaths(_sceneDocument, paths, CollectParams(), batch);
-                foreach (var message in result.Messages) Log(message);
-                if (result.SuccessCount == 0)
+                var result = GeometryBuilder.Build(_sceneDocument, paths, options, editing, batch, Log);
+                completed = true;
+                if (editing == null)
                 {
-                    _buildStatus.Text = "生成失败，请检查路径、截面参数和日志。";
-                    return;
+                    _lastBatch = batch;
+                    _lastGeneratedOwnerId = result.CreatedPart.Id;
+                    SavePreferences(options);
                 }
-
-                completed = result.FailCount == 0;
-                _buildStatus.Text = completed
-                    ? $"已生成 {result.SuccessCount} 个实体。可在 PS 中 Ctrl+Z 撤销。"
-                    : $"已生成 {result.SuccessCount} 个实体，{result.FailCount} 段未完整生成。详情见日志。";
+                else
+                {
+                    _editingRoute = result.Design;
+                    _editHistory.Clear();
+                    if (result.CreatedPart.Id == _lastGeneratedOwnerId) _lastBatch?.Include(batch);
+                }
+                if (drawn && editing == null) ClearRouteDraft();
+                _buildStatus.Text = editing == null
+                    ? $"已生成 {result.SuccessCount} 个实体并保存路径。"
+                    : $"已更新{EditTargetName}（{result.SuccessCount} 个实体）。可继续编辑或切换对象。";
                 Log(_buildStatus.Text);
-                if (completed && drawn) ResetPaths();
+                try { _savedResource.Object = result.CreatedPart; }
+                catch (Exception ex) { Log("[资源拾取] " + ex.Message); }
             }
             catch (Exception ex)
             {
                 Log("[生成] " + ex.Message);
-                _buildStatus.Text = "生成失败。可查看日志，或清理已生成的对象。";
+                _buildStatus.Text = ex.Message;
             }
             finally
             {
-                if (batch?.Count > 0) _lastBatch = batch;
+                if (!completed && editing == null && batch?.Count > 0)
+                {
+                    _lastBatch = batch;
+                    _lastGeneratedOwnerId = null;
+                }
                 _building = false;
                 _previewDirty = !completed;
+                if (!completed && resumeEditor) StartViewportEditor();
                 UpdatePickerAvailability();
                 UpdateWorkflowControls();
             }
@@ -696,14 +801,18 @@ namespace TxTools.LineToSolid
 
         private void CleanLastBuild()
         {
-            if (_lastBatch == null || _building || _drawingActive || !EnsureCurrentScene()) return;
+            if (_lastBatch == null || _building || _drawingActive || _drag != null || !EnsureCurrentScene()) return;
             _building = true;
             UpdatePickerAvailability();
             UpdateWorkflowControls();
             try
             {
                 bool complete = _lastBatch.RemoveCreated(Log);
-                if (complete) _lastBatch = null;
+                if (complete)
+                {
+                    _lastBatch = null;
+                    _lastGeneratedOwnerId = null;
+                }
                 _buildStatus.Text = complete ? "已清理上次生成的对象。" : "有生成物未清理，可查看日志并重试。";
             }
             catch (Exception ex)
