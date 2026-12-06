@@ -1,6 +1,6 @@
 # TxTools — Tecnomatix Process Simulate / PDPS 工程插件集
 
-[English](README.en.md) · [功能地图](#一项目概述) · [安装与注册](#三快速安装与注册) · [24 个插件](#四主要插件与功能简介) · [使用流程](#五典型使用流程示例) · [更新日志](#十三更新日志)
+[English](README.en.md) · [下载离线安装包](https://github.com/ShuiYinMaster/PDPS_TxTools/releases/latest) · [安装与注册](#三快速安装与注册) · [插件目录](#插件目录) · [使用流程](#五典型使用流程示例) · [更新日志](#十三更新日志)
 
 ![TxTools：机器人焊接仿真与离线编程工具集，机器人图形为示意](docs/assets/tx-tools-banner.svg)
 
@@ -8,7 +8,7 @@
 
 **C# plugins for Siemens Tecnomatix Process Simulate (PDPS)** — robotic welding, offline programming, weld path planning, reachability checks, CATIA / Excel export, AI recipes and MCP integration.
 
-**24 个模块** · **PS 2402 SDK** · **.NET Framework 4.8 / x64** · **[MIT](LICENSE)**
+**Process Simulate 2402** · **.NET Framework 4.8 / x64** · **[MIT](LICENSE)**
 
 ## 常用任务 / Common workflows
 
@@ -18,10 +18,13 @@
 | 检查机器人焊点可达性和轴余量 | [RobotReachabilityChecker](RobotReachabilityChecker/README.md)：可达性、限位、静态干涉检查 |
 | 更新、分配、镜像或分组焊点 | [WeldSpotAllocator](WeldSpotAllocator/README.md) · [WeldSpotGrouper](WeldSpotGrouper/README.md) · [WeldPointMatrix](WeldPointMatrix/README.md) |
 | 从 CATIA 或文件取点并创建焊点 | [WeldPointImporter](WeldPointImporter/README.md) |
+| 在 PS 离线工程中批量导入 CAD 资源 | [ResourceImporter](ResourceImporter/README.md) |
 | 向 Process Designer on eMServer 导入零件、资源或 MFG 焊点 | [Process Designer 导入插件](ProcessDesigner/README.md) |
-| 从曲线建模，或沿基线生成围栏 | [LineToSolid](LineToSolid/README.md) · [AutoFance](AutoFance/README.md) |
-| 导出焊枪、颜色几何和评审资料 | [ExportGun](ExportGun/README.md) · [ExportByColor](ExportByColor/README.md) · [WeldAnnotator](WeldAnnotator/README.md) |
+| 在视口绘制线槽、水管或围栏 | [LineToSolid](LineToSolid/README.md) · [AutoFance](AutoFance/README.md) |
+| 导出焊枪、3DXML 装配、CGR 几何或评审资料 | [ExportGun](ExportGun/README.md) · [ExportByColor](ExportByColor/README.md) · [WeldAnnotator](WeldAnnotator/README.md) |
+| 按指定标高导出 DXF 地脚图 | [FootingPlanExport](FootingPlanExport/README.md) |
 | 迁移工程结构、组件和焊点 | [CrossEnvIO](CrossEnvIO/README.md) · [CatiaPartTree](CatiaPartTree/README.md) |
+| 批量录制仿真并编排镜头 | [AutoRecorder](AutoRecorder/README.md) |
 | 用 AI 查询场景，把重复操作保存为配方 | [TxAgent](Agent/README.md)：只读查询 → 核对变更 → 保存配方 → 界面复用 |
 | 让外部 MCP 客户端调用 PS 工具 | [McpBridge](McpBridge/README.md)：stdio 桥接到指定 PDPS 实例 |
 
@@ -43,16 +46,27 @@ TxTools 基于 `Tecnomatix.Engineering` SDK。单项工具可以直接使用；T
 
 | 项目 | 要求或说明 |
 |---|---|
-| 宿主 | Process Simulate **2402**；其他版本未全面验证 |
+| 宿主 | Windows 上的 Process Simulate **2402**；eMServer 导入命令适用于 Process Designer **2402** |
 | 主插件 | .NET Framework **4.8**，实际输出为 **x64** DLL |
 | 开发工具 | 支持 .NET Framework 4.8 的 Visual Studio / MSBuild；可打开 `TxTools.csproj`，支持 `.slnx` 的版本也可打开 `TxTools.slnx` |
 | C# | 主项目 `LangVersion=8.0`；PS 脚本和运行时代码片段保持 **C# 7.3** 兼容 |
 | SDK 与包 | 本机 PS SDK、`packages.config` 的 NuGet 依赖；SDK DLL 不随仓库分发 |
 | CATIA 功能 | 本机 CATIA V5 与对应 COM 类型库；不使用相关功能时不需要启动 CATIA |
-| TxAgent | WebView2；在线模型需配置端点和 Key，本机模型可使用 Ollama；`run_python` 需可用 Python 环境 |
+| WebView2 Runtime | TxAgent、连杆运动学、操作录像和机器人竞技场的 HTML 界面需要此运行时 |
+| TxAgent | 在线模型需配置端点和 Key，本机模型可使用 Ollama，`run_python` 需可用 Python 环境 |
 | JT 解码器 | 第三方 DLL 需另行准备，见 [ExportByColor 构建依赖](ExportByColor/README.md#jt-解码器构建依赖) |
 
 ## 三、快速安装与注册
+
+### 离线安装包
+
+1. 从 [GitHub Releases](https://github.com/ShuiYinMaster/PDPS_TxTools/releases/latest) 下载 `TxToolsInstaller.zip`。发行页同时提供 SHA-256 校验文件。
+2. 完整解压并保留 `TxToolsInstaller.exe` 同目录下的 `offline` 文件夹。
+3. 关闭目标 Tecnomatix 应用，运行 `TxToolsInstaller.exe`，选择安装目录并执行部署。
+
+各发行版包含的命令与修复见对应发行说明。Process Designer 的 eMServer 环境和手动注册步骤见 [导入插件说明](ProcessDesigner/README.md#注册)。
+
+### 源码构建与手动注册
 
 ```mermaid
 flowchart LR
@@ -72,7 +86,7 @@ flowchart LR
 2. 将 `ProcessSimulateDllDir` 配置为本机 PS 的 `eMPower` SDK 目录，检查 CATIA COM 引用及 JT 解码器依赖。
 3. 使用 `Release / AnyCPU` 构建。**AnyCPU 是配置名称，主插件实际目标为 x64。** 默认输出到仓库外的 `TxTools.Local/build/bin/TxTools/<Configuration>/`。
 
-   在 VS Developer PowerShell 中运行，按本机路径修改 `$psSdk`：
+   在 VS Developer PowerShell 中运行下面的命令。构建脚本需要 `rtk`，请将 `$psSdk` 改为本机 SDK 路径。
 
    ```powershell
    $psSdk = 'G:\Program Files\Tecnomatix_2402\eMPower'
@@ -95,7 +109,7 @@ flowchart LR
 
 详见 [TxAgent 使用与开发说明](Agent/README.md)。
 
-### 全部 24 个模块
+### 插件目录
 
 | 类别 | 模块 | 工程用途 |
 |---|---|---|
@@ -109,21 +123,24 @@ flowchart LR
 | 焊点与工艺 | [WeldPointMatrix](WeldPointMatrix/README.md) | 多操作点位矩阵、新增与移动点位 |
 | 焊点与工艺 | [WeldPointImporter](WeldPointImporter/README.md) | CATIA 与文件取点、坐标预览、重复点筛查、按世界坐标批量创建 |
 | 焊点与工艺 | [WeldAnnotator](WeldAnnotator/README.md) | PS 视口截图、焊点标注与 Excel 评审资料 |
-| 几何与布局 | [LineToSolid](LineToSolid/README.md) | 曲线生成矩形或圆形截面实体 |
-| 几何与布局 | [AutoFance](AutoFance/README.md) | 沿基线生成网片、立柱和可选底板 |
+| 几何与布局 | [LineToSolid](LineToSolid/README.md) | 在视口绘制路径或拾取曲线，预览并生成线槽和水管 |
+| 几何与布局 | [AutoFance](AutoFance/README.md) | 从视口绘制、场景基线或 DXF 生成围栏，支持编辑已有网片、立柱和安全门 |
 | 几何与布局 | [DeviceZAligner](DeviceZAligner/README.md) | 设备 Z 向落地对齐；最低点算法需实机核验 |
 | 跨环境与交付 | [ExportGun](ExportGun/README.md) | 焊枪、焊点坐标与 CATIA / Excel 导出 |
-| 跨环境与交付 | [ExportByColor](ExportByColor/README.md) | 按颜色拆分几何，导出 CGR 与网格 |
+| 跨环境与交付 | [ExportByColor](ExportByColor/README.md) | 直出 CATIA 3DXML 装配，或按颜色导出 CGR 和网格 |
+| 跨环境与交付 | [FootingPlanExport](FootingPlanExport/README.md) | 按世界 Z 标高提取场景截面并导出 DXF |
 | 跨环境与交付 | [CrossEnvIO](CrossEnvIO/README.md) | 结构、组件、焊点与数学数据的导出和重建 |
 | 跨环境与交付 | [CatiaPartTree](CatiaPartTree/README.md) | 零件树整理：从 CATIA 或 PS 结构双树预览、建树并归类 |
+| 跨环境与交付 | [ResourceImporter](ResourceImporter/README.md) | 在 PS 离线工程中批量导入 JT、STEP、3DXML 等资源，生成 COJT 并插入实例 |
+| 跨环境与交付 | [ProcessDesigner](ProcessDesigner/README.md) | 向 eMServer 工程导入零件、资源和 MFG 焊点 |
 | AI 与配方 | [TxAgent](Agent/README.md) | 进程内 AI、场景工具、C# / Python 配方与多实例协作 |
 | AI 与配方 | [McpBridge](McpBridge/README.md) | 外部 MCP 客户端与目标 PDPS 实例之间的 stdio 桥 |
-| 运行与界面 | [AutoRecorder](AutoRecorder/README.md) | 仿真自动录屏 |
+| 运行与界面 | [AutoRecorder](AutoRecorder/README.md) | 批量仿真录像、镜头时间轴、整段预演和镜头预设 |
 | 运行与界面 | [LibPathSync](LibPathSync/README.md) | PS 库目录配置同步 |
 | 运行与界面 | [SelectButton](SelectButton/README.md) | 快捷选点与资源目录导航 |
 | 运行与界面 | [ThemeTuner](ThemeTuner/README.md) | 统一主题配色 |
 | 演示 | [SnakeGame](SnakeGame/README.md) | 场景贪吃蛇演示 |
-| 演示 | [MechArena](MechArena/README.md) | 机械对战演示 |
+| 演示 | [MechArena](MechArena/README.md) | 在 PS 主视口进行第一人称机器人对战或产线漫游 |
 
 ## 五、典型使用流程（示例）
 
@@ -138,8 +155,9 @@ flowchart LR
 | 场景 | 操作顺序 | 复核重点 |
 |---|---|---|
 | 焊接路径 | 准备干涉集 → 加入已绑定机器人的焊接操作 → 规划 → 检查日志与 Via | 失败段、碰撞、工艺顺序与机器人姿态；中止会保留已完成 Via |
-| 曲线实体 | 选中曲线 → 从选择添加 → 设置截面与尺寸 → 生成 | 截面、姿态与圆弧离散；支持撤销的场景变更按批次处理 |
-| 围栏布局 | 准备基线 → 设置网片、立柱、底板和间隙 → 生成 | 多基线结果与既有资源；“清理上次生成”只处理记录的生成物 |
+| 线槽与水管 | 绘制路径或拾取曲线 → 设置截面和尺寸 → 预览并生成 | 截面、拐角过渡与圆弧离散 |
+| 围栏布局 | 绘制路径、拾取基线或导入 DXF → 设置网片和立柱 → 生成新围栏或更新已有围栏 | 转角、门洞净宽与共用立柱 |
+| 仿真录像 | 拾取操作 → 选择快速录像或编排镜头 → 预演 → 批量录制 | 操作顺序、镜头切换和输出路径 |
 | 导出交付 | 选取焊枪、点位或几何 → 设置参考系和导出目标 → 导出 | 坐标系、单位、文件和 CATIA / Excel 结果 |
 | AI 配方 | 查询实际场景 → 核对变更参数或代码 → 执行 → 保存已验证配方 | 目标工程、工具结果、参数绑定与外部副作用 |
 
@@ -221,7 +239,7 @@ flowchart LR
 | `SRC/` / `Common/` | 共享 UI、拾取、场景事务、生成批次和工程快照 |
 | `build/` / `Agent/maintenance/` | 构建配置、资源校验和维护工具 |
 | `docs/` / `Image/` | 恢复与验收说明、首页图片、命令图标 |
-| `TxTools.csproj` | 主构建入口；14 份配方资源在构建后校验 |
+| `TxTools.csproj` | 主插件的 MSBuild 项目 |
 
 </details>
 
