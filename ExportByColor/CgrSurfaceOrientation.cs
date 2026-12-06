@@ -36,6 +36,14 @@ namespace TxTools.ExportByColor
             PrepareSurfaces(ref vertices,ref faces,progress,true,false,cancellation:cancellation);
         }
 
+        internal static void PreparePsSdkOutput(ref List<float[]> vertices, ref List<Face> faces,
+            Action<string> progress, CancellationToken cancellation)
+        {
+            faces = FilterZeroArea(vertices, faces, progress, cancellation);
+            if (faces.Count != 0)
+                PrepareSurfaces(ref vertices, ref faces, progress, cancellation: cancellation);
+        }
+
         internal static List<Face> PrepareJtLineFaceWinding(List<float[]> vertices, List<Face> faces, Action<string> progress,
             CancellationToken cancellation = default)
         {

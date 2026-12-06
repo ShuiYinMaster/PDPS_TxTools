@@ -345,7 +345,14 @@ namespace TxTools.ExportByColor
             writer.WriteRaw(EncodeCompact(leaf.FaceCount, false));
             writer.WriteRaw(EncodeCompact(leaf.IndexCount, true));
             writer.WriteFixedWidthArray(leaf.Indices, Math.Max(1, BitLength(leaf.VertexCount)));
-            writer.WriteRaw(leaf.ColorRecord);
+            byte[] color = leaf.ColorRecord;
+            if (color[3] != 255)
+            {
+                color[0] |= 0x80; // CFV3 explicit opacity record
+                color[4] = color[3];
+                color[3] = 255;
+            }
+            writer.WriteRaw(color);
             writer.PatchUInt32(headerStart + 2, checked((uint)(writer.Length - headerStart - 1)));
         }
 
@@ -448,7 +455,7 @@ namespace TxTools.ExportByColor
             byte[] color = new byte[8];
             Buffer.BlockCopy(source, position, color, 0, 8);
             position += 8;
-            if (color[0] != 0x20 || color[1] != 0x04 || color[2] != 0x04 || color[3] != 0xff || color[4] != 0xff)
+            if (color[0] != 0x20 || color[1] != 0x04 || color[2] != 0x04 || color[4] != 0xff)
                 throw new InvalidDataException("颜色记录不符合 compact-95 格式");
             if (position != record.DataEnd) throw new InvalidDataException("叶块存在未解析数据: " + (record.DataEnd - position));
 

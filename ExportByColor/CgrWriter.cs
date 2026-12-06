@@ -20,7 +20,7 @@ namespace TxTools.ExportByColor
         // Use the tested safe capacity for feature blocks; Compact retains 40,960.
         // Splitting retains close cone tips and every nonzero-area triangle.
         private const int MaxFeatureVertsPerChunk=MaxSafeIndexedVerts;
-        private const int MaxFacesPerChunk=20000;
+        internal const int MaxFacesPerChunk=20000;
         public struct Face { public float Nx,Ny,Nz; public int[] Idx; public byte R,G,B; public byte? Opacity; public int Surface; }
         private sealed class Edge { public int A,B; public List<uint> Faces=new List<uint>(); }
         private sealed class Primitive { public int[] Indices; public bool Strip; public bool List; public Face Source; public int FaceIndex; public double[] Bounds; }

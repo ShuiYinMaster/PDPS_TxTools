@@ -11,6 +11,7 @@
     <AssemblyName>TxTools</AssemblyName>
     <TargetFrameworkVersion>v4.8</TargetFrameworkVersion>
     <LangVersion>8.0</LangVersion>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <FileAlignment>512</FileAlignment>
     <Deterministic>true</Deterministic>
     <ProcessSimulateDllDir Condition="'$(ProcessSimulateDllDir)' == ''">$(MSBuildProjectDirectory)\..\2402dll</ProcessSimulateDllDir>
@@ -565,6 +566,7 @@
     <Compile Include="ExportByColor\RoundHoleCatiaWriter.cs" />
     <Compile Include="ExportByColor\CgrWriter.cs" />
     <Compile Include="ExportByColor\PsCgrPipeline.cs" />
+    <Compile Include="ExportByColor\PsFaceMaterials.cs" />
     <Compile Include="ExportByColor\CgrCompact95.cs" />
     <Compile Include="ExportByColor\CgrLineFace95.cs" />
     <Compile Include="ExportByColor\CgrFeatureCompression.cs" />

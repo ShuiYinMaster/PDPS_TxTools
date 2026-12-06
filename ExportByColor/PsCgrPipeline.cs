@@ -10,7 +10,9 @@ namespace TxTools.ExportByColor
     public sealed class ColorGroup
     {
         public byte R, G, B;
+        public byte Opacity = 255;
         public int Surface;
+        internal bool NativeWinding;
         public List<float[]> Tris = new List<float[]>();
     }
 
@@ -36,17 +38,26 @@ namespace TxTools.ExportByColor
             var faces = new List<CgrWriter.Face>();
             var surfaces = new Dictionary<int, int>();
             var maps = new Dictionary<int, Dictionary<Tuple<float, float, float>, int>>();
+            var sdkSurfaces = new HashSet<int>();
             int nextSurface = 0;
+            bool nativeWinding = false, legacyOpacity = false;
             foreach (var group in groups)
             {
                 if (group == null) throw new ArgumentException("Null triangle group", "groups");
                 int surface;
-                // Only the reconstruction route joins color patches belonging to
-                // the same PS geometry. Unknown/independent identities stay apart.
-                if (!reconstructCylinders || group.Surface <= 0 || !surfaces.TryGetValue(group.Surface, out surface))
+                bool joinSurface = group.Surface > 0 && (reconstructCylinders || group.NativeWinding);
+                if (!joinSurface || !surfaces.TryGetValue(group.Surface, out surface))
                 {
                     surface = checked(++nextSurface);
-                    if (reconstructCylinders && group.Surface > 0) surfaces.Add(group.Surface, surface);
+                    if (joinSurface) surfaces.Add(group.Surface, surface);
+                }
+                nativeWinding |= group.NativeWinding;
+                if (!group.NativeWinding) sdkSurfaces.Add(surface);
+                byte opacity = group.Opacity;
+                if (backend == CgrBackend.Legacy && opacity != 255)
+                {
+                    opacity = 255;
+                    legacyOpacity = true;
                 }
                 Dictionary<Tuple<float, float, float>, int> map;
                 if (!maps.TryGetValue(surface, out map)) maps.Add(surface, map = new Dictionary<Tuple<float, float, float>, int>());
@@ -66,7 +77,7 @@ namespace TxTools.ExportByColor
                         }
                         ids[k] = id;
                     }
-                    faces.Add(new CgrWriter.Face { Idx = ids, R = group.R, G = group.G, B = group.B, Surface = surface });
+                    faces.Add(new CgrWriter.Face { Idx = ids, R = group.R, G = group.G, B = group.B, Opacity = opacity, Surface = surface });
                 }
             }
             if (faces.Count == 0) throw new InvalidOperationException("设备无有效三角面");
@@ -74,7 +85,18 @@ namespace TxTools.ExportByColor
             var result = new Result();
             if (!reconstructCylinders)
             {
-                CgrWriter.BuildFile(vertices, faces, output, backend, progress: log, cancellation: cancellation);
+                if (legacyOpacity) log?.Invoke("[PS] 旧版 CGR 编码支持 RGB，半透明材质已写为不透明");
+                bool preserveWinding = nativeWinding && backend != CgrBackend.Legacy;
+                if (preserveWinding && sdkSurfaces.Count > 0)
+                {
+                    // Preserve the SDK fallback's orientation treatment in a mixed export.
+                    var sdkFaces = faces.FindAll(face => sdkSurfaces.Contains(face.Surface));
+                    faces.RemoveAll(face => sdkSurfaces.Contains(face.Surface));
+                    CgrWriter.PreparePsSdkOutput(ref vertices, ref sdkFaces, log, cancellation);
+                    faces.AddRange(sdkFaces);
+                }
+                CgrWriter.BuildFile(vertices, faces, output, backend, CgrWriter.MaxFacesPerChunk, log,
+                    preserveSourceWinding: preserveWinding, cancellation: cancellation);
                 return result;
             }
             stage("整理绕序：" + vertices.Count + " 顶点，" + faces.Count + " 三角面");

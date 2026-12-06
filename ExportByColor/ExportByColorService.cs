@@ -303,7 +303,8 @@ namespace TxTools.ExportByColor
                                     DetailLog(onLog, "[合并缓存] " + name + "：批次 " + batchTriangles + " 面；已落盘");
                                     batch.Colors.Clear();
                                 }), originInverseOverride: selectedOriginInverse, cancellation: cancellation,
-                                preserveHierarchy: format == "3DXML", includePsParents: includePsParents);
+                                preserveHierarchy: format == "3DXML", includePsParents: includePsParents,
+                                readFaceMaterials: format == "CGR" || format == "3DXML");
                             int treeOffset = format == "3DXML" && data.Count > 0
                                 ? package.AppendResourceTree(data[0].Hierarchy, data[0].Hierarchy[0].Name,
                                     data[0].Path, data[0].PathKeys, isJt: false)
@@ -1469,9 +1470,11 @@ namespace TxTools.ExportByColor
         private List<DeviceData> CollectDeviceGroups(List<ITxObject> picked, string originName, Action<string> onLog,
             bool expandedAlready = false, Action<DeviceData> streamSink = null, TxTransformation extraInverse = null,
             TxTransformation originInverseOverride = null, CancellationToken cancellation = default,
-            bool preferPrimitiveColors = false, bool preserveHierarchy = false, bool includePsParents = true)
+            bool preferPrimitiveColors = false, bool preserveHierarchy = false, bool includePsParents = true,
+            bool readFaceMaterials = true)
         {
-            bool readPrimitiveColors = preferPrimitiveColors || Environment.GetEnvironmentVariable("TXTOOLS_CGR_PRIMITIVE_COLORS") == "1";
+            bool readPrimitiveColors = readFaceMaterials || preferPrimitiveColors ||
+                Environment.GetEnvironmentVariable("TXTOOLS_CGR_PRIMITIVE_COLORS") == "1";
             return OnPs(delegate()
             {
                 cancellation.ThrowIfCancellationRequested();
@@ -1533,13 +1536,18 @@ namespace TxTools.ExportByColor
                             continue;
                         }
 
-                        var colorIndex = new Dictionary<string, ColorGroup>();
+                        bool nativeMaterials = readFaceMaterials && PsFaceMaterials.SupportsRuntime();
+                        if (readFaceMaterials && !nativeMaterials)
+                            SafeLog(onLog, "[逐面颜色] 当前 PS 原生库组合未适配，沿用 SDK 颜色");
+                        var colorIndex = new Dictionary<(int Surface, uint Rgba), ColorGroup>();
                         var parts = structure == null ? null : new DeviceData[structure.Nodes.Count];
                         var rootData = dd;
                         const int streamBatchTriangles = 500000;
                         int bufferedTriangles = 0;
                         long totalTriangles = 0;
                         int colorFallbacks = 0;
+                        long nativeTriangles = 0, paletteTriangles = 0;
+                        int nativeFallbacks = 0;
                         int surfaceId = 0;
                         foreach (var instance in geoms)
                         {
@@ -1555,80 +1563,71 @@ namespace TxTools.ExportByColor
                             }
                             var g = instance.Geometry;
                             surfaceId++;
-                            byte r = 160, gg2 = 160, bb2 = 160;
-                            bool actualColor = false;
-                            try
-                            {
-                                // GetColors is the SDK's real design-color API.  Casting only to
-                                // TxGeometry/TxSolid drops proxy and prototype representations.
-                                HashSet<TxColor> colors = null;
-                                var displayable = g as ITxDisplayableObject;
-                                if (displayable != null) colors = displayable.GetColors();
-                                if (colors != null && colors.Count > 0)
-                                {
-                                    StableGeometryColor(colors, ref r, ref gg2, ref bb2);
-                                    actualColor = true;
-                                }
-                                else if (displayable != null)
-                                {
-                                    var fallback = displayable.Color;
-                                    if (fallback != null && (fallback.Red != 0 || fallback.Green != 0 || fallback.Blue != 0))
-                                    {
-                                        r = fallback.Red; gg2 = fallback.Green; bb2 = fallback.Blue;
-                                        actualColor = true;
-                                    }
-                                }
-                                if (!actualColor)
-                                {
-                                    colorFallbacks++;
-                                    DetailLog(onLog, "[颜色缺失] 类型=" + g.GetType().FullName + "；对象=" + ObjKey(g) + "；使用默认灰色 RGB=160,160,160");
-                                }
-                            }
-                            catch (Exception ex)
-                            {
-                                colorFallbacks++;
-                                DetailLog(onLog, "[颜色读取失败] " + surfaceId + "：" + ex.Message + "；使用默认灰色");
-                            }
-                            DetailLog(onLog, "[几何颜色] " + dev.Name + "/" + surfaceId + " 类型=" + g.GetType().Name + " 来源=" + (actualColor ? "设计色" : "默认灰色") + " RGB=" + r + "," + gg2 + "," + bb2);
-                            string rgb = surfaceId + ":" + r + "," + gg2 + "," + bb2;
-                            ColorGroup cg;
-                            if (!colorIndex.TryGetValue(rgb, out cg))
-                            {
-                                cg = new ColorGroup { R = r, G = gg2, B = bb2, Surface = surfaceId };
-                                colorIndex[rgb] = cg;
-                                dd.Colors.Add(cg);
-                            }
+                            byte gray = readFaceMaterials ? (byte)(PsFaceMaterials.ModelGray & 0xff) : (byte)160;
+                            byte r = gray, gg2 = gray, bb2 = gray;
                             try
                             {
                                 DetailLog(onLog, "[几何读取开始] " + dev.Name + "/" + surfaceId + "；" + ObjKey(g) + "；" + g.GetType().Name);
                                 var a = g.Approximation;
                                 DetailLog(onLog, "[几何读取完成] " + dev.Name + "/" + surfaceId + "；" + ObjKey(g));
-                                if (a == null || a.Points == null || a.Points.Length < 3) continue;
-                                var pts = a.Points;
+                                var pts = a?.Points;
+                                if (pts == null || pts.Length < 3) continue;
+                                var primitives = a.Primitives;
+                                PsFaceMaterials.Snapshot materials = null;
+                                if (nativeMaterials)
+                                {
+                                    try
+                                    {
+                                        materials = PsFaceMaterials.Read(g, pts, EnumerateTriangles(primitives, pts.Length), cancellation);
+                                    }
+                                    catch (Exception ex) when (ex is InvalidDataException || ex is EntryPointNotFoundException ||
+                                        ex is DllNotFoundException || ex is BadImageFormatException || ex is System.Runtime.InteropServices.SEHException)
+                                    {
+                                        DetailLog(onLog, "[逐面颜色回退] " + ObjKey(g) + "；" + ex.Message);
+                                    }
+                                    if (materials == null) nativeFallbacks++;
+                                    else
+                                    {
+                                        nativeTriangles += materials.Rgba.Length;
+                                        paletteTriangles += materials.PaletteTriangles;
+                                    }
+                                }
+                                if (materials == null && !TryGeometryColor(g, onLog, ref r, ref gg2, ref bb2))
+                                    colorFallbacks++;
                                 var outputTransform = instance.WorldLocation;
                                 if (originInverse != null) outputTransform = TxTransformation.Multiply(originInverse, outputTransform);
                                 if (extraInverse != null) outputTransform = TxTransformation.Multiply(extraInverse, outputTransform);
-                                foreach (var prim in a.Primitives)
+                                int triangleIndex = 0;
+                                foreach (var prim in primitives)
                                 {
                                     byte pr = r, pg = gg2, pb = bb2;
-                                    // JT fallback uses the finest colour PS exposes. Ordinary PS export
-                                    // still uses design colour unless primitive colours were enabled.
-                                    if (readPrimitiveColors)
-                                    { byte tr, tg2, tb; if (TryPrimitiveColor(prim, out tr, out tg2, out tb)) { pr = tr; pg = tg2; pb = tb; } }
-                                    string primitiveRgb = surfaceId + ":" + pr + "," + pg + "," + pb;
+                                    if (materials == null && readPrimitiveColors &&
+                                        TryPrimitiveColor(prim, out byte tr, out byte tg, out byte tb))
+                                    {
+                                        pr = tr; pg = tg; pb = tb;
+                                    }
+                                    uint sdkRgba = 0xff000000u | (uint)(pr | (pg << 8) | (pb << 16));
                                     foreach (var idx in ApproximationTriangles.Indices(prim, pts.Length))
                                     {
                                         if ((totalTriangles & 1023) == 0) cancellation.ThrowIfCancellationRequested();
-                                        ColorGroup primitiveGroup;
-                                        if (!colorIndex.TryGetValue(primitiveRgb, out primitiveGroup))
+                                        uint rgba = materials == null ? sdkRgba : materials.Rgba[triangleIndex];
+                                        bool reverse = materials != null && materials.ReverseWinding[triangleIndex];
+                                        triangleIndex++;
+                                        var key = (surfaceId, rgba);
+                                        if (!colorIndex.TryGetValue(key, out var primitiveGroup))
                                         {
-                                            primitiveGroup = new ColorGroup { R = pr, G = pg, B = pb, Surface = surfaceId };
-                                            colorIndex[primitiveRgb] = primitiveGroup;
+                                            primitiveGroup = new ColorGroup
+                                            {
+                                                R = (byte)rgba, G = (byte)(rgba >> 8), B = (byte)(rgba >> 16),
+                                                Opacity = (byte)(rgba >> 24), Surface = surfaceId,
+                                                NativeWinding = materials != null
+                                            };
+                                            colorIndex.Add(key, primitiveGroup);
                                             dd.Colors.Add(primitiveGroup);
                                         }
                                         var p0 = outputTransform.Transform(pts[idx[0]]);
-                                        var p1 = outputTransform.Transform(pts[idx[1]]);
-                                        var p2 = outputTransform.Transform(pts[idx[2]]);
+                                        var p1 = outputTransform.Transform(pts[idx[reverse ? 2 : 1]]);
+                                        var p2 = outputTransform.Transform(pts[idx[reverse ? 1 : 2]]);
                                         primitiveGroup.Tris.Add(new float[]
                                         {
                                             (float)p0.X, (float)p0.Y, (float)p0.Z,
@@ -1643,12 +1642,6 @@ namespace TxTools.ExportByColor
                                             dd = new DeviceData { Name = dev.Name, Path = dd.Path };
                                             colorIndex.Clear();
                                             bufferedTriangles = 0;
-                                            if (!colorIndex.TryGetValue(rgb, out cg))
-                                            {
-                                                cg = new ColorGroup { R = r, G = gg2, B = bb2, Surface = surfaceId };
-                                                colorIndex[rgb] = cg;
-                                                dd.Colors.Add(cg);
-                                            }
                                         }
                                     }
                                 }
@@ -1660,6 +1653,9 @@ namespace TxTools.ExportByColor
                         }
                         SafeLog(onLog, "[采集] " + dev.Name + "：" + geoms.Count + " 个几何，" + totalTriangles + " 个三角面" +
                             (colorFallbacks == 0 ? "" : "，" + colorFallbacks + " 个使用默认灰色"));
+                        if (nativeMaterials)
+                            SafeLog(onLog, "[逐面颜色] " + dev.Name + "：" + nativeTriangles + " 个原生材质三角面，其中 " +
+                                paletteTriangles + " 个来自面组调色板；SDK 颜色回退 " + nativeFallbacks + " 个几何");
                         if (AppearanceGeometrySource.IsAppearance(dev) && totalTriangles == 0)
                             throw new InvalidOperationException("外观关联零件未提供有效三角面：" + dev.Name);
                         appearanceScope.Dispose(); // restore before any storage reload can invalidate objects
@@ -1699,6 +1695,41 @@ namespace TxTools.ExportByColor
                 }
                 return result;
             });
+        }
+
+        private static bool TryGeometryColor(ITxGeometry geometry, Action<string> log, ref byte r, ref byte g, ref byte b)
+        {
+            try
+            {
+                if (geometry is ITxDisplayableObject displayable)
+                {
+                    var colors = displayable.GetColors();
+                    if (colors != null && colors.Count > 0)
+                    {
+                        StableGeometryColor(colors, ref r, ref g, ref b);
+                        return true;
+                    }
+                    var color = displayable.Color;
+                    if (color != null && (color.Red != 0 || color.Green != 0 || color.Blue != 0))
+                    {
+                        r = color.Red; g = color.Green; b = color.Blue;
+                        return true;
+                    }
+                }
+                DetailLog(log, "[颜色缺失] " + ObjKey(geometry) + "；使用默认灰色 RGB=" + r);
+            }
+            catch (Exception ex)
+            {
+                DetailLog(log, "[颜色读取失败] " + ObjKey(geometry) + "；" + ex.Message);
+            }
+            return false;
+        }
+
+        private static IEnumerable<int[]> EnumerateTriangles(IEnumerable<TxPrimitiveData> primitives, int pointCount)
+        {
+            foreach (var primitive in primitives)
+                foreach (var triangle in ApproximationTriangles.Indices(primitive, pointCount))
+                    yield return triangle;
         }
 
         private static List<GeometryInstance> EnumDeviceGeometries(ITxObject dev, ref TxLibraryStorage st,
