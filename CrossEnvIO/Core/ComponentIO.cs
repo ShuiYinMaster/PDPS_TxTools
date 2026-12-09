@@ -164,7 +164,8 @@ namespace TxTools.CrossEnvIO
                     {
                         LibraryInsertion.AtDestination(path, libraryRoot, sdkPath =>
                         {
-                            var data = new TxInsertComponentCreationData(instanceName?.Invoke(i), sdkPath)
+                            // An empty name preserves the name embedded in the model document.
+                            var data = new TxInsertComponentCreationData(instanceName?.Invoke(i) ?? string.Empty, sdkPath)
                             {
                                 AbsoluteLocation = new TxTransformation()
                             };

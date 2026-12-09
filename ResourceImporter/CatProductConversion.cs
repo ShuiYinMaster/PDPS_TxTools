@@ -74,6 +74,8 @@ namespace TxTools.ResourceImporter
                         !ResourceImportSession.SamePath(file, source) || !SameFrame(local, Frame12.Identity))
                         throw new InvalidDataException("CATProduct 装配索引与所选根文件不匹配。");
                     frame = Frame12.Identity;
+                    // 根节点名优先取索引里的产品名，缺失时才保留文件名。
+                    if (!string.IsNullOrWhiteSpace(node.Name)) structure.Name = node.Name.Trim();
                     structureNodes.Add(node.Id, structure);
                 }
                 else

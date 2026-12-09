@@ -340,13 +340,13 @@ namespace TxTools.CatiaPartTree.Conversion
         static byte[] Segment(Guid id,int type,byte[] body){return Build(w=>{w.Write(id.ToByteArray());w.Write(type);w.Write(body.Length+24);w.Write(body);});}
         public static void Write(VehicleMeshScene scene,string output)
         {
-            scene.Validate();WriteCore(scene.vehicleFrameId,"CadDrop.VehicleFrame",scene.shapes,null,null,output);
+            scene.Validate();WriteCore(scene.vehicleFrameId,scene.vehicleFrameId,"CadDrop.VehicleFrame",scene.shapes,null,null,output);
         }
         public static void Write(SourceMeshScene scene,string output)
         {
             scene.Validate();
             if(scene.instances!=null)WriteInstanced(scene,output);
-            else WriteCore(scene.name,"CadDrop.SourceFrame",scene.shapes,scene.structure,scene.partShapes,output);
+            else WriteCore(scene.name,scene.FileName,"CadDrop.SourceFrame",scene.shapes,scene.structure,scene.partShapes,output);
         }
         // Instanced assemblies write each source definition once in local
         // coordinates. Occurrence nodes carry only the placement transform and
@@ -453,7 +453,7 @@ namespace TxTools.CatiaPartTree.Conversion
             int descendantCount=1+assemblies.Count+occurrences.Count*4+definitions.Count(item=>item!=null&&item.GroupId!=0)+pieces.Count;
             var graph=Build(w=>{
                 w.Write(Element(Type("10dd103e"),1,Build(b=>{BaseNode(b,0);b.Write(1);b.Write(metaId);
-                    b.Write(1);String(b,scene.name+".jt");Bounds(b,allLo,allHi);b.Write(F(pieces.Sum(p=>Area(p))));
+                    b.Write(1);String(b,scene.FileName+".jt");Bounds(b,allLo,allHi);b.Write(F(pieces.Sum(p=>Area(p))));
                     Range(b,pieces.Sum(p=>p.VertexRecords));Range(b,descendantCount);
                     Range(b,totalFaces);Bounds(b,allLo,allHi);})));
                 w.Write(MetaDataNode(metaId,root.Children.Select(EntryId).ToArray()));
@@ -653,7 +653,7 @@ namespace TxTools.CatiaPartTree.Conversion
         }
         // Build the output tree. A source assembly manifest keeps its containers;
         // a single part or a legacy flat manifest becomes one level under the root.
-        static void WriteCore(string sceneName,string frameProperty,MeshShape[] shapes,AssemblyStructureNode structure,
+        static void WriteCore(string sceneName,string fileName,string frameProperty,MeshShape[] shapes,AssemblyStructureNode structure,
             MeshShape[][] partShapes,string output)
         {
             var pieces=new List<Piece>();
@@ -714,7 +714,7 @@ namespace TxTools.CatiaPartTree.Conversion
             int descendantCount = 1 + assemblies.Count + parts.Count * 4 + parts.Count(part => part.GroupId != 0) + pieces.Count;
             var graph=Build(w=>{
                 w.Write(Element(Type("10dd103e"),1,Build(b=>{BaseNode(b,0);b.Write(1);b.Write(metaId);
-                    b.Write(1);String(b,sceneName+".jt");Bounds(b,allLo,allHi);b.Write(F(pieces.Sum(p=>Area(p))));
+                    b.Write(1);String(b,fileName+".jt");Bounds(b,allLo,allHi);b.Write(F(pieces.Sum(p=>Area(p))));
                     Range(b,pieces.Sum(p=>p.VertexRecords));Range(b,descendantCount);
                     Range(b,totalFaces);Bounds(b,allLo,allHi);})));
                 w.Write(MetaDataNode(metaId, root.Children.Select(EntryId).ToArray()));

@@ -82,7 +82,7 @@ namespace TxTools.ResourceImporter
         }
 
         internal async Task ImportBatchAsync(IReadOnlyList<ResourceImportItem> items, bool skipHidden, CancellationToken cancel,
-            IProgress<int> conversionProgress, Action<string> sceneProgress, bool useModelName = true)
+            IProgress<int> conversionProgress, Action<string> sceneProgress, bool useModelName = true, bool flattenRoot = false)
         {
             foreach (var item in items)
             {
@@ -102,7 +102,7 @@ namespace TxTools.ResourceImporter
                 {
                     try
                     {
-                        var prepared = ResourceConversion.PreparePackage(entry.Item.File, entry.Destination, cancel, skipHidden);
+                        var prepared = ResourceConversion.PreparePackage(entry.Item.File, entry.Destination, cancel, skipHidden, flattenRoot);
                         entry.StagedPackage = prepared.Package;
                         entry.Item.Warnings = prepared.Warnings;
                     }
@@ -205,7 +205,7 @@ namespace TxTools.ResourceImporter
                 {
                     undo.EnsureDocument();
                     ready[index].Item.SceneWriteAttempted = true;
-                }, allowRoot: true, instanceName: index => useModelName ? null : Path.GetFileNameWithoutExtension(ready[index].Item.File));
+                }, allowRoot: true, instanceName: index => useModelName ? string.Empty : Path.GetFileNameWithoutExtension(ready[index].Item.File));
 
                 if (target != null)
                 {

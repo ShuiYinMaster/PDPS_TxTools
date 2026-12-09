@@ -14,6 +14,47 @@ namespace TxTools.CatiaPartTree.Conversion
         static int Find(byte[] d,byte[] value,int start,int end){for(int p=start;p<=end-value.Length;p++)if(value.Where((v,i)=>d[p+i]!=v).Count()==0)return p;return -1;}
         static byte[] Slice(byte[] d,int p,int n){Range(d,p,n);var result=new byte[n];Buffer.BlockCopy(d,p,result,0,n);return result;}
         static readonly byte[] V5Magic=Encoding.ASCII.GetBytes("V5_CFV2\0");
+        // CATPart 的 CFV 目录里 "ASMPRODUCT" 记录后紧跟一个长度前缀（含长度字节本身）
+        // 的 UTF-8 名称，即 CATIA 树里显示的产品/零件名，可与文件名不同。CGR 只保存几何，
+        // 不含该记录，因此 CGR 仍以文件名命名。
+        static readonly byte[] ProductMarker=Encoding.ASCII.GetBytes("ASMPRODUCT");
+        internal static string ProductName(byte[] data)
+        {
+            if(data==null||data.Length<32)return null;
+            for(int p=Find(data,ProductMarker,0,data.Length);p>=0;p=Find(data,ProductMarker,p+1,data.Length))
+            {
+                int position=p+ProductMarker.Length;
+                if(position>=data.Length)return null;
+                int length=data[position]-1;
+                if(length<=0||length>200||position+1+length>data.Length)continue;
+                string name=Encoding.UTF8.GetString(data,position+1,length).Trim();
+                if(name.Length!=0&&name.All(character=>!char.IsControl(character)&&character!='\uFFFD'))return name;
+            }
+            return null;
+        }
+        // 目录块通常在文件开头，只读前 4 MB 即可判定，避免为取名再整份读入。
+        internal static string ProductName(string path)
+        {
+            try
+            {
+                using(var stream=File.OpenRead(path))
+                {
+                    int size=(int)Math.Min(stream.Length,4*1024*1024);
+                    var buffer=new byte[size];
+                    int read=0;
+                    while(read<size)
+                    {
+                        int count=stream.Read(buffer,read,size-read);
+                        if(count<=0)break;
+                        read+=count;
+                    }
+                    if(read<size)Array.Resize(ref buffer,read);
+                    return ProductName(buffer);
+                }
+            }
+            catch(IOException){return null;}
+            catch(UnauthorizedAccessException){return null;}
+        }
         static string Hex(byte[] d,int p,int n)
         {
             if(p<0||p>d.Length-n)return "-";

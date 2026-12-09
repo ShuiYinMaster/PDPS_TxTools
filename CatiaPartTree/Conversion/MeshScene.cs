@@ -296,6 +296,10 @@ namespace TxTools.CatiaPartTree.Conversion
     public sealed class SourceMeshScene
     {
         public string name;
+        // 模型文件名（不含扩展名），用于 JT 内部对 LOD 文件的引用。留空时与 name 相同。
+        // 装配导入用源产品的真实名称作 name，同时把源文件名留在这里，
+        // 保证 JT 里的文件引用与 cojt 内实际文件名一致。
+        public string fileName;
         public string sourceFile;
         public string sourceSha256;
         public string unit = "mm";
@@ -309,6 +313,7 @@ namespace TxTools.CatiaPartTree.Conversion
         // instances carry the placement frame and refer to a definition.
         public MeshShape[][] definitions;
         public AssemblyInstance[] instances;
+        internal string FileName { get { return string.IsNullOrWhiteSpace(fileName) ? name : fileName; } }
         public void Validate()
         {
             if(string.IsNullOrWhiteSpace(name)||string.IsNullOrWhiteSpace(sourceFile)||string.IsNullOrWhiteSpace(sourceSha256)
@@ -392,10 +397,12 @@ namespace TxTools.CatiaPartTree.Conversion
             if(!Path.GetExtension(path).Equals(".CATPart",StringComparison.OrdinalIgnoreCase))throw new NotSupportedException("Direct part conversion requires CATPart");
             byte[] data=File.ReadAllBytes(path);string hash;
             using(var sha=System.Security.Cryptography.SHA256.Create())hash=BitConverter.ToString(sha.ComputeHash(data)).Replace("-", "").ToLowerInvariant();
-            string name=Path.GetFileNameWithoutExtension(path);
+            string fileName=Path.GetFileNameWithoutExtension(path);
+            // 模型名优先取 CATPart 内嵌的产品名，取不到才用文件名。
+            string name=NativeCadReader.ProductName(data)??fileName;
             var mesh=NativeCadReader.Mesh(NativeCadReader.EmbeddedCgr(data),name,"source/1",path,hash,out warning);
             // Geometry and digest come from the same immutable byte snapshot.
-            return new SourceMeshScene{name=name,sourceFile=path,sourceSha256=hash,shapes=new[]{mesh}};
+            return new SourceMeshScene{name=name,fileName=fileName,sourceFile=path,sourceSha256=hash,shapes=new[]{mesh}};
         }
     }
 }

@@ -393,7 +393,9 @@
     <Compile Include="AutoFance\FenceDesign.cs" />
     <Compile Include="AutoFance\FenceDoubleGate.cs" />
     <Compile Include="AutoFance\FenceDxfReader.cs" />
-    <Compile Include="AutoFance\FenceEditWorkspace.cs" />
+    <Compile Include="AutoFance\FenceEditWorkspace.cs">
+      <SubType>UserControl</SubType>
+    </Compile>
     <Compile Include="AutoFance\FenceGeometryBuilder.cs" />
     <Compile Include="AutoFance\FenceLayoutPlanner.cs" />
     <Compile Include="AutoFance\FenceParameters.cs" />
@@ -460,9 +462,11 @@
     </Compile>
     <Compile Include="LineToSolid\LineToSolidForm.Editing.cs">
       <DependentUpon>LineToSolidForm.cs</DependentUpon>
+      <SubType>Form</SubType>
     </Compile>
     <Compile Include="LineToSolid\LineToSolidForm.ViewportEditing.cs">
       <DependentUpon>LineToSolidForm.cs</DependentUpon>
+      <SubType>Form</SubType>
     </Compile>
     <Compile Include="LineToSolid\PolylineReader.cs" />
     <Compile Include="LineToSolid\RouteDesign.cs" />
@@ -720,6 +724,7 @@
     <Compile Include="ResourceImporter\ResourceCustomizationInstallation.cs" />
     <Compile Include="ResourceImporter\ResourceImportSession.cs" />
     <Compile Include="ResourceImporter\ResourceImporterCommand.cs" />
+    <Compile Include="ResourceImporter\ResourceImporterPreferences.cs" />
     <Compile Include="ResourceImporter\CojtFolderTree.cs" />
     <Compile Include="ResourceImporter\CojtFolderEdits.cs" />
     <Compile Include="ResourceImporter\ResourcePrototypeImages.cs" />

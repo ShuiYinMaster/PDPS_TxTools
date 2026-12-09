@@ -32,7 +32,7 @@ namespace TxTools.ResourceImporter
         }
 
         internal static (string Package, string[] Warnings) PreparePackage(string source, string finalPackage,
-            CancellationToken cancel, bool skipHidden = false)
+            CancellationToken cancel, bool skipHidden = false, bool flattenRoot = false)
         {
             cancel.ThrowIfCancellationRequested();
             source = Path.GetFullPath(source);
@@ -46,7 +46,7 @@ namespace TxTools.ResourceImporter
                 {
                     workspace = TxToolsTemp.SessionDirectory("ResourceImporter", "jt");
                     converted = Path.Combine(workspace, "model.jt");
-                    warnings = Convert(source, converted, workspace, cancel, skipHidden);
+                    warnings = Convert(source, converted, workspace, cancel, skipHidden, flattenRoot);
                 }
                 cancel.ThrowIfCancellationRequested();
 
@@ -81,7 +81,8 @@ namespace TxTools.ResourceImporter
             catch (UnauthorizedAccessException) { }
         }
 
-        internal static string[] Convert(string source, string jt, string workspace, CancellationToken cancel, bool skipHidden = false)
+        internal static string[] Convert(string source, string jt, string workspace, CancellationToken cancel, bool skipHidden = false,
+            bool flattenRoot = false)
         {
             cancel.ThrowIfCancellationRequested();
             source = Path.GetFullPath(source);
@@ -102,7 +103,7 @@ namespace TxTools.ResourceImporter
                     case ".step":
                     case ".stp":
                     case ".3dxml":
-                        option = "assembly=" + PrepareAssembly(source, extension == ".3dxml", skipHidden, workspace, cancel, warnings, out digest);
+                        option = "assembly=" + PrepareAssembly(source, extension == ".3dxml", skipHidden, workspace, cancel, warnings, out digest, flattenRoot);
                         break;
                     case ".cgr":
                         digest = CatiaImportSource.Hash(input);
@@ -154,7 +155,7 @@ namespace TxTools.ResourceImporter
         }
 
         private static string PrepareAssembly(string file, bool threeDXml, bool skipHidden, string workspace, CancellationToken cancel,
-            List<string> warnings, out string digest)
+            List<string> warnings, out string digest, bool flattenRoot = false)
         {
             var source = threeDXml ? ThreeDXmlSource.Read(file, cancel, allowXmlGeometry: true, readVisibility: skipHidden)
                 : StepSource.Read(file, cancel, readVisibility: skipHidden);
@@ -234,8 +235,16 @@ namespace TxTools.ResourceImporter
                     Frame = part.Frame
                 });
             }
-            var structure = new AssemblyStructureNode { Name = Path.GetFileNameWithoutExtension(file) };
-            structure.Add(MapStructure(source.Root, partIndex));
+            // 合成根只为给清单一个非零件的根。它与源根同名时，PS 里会在实例下再套一层同名节点；
+            // flattenRoot 时直接把映射后的源根当作清单根，少掉这一层。
+            var mapped = MapStructure(source.Root, partIndex);
+            var structure = flattenRoot && mapped != null && !mapped.IsPart
+                ? mapped
+                : new AssemblyStructureNode { Name = ProductName(source.Root) ?? Path.GetFileNameWithoutExtension(file) };
+            if (ReferenceEquals(structure, mapped))
+                // 直接复用源根时，名称仍取产品名，避免落到节点键（GUID）上。
+                structure.Name = ProductName(source.Root) ?? Path.GetFileNameWithoutExtension(file);
+            else if (mapped != null) structure.Add(mapped);
             if (structure.Children.Count == 0)
                 throw new InvalidDataException("装配层级没有可导入的几何。");
             string manifest = Path.Combine(workspace, "assembly.bin");
@@ -261,6 +270,16 @@ namespace TxTools.ResourceImporter
         }
 
         private static string InstanceName(StructureNode node) => string.IsNullOrWhiteSpace(node.SourceName) ? node.Key : node.SourceName;
+
+        // 根产品的真实名称：优先源文件里的实例/文档名，其次是零件号，都没有才退回文件名。
+        // 该名称会写进装配清单并成为 JT 的产品名，即 PS 里的「模型默认实例名称」。
+        private static string ProductName(StructureNode node)
+        {
+            if (node == null) return null;
+            if (!string.IsNullOrWhiteSpace(node.SourceName)) return node.SourceName.Trim();
+            if (!string.IsNullOrWhiteSpace(node.PartNumber)) return node.PartNumber.Trim();
+            return null;
+        }
 
         private static void IndexNodes(StructureNode node, IDictionary<string, StructureNode> nodes)
         {

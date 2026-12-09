@@ -17,6 +17,7 @@ namespace TxTools.ResourceImporter
         private const int EmSetCueBanner = 0x1501;
         private static readonly Size Design = new Size(760, 610);
         private const string QueueDragFormat = "TxTools.ResourceImporter.Queue";
+        private const string PlacementDragFormat = "TxTools.ResourceImporter.Placement";
         private readonly ResourceImportSession _session;
         private readonly ListView _files = new ListView
         {
@@ -42,8 +43,10 @@ namespace TxTools.ResourceImporter
         };
         private readonly ToolStripControlHost _searchHost;
         private List<ResourceFolderMatch> _folderMatches = new List<ResourceFolderMatch>();
-        private readonly CheckBox _skipHidden = FormUiKit.MkCheckBox("跳过隐藏几何体（3DXML / STEP）", true);
-        private readonly CheckBox _useModelName = FormUiKit.MkCheckBox("使用模型默认实例名称", true);
+        private readonly CheckBox _skipHidden = FormUiKit.MkCheckBox("跳过隐藏几何体", true);
+        private readonly CheckBox _useModelName = FormUiKit.MkCheckBox("使用模型实例名", true);
+        private readonly CheckBox _flattenRoot = FormUiKit.MkCheckBox("去掉装配根节点", false);
+        private readonly ResourceImporterPreferences _preferences = ResourceImporterPreferences.Load();
         private readonly Label _status = new Label { AutoSize = true, Anchor = AnchorStyles.Left };
         private readonly ProgressBar _progressBar = new ProgressBar
         {
@@ -51,9 +54,25 @@ namespace TxTools.ResourceImporter
         };
         private readonly Dictionary<ResourceImportItem, TreeNode> _placements = new Dictionary<ResourceImportItem, TreeNode>();
         private CojtFolderEdits _folderEdits;
-        private readonly ContextMenuStrip _prototypeMenu = new ContextMenuStrip();
+        // 原型下拉用 ListBox 承载：Dropdown 自身不会滚动，原型多时会撑满屏幕。
+        private readonly ListBox _prototypeList = new ListBox
+        {
+            BorderStyle = BorderStyle.None, IntegralHeight = false, DrawMode = DrawMode.OwnerDrawFixed,
+            TabStop = true, AccessibleName = "设备原型"
+        };
+        private readonly ToolStripDropDown _prototypePopup = new ToolStripDropDown
+        {
+            AutoSize = false, Padding = Padding.Empty, Margin = Padding.Empty
+        };
+        private readonly ToolStripControlHost _prototypeHost;
         private readonly ImageList _images = new ImageList();
         private ListViewItem[] _prototypeRows = Array.Empty<ListViewItem>();
+        // 记录最近一次多选的结果：点开原型下拉时 ListView 会把选择折叠成一行，
+        // 用它把整批选择还原回来，避免批量设置只作用到被点的那一行。
+        private ListViewItem[] _multiSelection = Array.Empty<ListViewItem>();
+        // 点击原型单元格那一刻锁定的目标行。ListView 折叠选择的时机不可靠，
+        // 不能在弹窗打开时再去读 SelectedItems，否则多选可能已经被折成一行。
+        private ListViewItem[] _prototypeTargetRows;
         private CancellationTokenSource _active;
         private ResourceImportItem[] _dragItems;
         private bool _scaled, _applyingBatch;
@@ -78,6 +97,11 @@ namespace TxTools.ResourceImporter
                 AutoSize = false, Margin = Padding.Empty, Padding = Padding.Empty
             };
             _searchPopup.Items.Add(_searchHost);
+            _prototypeHost = new ToolStripControlHost(_prototypeList)
+            {
+                AutoSize = false, Margin = Padding.Empty, Padding = Padding.Empty
+            };
+            _prototypePopup.Items.Add(_prototypeHost);
             _files.Columns.Add("文件名称");
             _files.Columns.Add("设备原型");
             _files.SmallImageList = _images;
@@ -107,7 +131,7 @@ namespace TxTools.ResourceImporter
             footer.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             footer.Controls.Add(_status, 0, 0);
             footer.Controls.Add(ButtonRow(_import, _cancel), 1, 0);
-            var options = ButtonRow(_skipHidden, _useModelName);
+            var options = ButtonRow(_skipHidden, _useModelName, _flattenRoot);
             frame.Controls.Add(options, 0, 1);
             frame.SetColumnSpan(options, 2);
             frame.Controls.Add(_progressBar, 0, 2);
@@ -115,6 +139,13 @@ namespace TxTools.ResourceImporter
             frame.Controls.Add(footer, 0, 3);
             frame.SetColumnSpan(footer, 2);
             Controls.Add(frame);
+            // 勾选状态跨会话记忆，只影响后续导入，不改已导入资源。
+            _flattenRoot.Checked = _preferences.FlattenAssemblyRoot;
+            _flattenRoot.CheckedChanged += (s, e) =>
+            {
+                _preferences.FlattenAssemblyRoot = _flattenRoot.Checked;
+                _preferences.Save();
+            };
             WireEvents();
             SetStatus();
         }
@@ -319,27 +350,37 @@ namespace TxTools.ResourceImporter
             _images.ImageSize = new Size(size, size);
             _images.ColorDepth = ColorDepth.Depth32Bit;
             _ = _images.Handle;
-            _prototypeMenu.Font = FormUiKit.BaseFont;
-            _prototypeMenu.ImageScalingSize = _images.ImageSize;
+            _prototypeList.Font = FormUiKit.BaseFont;
+            _prototypeList.ItemHeight = Math.Max(_images.ImageSize.Height + 6, Font.Height + 8);
             foreach (var type in _session.Prototypes)
             {
                 ResourcePrototypeImages.Add(_images, type, Font.FontFamily);
-                var option = new ToolStripMenuItem(type.Label == type.Type ? type.Type : type.Label + "  (" + type.Type + ")",
-                    _images.Images[type.Type]);
-                option.Click += (s, e) => ApplyPrototype(type);
-                _prototypeMenu.Items.Add(option);
+                _prototypeList.Items.Add(type);
             }
         }
 
         private void WireEvents()
         {
             _add.Click += (s, e) => Browse();
-            _prototype.Click += (s, e) => ShowPrototypeMenu(_prototype, new Point(0, _prototype.Height),
+            _prototype.Click += (s, e) => ShowPrototypePopup(_prototype, new Point(0, _prototype.Height),
                 _files.SelectedItems.Cast<ListViewItem>().ToArray());
-            _prototypeMenu.Closed += (s, e) =>
+            _prototypeList.MouseClick += (s, e) =>
             {
-                if (e.CloseReason != ToolStripDropDownCloseReason.ItemClicked)
-                    _prototypeRows = Array.Empty<ListViewItem>();
+                int index = _prototypeList.IndexFromPoint(e.Location);
+                if (index >= 0) ChoosePrototype(index);
+            };
+            _prototypeList.DrawItem += DrawPrototypeItem;
+            // ListBox 只有拿到焦点才会响应滚轮，鼠标移入即接管。
+            _prototypeList.MouseEnter += (s, e) => { if (!_prototypeList.Focused) _prototypeList.Focus(); };
+            _prototypeList.KeyDown += (s, e) =>
+            {
+                if (e.KeyCode == Keys.Enter) { ChoosePrototype(_prototypeList.SelectedIndex); e.Handled = e.SuppressKeyPress = true; }
+                else if (e.KeyCode == Keys.Escape) { _prototypePopup.Close(); e.Handled = e.SuppressKeyPress = true; }
+            };
+            _prototypePopup.Closed += (s, e) =>
+            {
+                _prototypeRows = Array.Empty<ListViewItem>();
+                _prototypeTargetRows = null;
             };
             _remove.Click += (s, e) => RemoveSelected();
             _assign.Click += (s, e) => Assign(SelectedItems(), _folders.SelectedNode);
@@ -364,7 +405,12 @@ namespace TxTools.ResourceImporter
             _files.Resize += (s, e) => SizeColumns();
             _files.DrawColumnHeader += (s, e) => e.DrawDefault = true;
             _files.DrawSubItem += DrawFileSubItem;
-            _files.SelectedIndexChanged += (s, e) => UpdateControls();
+            _files.SelectedIndexChanged += (s, e) =>
+            {
+                var selected = _files.SelectedItems.Cast<ListViewItem>().ToArray();
+                if (selected.Length > 1) _multiSelection = selected;
+                UpdateControls();
+            };
             _folders.AfterSelect += (s, e) => UpdateControls();
             _files.KeyDown += (s, e) =>
             {
@@ -376,6 +422,30 @@ namespace TxTools.ResourceImporter
                     OpenRowPrototype(_files.FocusedItem);
                 else return;
                 e.Handled = e.SuppressKeyPress = true;
+            };
+            _files.MouseDown += (s, e) =>
+            {
+                if (e.Button != MouseButtons.Left) return;
+                var clicked = _files.GetItemAt(e.X, e.Y);
+                bool prototypeCell = clicked != null &&
+                    PrototypeBounds(clicked.SubItems[1].Bounds).Contains(e.Location);
+                if (!prototypeCell)
+                {
+                    // 普通点击会重建选择集，上次记下的多选作废。
+                    _multiSelection = Array.Empty<ListViewItem>();
+                    return;
+                }
+                // 点击行属于点击前的多选时，整批都作为目标：点开下拉不会丢掉批量语义。
+                _prototypeTargetRows = _multiSelection.Length > 1 && Array.IndexOf(_multiSelection, clicked) >= 0
+                    ? _multiSelection
+                    : new[] { clicked };
+                if (_prototypeTargetRows.Length > 1)
+                {
+                    // 同时把高亮恢复成整批，让界面和实际应用范围一致。
+                    _files.BeginUpdate();
+                    try { foreach (var row in _prototypeTargetRows) if (_files.Items.Contains(row)) row.Selected = true; }
+                    finally { _files.EndUpdate(); }
+                }
             };
             _files.MouseClick += (s, e) =>
             {
@@ -394,13 +464,26 @@ namespace TxTools.ResourceImporter
                 }
             };
             _folders.BeforeExpand += (s, e) => CojtFolderTree.Populate(e.Node, SetStatus);
+            // 已放置的条目可以直接在右侧树里拖动，改放到另一个目录。
+            _folders.ItemDrag += (s, e) =>
+            {
+                // ItemDragEventArgs.Item 是 object（TreeView/ListView 共用），先转成节点。
+                if (_active != null || !(e.Item is TreeNode node) || !(node.Tag is ResourceImportItem placed)) return;
+                _folders.SelectedNode = node;
+                try { _folders.DoDragDrop(new DataObject(PlacementDragFormat, placed), DragDropEffects.Move); }
+                catch (InvalidOperationException) { }
+            };
             _folders.DragEnter += FolderDragOver;
             _folders.DragOver += FolderDragOver;
             _folders.DragDrop += (s, e) =>
             {
                 if (_active != null) return;
+                var node = CojtFolderTree.At(_folders, e);
                 if (_dragItems != null && e.Data.GetDataPresent(QueueDragFormat))
-                    Assign(_dragItems, CojtFolderTree.At(_folders, e));
+                    Assign(_dragItems, node);
+                else if (e.Data.GetDataPresent(PlacementDragFormat) &&
+                         e.Data.GetData(PlacementDragFormat) is ResourceImportItem placed)
+                    Assign(new[] { placed }, node);
             };
             FileDropInput.Wire(() => _active == null && SelectedItems().Length > 0, AssignDroppedFolder,
                 message => SetStatus(message), _folders);
@@ -447,15 +530,81 @@ namespace TxTools.ResourceImporter
         {
             if (_active != null || ((ResourceImportItem)row.Tag).SceneWriteAttempted) return;
             row.EnsureVisible();
+            // 优先用鼠标按下时锁定的行；键盘路径再退回当前选择集。
+            var rows = _prototypeTargetRows != null && Array.IndexOf(_prototypeTargetRows, row) >= 0
+                ? _prototypeTargetRows
+                : row.Selected && _files.SelectedItems.Count > 1
+                    ? _files.SelectedItems.Cast<ListViewItem>().ToArray()
+                    : new[] { row };
+            _prototypeTargetRows = null;
             var box = PrototypeBounds(row.SubItems[1].Bounds);
-            ShowPrototypeMenu(_files, new Point(box.Left, box.Bottom), new[] { row });
+            ShowPrototypePopup(_files, new Point(box.Left, box.Bottom), rows);
         }
 
-        private void ShowPrototypeMenu(Control anchor, Point location, ListViewItem[] rows)
+        private void ShowPrototypePopup(Control anchor, Point location, ListViewItem[] rows)
         {
-            if (_active != null) return;
+            if (_active != null || _prototypeList.Items.Count == 0) return;
             _prototypeRows = rows.Where(row => !((ResourceImportItem)row.Tag).SceneWriteAttempted).ToArray();
-            if (_prototypeRows.Length != 0) _prototypeMenu.Show(anchor, location);
+            if (_prototypeRows.Length == 0) return;
+            // 弹窗打开时把高亮补回整批，避免 ListView 折叠选择后界面与实际范围不一致。
+            if (_prototypeRows.Length > 1 && _files.SelectedItems.Count != _prototypeRows.Length)
+            {
+                _files.BeginUpdate();
+                try { foreach (var row in _prototypeRows) if (_files.Items.Contains(row)) row.Selected = true; }
+                finally { _files.EndUpdate(); }
+            }
+            _prototypeList.SelectedIndex = -1;
+            // 高度上限取屏幕工作区的一半，超出部分交给 ListBox 的滚动条与滚轮。
+            int itemHeight = Math.Max(1, _prototypeList.ItemHeight);
+            int rowsThatFit = Math.Max(1, (Screen.FromControl(this).WorkingArea.Height / 2) / itemHeight);
+            int visible = Math.Min(_prototypeList.Items.Count, rowsThatFit);
+            int width = Math.Max((int)Math.Round(220 * DeviceDpi / 96.0), _files.Columns[1].Width);
+            int height = itemHeight * visible + 2;
+            _prototypeList.Size = new Size(width, height);
+            _prototypeHost.Size = new Size(width, height);
+            _prototypePopup.Size = new Size(width, height);
+            if (!_prototypePopup.Visible) _prototypePopup.Show(anchor, location);
+            // 下拉会先抢焦点；等它显示完再把焦点交给列表，滚轮立即可用。
+            if (_prototypeList.IsHandleCreated)
+                _prototypeList.BeginInvoke(new Action(() =>
+                {
+                    if (_prototypePopup.Visible) _prototypeList.Focus();
+                }));
+        }
+
+        private void ChoosePrototype(int index)
+        {
+            if (index < 0 || index >= _prototypeList.Items.Count) return;
+            var prototype = (ResourcePrototype)_prototypeList.Items[index];
+            var rows = _prototypeRows;
+            _prototypeRows = Array.Empty<ListViewItem>();
+            _prototypePopup.Close();
+            ApplyPrototype(rows, prototype);
+        }
+
+        private void DrawPrototypeItem(object sender, DrawItemEventArgs e)
+        {
+            if (e.Index < 0 || e.Index >= _prototypeList.Items.Count) return;
+            var type = (ResourcePrototype)_prototypeList.Items[e.Index];
+            bool selected = (e.State & DrawItemState.Selected) != 0;
+            using (var background = new SolidBrush(selected ? SystemColors.Highlight : _prototypeList.BackColor))
+                e.Graphics.FillRectangle(background, e.Bounds);
+            int margin = Math.Max(2, 2 * DeviceDpi / 96);
+            int left = e.Bounds.Left + margin;
+            if (_images.Images.ContainsKey(type.Type))
+            {
+                var icon = _images.Images[type.Type];
+                e.Graphics.DrawImage(icon, new Rectangle(left,
+                    e.Bounds.Top + (e.Bounds.Height - _images.ImageSize.Height) / 2,
+                    _images.ImageSize.Width, _images.ImageSize.Height));
+                left += _images.ImageSize.Width + margin * 2;
+            }
+            var text = type.Label == type.Type ? type.Type : type.Label + "  (" + type.Type + ")";
+            var bounds = new Rectangle(left, e.Bounds.Top, Math.Max(0, e.Bounds.Right - left - margin), e.Bounds.Height);
+            TextRenderer.DrawText(e.Graphics, text, _prototypeList.Font, bounds,
+                selected ? SystemColors.HighlightText : _prototypeList.ForeColor,
+                TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine | TextFormatFlags.VerticalCenter |
+                TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
         }
 
         private void SizeColumns()
@@ -509,10 +658,8 @@ namespace TxTools.ResourceImporter
             return added > 0;
         }
 
-        private void ApplyPrototype(ResourcePrototype prototype)
+        private void ApplyPrototype(ListViewItem[] rows, ResourcePrototype prototype)
         {
-            var rows = _prototypeRows;
-            _prototypeRows = Array.Empty<ListViewItem>();
             foreach (var row in rows)
             {
                 var item = (ResourceImportItem)row.Tag;
@@ -563,9 +710,15 @@ namespace TxTools.ResourceImporter
             e.Effect = DragDropEffects.None;
             if (_active != null) return;
             var node = CojtFolderTree.At(_folders, e);
-            if (_dragItems != null && e.Data.GetDataPresent(QueueDragFormat) && node?.Tag is string)
+            if (!(node?.Tag is string)) return;
+            if (_dragItems != null && e.Data.GetDataPresent(QueueDragFormat))
             {
                 e.Effect = DragDropEffects.Copy;
+                _folders.SelectedNode = node;
+            }
+            else if (e.Data.GetDataPresent(PlacementDragFormat))
+            {
+                e.Effect = DragDropEffects.Move;
                 _folders.SelectedNode = node;
             }
         }
@@ -657,6 +810,7 @@ namespace TxTools.ResourceImporter
             _add.Enabled = idle;
             _skipHidden.Enabled = idle;
             _useModelName.Enabled = idle;
+            _flattenRoot.Enabled = idle;
             _remove.Enabled = _prototype.Enabled = idle && selected.Length > 0;
             _assign.Enabled = idle && selected.Length > 0 && _folders.SelectedNode?.Tag is string;
             _folderSearch.Enabled = idle;
@@ -685,6 +839,7 @@ namespace TxTools.ResourceImporter
             var items = rows.Select(row => (ResourceImportItem)row.Tag).ToArray();
             bool skipHidden = _skipHidden.Checked;
             bool useModelName = _useModelName.Checked;
+            bool flattenRoot = _flattenRoot.Checked;
             var active = _active = new CancellationTokenSource();
             _progressBar.Value = 0;
             _progressBar.Maximum = rows.Length;
@@ -710,7 +865,7 @@ namespace TxTools.ResourceImporter
                     UpdateControls();
                     _status.Text = phase;
                     _status.Update();
-                }, useModelName);
+                }, useModelName, flattenRoot);
             }
             catch (OperationCanceledException) { stop = "已取消导入"; }
             catch (Exception error) { stop = error.Message; }
@@ -749,9 +904,8 @@ namespace TxTools.ResourceImporter
         {
             if (disposing)
             {
-                foreach (ToolStripItem item in _prototypeMenu.Items)
-                    item.Image?.Dispose();
-                _prototypeMenu.Dispose();
+                _prototypePopup.Dispose();
+                if (!_prototypeList.IsDisposed) _prototypeList.Dispose();
                 _searchTimer.Dispose();
                 _searchPopup.Dispose();
                 if (!_searchResults.IsDisposed) _searchResults.Dispose();

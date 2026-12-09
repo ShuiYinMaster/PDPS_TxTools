@@ -257,13 +257,14 @@ namespace TxTools.CatiaPartTree.Conversion
                     using (var sha = SHA256.Create())
                         if (BitConverter.ToString(sha.ComputeHash(data)).Replace("-", "").ToLowerInvariant() != meshHash)
                             throw new IOException("重新细分的几何文件已变化，请重新转换。");
-                    string name = Path.GetFileNameWithoutExtension(args[0]);
+                    string fileName = Path.GetFileNameWithoutExtension(args[0]);
+                    string name = NativeCadReader.ProductName(Path.GetFullPath(args[0])) ?? fileName;
                     try
                     {
                         var mesh = NativeCadReader.Mesh(data, name, "source/1", args[0], args[2], out string warning);
                         if (warning != null) Console.WriteLine("JT-WARNING " + warning);
                         mesh = NativeCadReader.RemoveCollapsedFlaps(mesh);
-                        scene = new SourceMeshScene { name = name, sourceFile = args[0], sourceSha256 = args[2], shapes = new[] { mesh } };
+                        scene = new SourceMeshScene { name = name, fileName = fileName, sourceFile = args[0], sourceSha256 = args[2], shapes = new[] { mesh } };
                         Console.WriteLine("native-tessellation triangles=" + mesh.triangles.Length);
                     }
                     catch (Exception error) when (error is InvalidDataException || error is NotSupportedException)
@@ -368,6 +369,14 @@ namespace TxTools.CatiaPartTree.Conversion
                 Math.Abs(Dot(0, 6)) <= unit && Math.Abs(Dot(3, 6)) <= unit;
         }
 
+        // 装配的模型名取源产品的真实名称（STEP/3DXML/CATProduct 的产品名或零件号），
+        // 取不到时才退回源文件名。文件名单独保留，供 JT 内部 LOD 引用使用。
+        private static string AssemblyDisplayName(AssemblyStructure structure, string source)
+        {
+            string name = structure?.Root == null ? null : structure.Root.Name;
+            return string.IsNullOrWhiteSpace(name) ? Path.GetFileNameWithoutExtension(source) : name.Trim();
+        }
+
         private static SourceMeshScene ReadInstancedAssembly(AssemblyStructure structure, string source, string digest, bool skipHidden)
         {
             string extension = Path.GetExtension(source).ToLowerInvariant();
@@ -452,7 +461,7 @@ namespace TxTools.CatiaPartTree.Conversion
                 Console.WriteLine(warningPrefix + "已跳过 " + skipped.Name + "（" + skipped.Count + " 个实例）：" + skipped.Reason);
             if (shapes.Count == 0) throw new InvalidDataException("装配没有可写入 JT 的面几何。");
             if (removed != 0) Console.WriteLine(warningPrefix + "已清理 " + removed + " 个在源网格或 JT 精度下退化的三角面。");
-            return new SourceMeshScene { name = Path.GetFileNameWithoutExtension(source), sourceFile = source,
+            return new SourceMeshScene { name = AssemblyDisplayName(structure, source), fileName = Path.GetFileNameWithoutExtension(source), sourceFile = source,
                 sourceSha256 = digest, shapes = shapes.ToArray(), structure = structure.Root,
                 definitions = definitions.ToArray(), instances = instances };
         }
@@ -542,7 +551,7 @@ namespace TxTools.CatiaPartTree.Conversion
                 Console.WriteLine(warningPrefix + "已跳过 " + skipped.Name + "（" + skipped.Count + " 个实例）：" + skipped.Reason);
             if (shapes.Count == 0) throw new InvalidDataException("装配没有可写入 JT 的面几何。");
             if (removed != 0) Console.WriteLine(warningPrefix + "已清理 " + removed + " 个在装配坐标或 JT 精度下退化的三角面。");
-            return new SourceMeshScene { name = Path.GetFileNameWithoutExtension(source), sourceFile = source,
+            return new SourceMeshScene { name = AssemblyDisplayName(structure, source), fileName = Path.GetFileNameWithoutExtension(source), sourceFile = source,
                 sourceSha256 = digest, shapes = shapes.ToArray(), structure = structure.Root, partShapes = partShapes.ToArray() };
         }
 

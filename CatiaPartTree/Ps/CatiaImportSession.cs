@@ -923,7 +923,7 @@ namespace TxTools.CatiaPartTree.Ps
                     {
                         undo.EnsureDocument(); Current = instances[index].Name;
                         SceneWriteAttempted = attempted = true;
-                    }, instanceName: index => useModelName ? null : instances[index].Name);
+                    }, instanceName: index => useModelName ? string.Empty : instances[index].Name);
                     for (int i = 0; i < instances.Count; i++)
                     {
                         var item = instances[i];
