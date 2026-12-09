@@ -8,11 +8,22 @@
 
 ### 安装器：插件按功能重新分类
 
-- 命令目录按「插件名 + 实际功能」重建，共 33 条，分成八组，顺序即 Ribbon Panel 顺序：焊接 6、选择 3、机器人 3、导入导出 9、建模 3、资源 3、工具 3、主题娱乐 3。
+- 命令目录按「插件名 + 实际功能」重建，共 33 条，分成九组，顺序即 Ribbon Panel 顺序：焊接 5、选择 3、机器人 3、**导入 7、导出 3**、建模 3、资源 3、工具 3、主题娱乐 3。
+- 名称逐条取自各命令类的 `Name` 属性，和 PS 上按钮文字一致（如「焊点分配与更新」「焊点分序」「焊点标注截图」「X 枪运动学」「BASE0 检查与校正」「插枪与焊点导出」「截面导出」「仿真助手」「仿真录像」「主题调整」）。
+- 导入与导出拆成两个功能区：模型/焊点/跨工程走「导入」，插枪焊点、按颜色模型、截面走「导出」。
 - 分组名与命令中文名集中在一份目录里，Ribbon 注入、部署预览、命令列表共用，新增命令只登记一行即可；未登记的命令按命名空间前缀兜底归类，不会掉出 Ribbon。
 - 「产线游览」此前只在 DLL 里、没进注册 XML，这次随反射扫描一并注册。
 - 安装器命令列表新增「分类」列；旧包里的 `MyPlugin.*` 命令仍保留中文显示名，向后兼容。
 - 修正仓库名为 `PDPS_TxTools`，此前点「检查更新」会直接 404。
+
+### Ribbon：按产品分别注入，互不覆盖
+
+- PS on eMS、PS on eMS Standalone、PS on TC、PS on TC Standalone、Process Designer 五份 Ribbon 各自独立处理，按 Configuration 的 `ID + Platform` 定位，不再混写一份。
+- 四套 Process Simulate 注入 30 个按钮（不含 Process Designer 专用命令）；Process Designer 只注入 **4 个**：仿真助手 + 零件导入 / 资源导入 / 焊点导入。
+- 命令注册同步分层：`newviewer` 只登记 4 条，`newassembler` / `newassemblertc` / `viewer` 登记 30 条。
+- 只重建 `Name=TxTools` 的 Category，其它插件的 Category / Panel / 命令一律不动；保存前比对非 TxTools 内容，一旦发现变化立即用备份回滚。
+- 非目标 Configuration 里历史遗留的 TxTools 会被清掉，避免把 Process Designer 按钮带到别的产品。
+- 新增 `--ribbon-preview`：在 XML 临时副本上预演注入并校验「PD 只有 4 个按钮、其它产品不含 PD 命令、其它插件内容未变」。
 
 ### 安装器：离线包与代理
 
