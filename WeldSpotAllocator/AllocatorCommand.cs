@@ -13,7 +13,7 @@ namespace TxTools.WeldSpotAllocator
         public override string Bitmap => "image.Small.WeldSpotAllocator.bmp";
         public override string LargeBitmap => "WeldSpotAllocator.png";
 
-        public override string Name => "焊点分配 / 更新";
+        public override string Name => "焊点分配与更新";
         public override string Category => "TxTools";
         public override string Description => "打开焊点分配界面，根据已有焊点来分配新的焊点";
 

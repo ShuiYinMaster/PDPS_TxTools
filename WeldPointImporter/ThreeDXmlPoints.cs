@@ -38,7 +38,7 @@ namespace TxTools.WeldPointImporter
             bool envelopes = mode == ThreeDXmlPointMode.EnvelopeCenters;
             hint = mode == ThreeDXmlPointMode.GeometryOnly || envelopes ? "" : (hint ?? "").Trim();
             if (mode == ThreeDXmlPointMode.NameOnly && hint.Length == 0) throw new ArgumentException("仅名称筛选需要输入零件名称线索。");
-            var result = new PointReadResult();
+            var result = new PointReadResult { SourceName = Path.GetFileNameWithoutExtension(path) };
             using (var archive = ZipFile.OpenRead(path))
             {
                 var entries = archive.Entries.ToLookup(entry => entry.FullName.Replace('\\', '/'), StringComparer.OrdinalIgnoreCase);

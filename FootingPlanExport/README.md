@@ -1,4 +1,4 @@
-# 导出地脚图
+# 截面导出
 
 TxTools 主程序集中的 PS 2402 按钮：`TxTools.FootingPlanExport.FootingPlanExportCommand`。
 

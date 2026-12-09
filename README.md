@@ -52,7 +52,7 @@ TxTools 基于 `Tecnomatix.Engineering` SDK。单项工具可以直接使用；T
 | C# | 主项目 `LangVersion=8.0`；PS 脚本和运行时代码片段保持 **C# 7.3** 兼容 |
 | SDK 与包 | 本机 PS SDK、`packages.config` 的 NuGet 依赖；SDK DLL 不随仓库分发 |
 | CATIA 功能 | 本机 CATIA V5 与对应 COM 类型库；不使用相关功能时不需要启动 CATIA |
-| WebView2 Runtime | TxAgent、连杆运动学、操作录像和机器人竞技场的 HTML 界面需要此运行时 |
+| WebView2 Runtime | TxAgent、连杆运动学和机器人竞技场的 HTML 界面需要此运行时 |
 | TxAgent | 在线模型需配置端点和 Key，本机模型可使用 Ollama，`run_python` 需可用 Python 环境 |
 | JT 解码器 | 第三方 DLL 需另行准备，见 [ExportByColor 构建依赖](ExportByColor/README.md#jt-解码器构建依赖) |
 
@@ -119,7 +119,7 @@ flowchart LR
 | 机器人与路径 | [WeldGunDefiner](WeldGunDefiner/README.md) | X 枪运动学、TCPF、姿态与焊钳定义 |
 | 机器人与路径 | [LinkageKinematics](LinkageKinematics/README.md) | 自由搭建平面连杆、绑定 PS 零位坐标与几何、生成关节和从动公式 |
 | 焊点与工艺 | [WeldSpotAllocator](WeldSpotAllocator/README.md) | 焊点更新、分配、参数复制与镜像 |
-| 焊点与工艺 | [WeldSpotGrouper](WeldSpotGrouper/README.md) | 快速分序：按零件层级或实例组合预览工序并分配焊点 |
+| 焊点与工艺 | [WeldSpotGrouper](WeldSpotGrouper/README.md) | 焊点分序：按零件层级或实例组合预览工序并分配焊点 |
 | 焊点与工艺 | [WeldPointMatrix](WeldPointMatrix/README.md) | 多操作点位矩阵、新增与移动点位 |
 | 焊点与工艺 | [WeldPointImporter](WeldPointImporter/README.md) | CATIA 与文件取点、坐标预览、重复点筛查、按世界坐标批量创建 |
 | 焊点与工艺 | [WeldAnnotator](WeldAnnotator/README.md) | PS 视口截图、焊点标注与 Excel 评审资料 |
@@ -130,7 +130,7 @@ flowchart LR
 | 跨环境与交付 | [ExportByColor](ExportByColor/README.md) | 直出 CATIA 3DXML 装配，或按颜色导出 CGR 和网格 |
 | 跨环境与交付 | [FootingPlanExport](FootingPlanExport/README.md) | 按世界 Z 标高提取场景截面并导出 DXF |
 | 跨环境与交付 | [CrossEnvIO](CrossEnvIO/README.md) | 结构、组件、焊点与数学数据的导出和重建 |
-| 跨环境与交付 | [CatiaPartTree](CatiaPartTree/README.md) | 零件树整理：从 CATIA 或 PS 结构双树预览、建树并归类 |
+| 跨环境与交付 | [CatiaPartTree](CatiaPartTree/README.md) | 零件导入：从 CATIA 或 PS 结构双树预览、建树并归类 |
 | 跨环境与交付 | [ResourceImporter](ResourceImporter/README.md) | 在 PS 离线工程中批量导入 JT、STEP、3DXML 等资源，生成 COJT 并插入实例 |
 | 跨环境与交付 | [ProcessDesigner](ProcessDesigner/README.md) | 向 eMServer 工程导入零件、资源和 MFG 焊点 |
 | AI 与配方 | [TxAgent](Agent/README.md) | 进程内 AI、场景工具、C# / Python 配方与多实例协作 |

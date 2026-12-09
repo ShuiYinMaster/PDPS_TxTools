@@ -231,7 +231,7 @@ namespace TxTools.AutoPathPlanner
 
         public AutoPathPlannerForm()
         {
-            FormUiKit.InitStandardForm(this, "自动路径规划器 v6.5.1 · API 校正",
+            FormUiKit.InitStandardForm(this, "焊接路径规划",
                 _designSize, new Size(700, 560), sizable: true);
             MaximizeBox = false;
             SemiModal = false;

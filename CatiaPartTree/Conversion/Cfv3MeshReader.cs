@@ -70,7 +70,8 @@ namespace TxTools.CatiaPartTree.Conversion
             private uint _word;
             private int _leafCount, _faceCount, _emptyLeafCount;
             private bool _packedStateLost;
-            private int _skippedMeshLeaves, _skippedAuxiliarySections;
+            private int _skippedMeshLeaves, _skippedAuxiliarySections, _partialLeaves, _skippedReferences;
+            private int _skippedInvalidFaces, _fallbackNormals;
             private string _firstLeafIssue;
 
             internal Reader(byte[] data, bool packed) { _data = data; _packed = packed; _end = data.Length; }
@@ -83,10 +84,10 @@ namespace TxTools.CatiaPartTree.Conversion
             private byte Byte() { Need(1); return _data[_position++]; }
             private uint UInt32() { Need(4); uint result = BitConverter.ToUInt32(_data, _position); _position += 4; return result; }
             private int Count() { byte value = Byte(); return value == 0xff ? checked((int)UInt32()) : value; }
-            private double Float()
+            private double Float(bool requireFinite = true)
             {
                 Need(4); float value = BitConverter.ToSingle(_data, _position); _position += 4;
-                if (float.IsNaN(value) || float.IsInfinity(value)) throw new InvalidDataException("CFV3 浮点值无效");
+                if (requireFinite && (float.IsNaN(value) || float.IsInfinity(value))) throw new InvalidDataException("CFV3 浮点值无效");
                 return value;
             }
             private int Bits(int count)
@@ -152,7 +153,11 @@ namespace TxTools.CatiaPartTree.Conversion
                         "，面=" + _faceCount + "，空叶=" + _emptyLeafCount + "）" +
                         (issue == null ? "" : "。" + issue));
                 }
-                warning = issue == null ? null : "CFV3 仅导出已解码的面几何。" + issue;
+                var notices = new List<string>();
+                if (issue != null) notices.Add("CFV3 仅导出已解码的面几何。" + issue);
+                if (_skippedInvalidFaces != 0) notices.Add("已跳过 " + _skippedInvalidFaces + " 个索引越界或坐标无效的三角面。");
+                if (_fallbackNormals != 0) notices.Add(_fallbackNormals + " 个网格块的顶点法向未识别，已从有效面重算法向。");
+                warning = notices.Count == 0 ? null : string.Join(" ", notices);
                 var result = new MeshShape { name = name, instanceId = "source/1", sourceFile = source, sourceSha256 = hash,
                     vertices = vertices.ToArray(), triangles = triangles.ToArray(), rgb = colors.ToArray(), normals = normals.ToArray(),
                     nativeNormalBindings = normals.All(value => value != null) };
@@ -164,8 +169,9 @@ namespace TxTools.CatiaPartTree.Conversion
             private string LeafIssueDetails()
             {
                 if (_firstLeafIssue == null) return null;
-                return "跳过辅助区 " + _skippedAuxiliarySections +
-                    " 个、网格叶 " + _skippedMeshLeaves + " 个。首个问题：" + _firstLeafIssue;
+                return "跳过辅助区 " + _skippedAuxiliarySections + " 个、网格叶 " + _skippedMeshLeaves +
+                    " 个、场景引用 " + _skippedReferences + " 个，部分恢复网格叶 " + _partialLeaves +
+                    " 个。首个问题：" + _firstLeafIssue;
             }
 
             private void RecordLeafIssue(Exception error)
@@ -259,7 +265,12 @@ namespace TxTools.CatiaPartTree.Conversion
                     int id = Count();
                     if (!_references.TryGetValue(id, out var child))
                     {
-                        if (link == 2) throw new InvalidDataException("CFV3 场景引用不存在：" + id);
+                        if (link == 2)
+                        {
+                            _skippedReferences++;
+                            if (_firstLeafIssue == null) _firstLeafIssue = "CFV3 场景引用不存在：" + id;
+                            continue;
+                        }
                         child = Node(depth + 1);
                         _references.Add(id, child);
                     }
@@ -333,10 +344,12 @@ namespace TxTools.CatiaPartTree.Conversion
 
             private MeshShape ReadLeaf()
             {
-                var mesh = ReadLeafFaces(out int vertexCount, out int indexWidth);
+                int partialLeaves = _partialLeaves;
+                var mesh = ReadLeafFaces(out int indexWidth);
+                if (_partialLeaves != partialLeaves) return mesh;
                 try
                 {
-                    if (_packed) ReadLineDomains(vertexCount, indexWidth);
+                    if (_packed) ReadLineDomains(indexWidth);
                     else if (_position < _end && Byte() != 1)
                         throw new NotSupportedException("CFV3 网格叶附加数据未适配");
                 }
@@ -348,7 +361,7 @@ namespace TxTools.CatiaPartTree.Conversion
                 return mesh;
             }
 
-            private MeshShape ReadLeafFaces(out int vertexCount, out int indexWidth)
+            private MeshShape ReadLeafFaces(out int indexWidth)
             {
                 Need(43);
                 Skip(35);
@@ -363,13 +376,13 @@ namespace TxTools.CatiaPartTree.Conversion
                 int raw = _packed ? Bits(1) : Byte();
                 if (raw > 1) throw new NotSupportedException("CGR 顶点编码标志未适配");
                 var points = Coordinates(nv, raw != 0);
+                var finitePoints = points.Select(MeshShape.IsFiniteVector).ToArray();
                 var vertexNormals = Normals(nn, !_packed && variant == 0);
-                if (Float() < 0) throw new InvalidDataException("CFV3 图元过渡无效");
+                Skip(sizeof(float)); // The source tessellation tolerance does not affect the decoded mesh.
                 int width = 0;
                 if (_packed)
                     for (int n = nv; n > 0; n >>= 1) width++;
                 else width = nv > 65535 ? 24 : nv > 255 ? 16 : 8;
-                vertexCount = nv;
                 indexWidth = width;
 
                 int alternateDomains = _packed ? Count() : Byte();
@@ -378,7 +391,7 @@ namespace TxTools.CatiaPartTree.Conversion
                 for (int i = 0; i < alternateDomains; i++)
                 {
                     // Alternate meshes precede the primary face domains and share the index bit stream.
-                    ReadFaceDomain(nv, width, out _, keepFaces: false);
+                    ReadFaceDomain(width, out _, keepFaces: false);
                     Skip(sizeof(float)); // Per-alternate parameter.
                     ReadFaceColor();
                 }
@@ -389,22 +402,50 @@ namespace TxTools.CatiaPartTree.Conversion
                 Need(domains);
                 var groups = new List<int[]>[domains];
                 var domainNormals = new double[domains][];
-                for (int i = 0; i < domains; i++)
+                int decodedDomains = 0;
+                bool paletteReadable = true;
+                try
                 {
-                    groups[i] = ReadFaceDomain(nv, width, out domainNormals[i]);
-                    _faceCount += groups[i].Count;
+                    for (; decodedDomains < domains; decodedDomains++)
+                    {
+                        groups[decodedDomains] = ReadFaceDomain(width, out domainNormals[decodedDomains]);
+                        _faceCount += groups[decodedDomains].Count;
+                    }
+                }
+                catch (Exception error) when (decodedDomains != 0 && IsLeafFormatError(error))
+                {
+                    paletteReadable = false;
+                    _partialLeaves++;
+                    RecordLeafIssue(error);
                 }
                 var vertices = new List<double[]>();
                 var normals = new List<double[]>();
                 var triangles = new List<int[]>();
                 var colors = new List<byte[]>();
                 var byCorner = new Dictionary<(int Point, int NormalDomain), int>();
-                for (int i = 0; i < groups.Length; i++)
+                var defaultColor = new byte[] { 192, 192, 192 };
+                for (int i = 0; i < decodedDomains; i++)
                 {
-                    var color = ReadFaceColor();
+                    var color = defaultColor;
+                    if (paletteReadable)
+                    {
+                        try { color = ReadFaceColor(); }
+                        catch (Exception error) when (IsLeafFormatError(error))
+                        {
+                            paletteReadable = false;
+                            _partialLeaves++;
+                            RecordLeafIssue(error);
+                        }
+                    }
                     var normal = domainNormals[i];
                     foreach (var face in groups[i])
                     {
+                        if (face[0] >= nv || face[1] >= nv || face[2] >= nv ||
+                            !finitePoints[face[0]] || !finitePoints[face[1]] || !finitePoints[face[2]])
+                        {
+                            _skippedInvalidFaces++;
+                            continue;
+                        }
                         if (face[0] == face[1] || face[1] == face[2] || face[2] == face[0]) continue;
                         var triangle = new int[3];
                         for (int corner = 0; corner < 3; corner++)
@@ -416,7 +457,7 @@ namespace TxTools.CatiaPartTree.Conversion
                                 index = vertices.Count;
                                 byCorner.Add(key, index);
                                 vertices.Add(points[point]);
-                                normals.Add(normal ?? (nn == nv ? vertexNormals[point] : null));
+                                normals.Add(normal ?? (nn == nv ? vertexNormals?[point] : null));
                             }
                             triangle[corner] = index;
                         }
@@ -432,27 +473,26 @@ namespace TxTools.CatiaPartTree.Conversion
                 return filtered;
             }
 
-            private List<int[]> ReadFaceDomain(int vertexCount, int width, out double[] normal, bool keepFaces = true)
+            private List<int[]> ReadFaceDomain(int width, out double[] normal, bool keepFaces = true)
             {
                 if (Byte() != 1) throw new NotSupportedException("CFV3 图元标志未适配");
                 byte flags = Byte();
                 // 0x40 is an empty face domain with an index count of zero and a style record.
-                if (flags < (_packed ? 0x40 : 0x41) || flags > 0x4f)
+                if (flags < 0x40 || flags > 0x4f)
                     throw new NotSupportedException("CFV3 图元类型未适配：" + flags.ToString("X2"));
                 int singles = (flags & 1) == 0 ? 0 : Count();
                 int strips = (flags & 2) == 0 ? 0 : Count();
                 int fans = (flags & 4) == 0 ? 0 : Count();
                 int total = Count();
-                normal = (flags & 8) == 0 ? null : Unit(Float(), Float(), Float());
-                if (total * (long)width > (_end - _position) * 8L + _bitsLeft ||
-                    singles * 3L + 3L * (strips + (long)fans) > total)
+                normal = (flags & 8) == 0 ? null : Unit(Float(false), Float(false), Float(false));
+                long minimumBits = total * (long)width + (strips + (long)fans) * (_packed ? width : 8);
+                if (minimumBits > (_end - _position) * 8L + _bitsLeft || singles * 3L > total)
                     throw new InvalidDataException("CFV3 图元计数无效");
                 var lengths = new int[checked(strips + fans)];
                 long consumed = singles * 3L;
                 for (int j = 0; j < lengths.Length; j++)
                 {
                     lengths[j] = _packed ? Bits(width) : Count();
-                    if (lengths[j] < 3) throw new InvalidDataException("CFV3 三角条带过短");
                     consumed += lengths[j];
                 }
                 if (total != consumed) throw new InvalidDataException("CFV3 三角索引计数不一致");
@@ -465,7 +505,6 @@ namespace TxTools.CatiaPartTree.Conversion
                         index = Byte();
                         for (int k = 8; k < width; k += 8) index = index << 8 | Byte();
                     }
-                    if (index >= vertexCount) throw new InvalidDataException("CFV3 三角索引超出顶点范围");
                     return index;
                 }
                 if (!keepFaces)
@@ -477,6 +516,11 @@ namespace TxTools.CatiaPartTree.Conversion
                 for (int j = 0; j < singles; j++) faces.Add(new[] { Index(), Index(), Index() });
                 for (int j = 0; j < lengths.Length; j++)
                 {
+                    if (lengths[j] < 3)
+                    {
+                        for (int k = 0; k < lengths[j]; k++) Index();
+                        continue;
+                    }
                     int a = Index(), b = Index();
                     for (int k = 2; k < lengths[j]; k++)
                     {
@@ -497,15 +541,12 @@ namespace TxTools.CatiaPartTree.Conversion
                     Byte() != 4 || Byte() != 4 || Byte() != 255)
                     throw new NotSupportedException("CFV3 面颜色布局未适配：" + style.ToString("X2") +
                         "（offset=" + styleStart + "）");
-                byte opacity = Byte();
-                // The JT mesh stores RGB only; 0xA0 and 0xB0 may carry a non-opaque value.
-                if (style != 0xa0 && style != 0xb0 && opacity != 255)
-                    throw new NotSupportedException("CFV3 面颜色的透明度布局未适配");
+                Byte(); // JT output stores RGB independently of source opacity.
                 byte b = Byte(), g = Byte(), r = Byte();
                 return new[] { r, g, b };
             }
 
-            private void ReadLineDomains(int vertexCount, int indexWidth)
+            private void ReadLineDomains(int indexWidth)
             {
                 // Lines are not exported as faces, but their indices share the bit stream
                 // with triangle indices and the coordinate mode of subsequent leaves.
@@ -537,11 +578,7 @@ namespace TxTools.CatiaPartTree.Conversion
                         int count = Count();
                         if ((long)count * indexWidth > (_end - _position) * 8L + _bitsLeft)
                             throw new InvalidDataException("CFV3 轮廓线索引数据截断");
-                        for (int j = 0; j < count; j++)
-                        {
-                            if (Bits(indexWidth) >= vertexCount)
-                                throw new InvalidDataException("CFV3 轮廓线索引超出顶点范围");
-                        }
+                        for (int j = 0; j < count; j++) Bits(indexWidth);
                     }
                     int styleStart = _position;
                     byte styleTag = Byte(), style = Byte(), attributes = Byte();
@@ -570,9 +607,9 @@ namespace TxTools.CatiaPartTree.Conversion
                 for (int i = 0; i < count; i++)
                 {
                     int code = raw ? 0 : (_data[bitmap + i / 4] >> (2 * (i % 4))) & 3;
-                    if (code == 0) x = Float();
-                    if (code == 0 || code == 3) y = Float();
-                    if (code != 1) z = Float();
+                    if (code == 0) x = Float(false);
+                    if (code == 0 || code == 3) y = Float(false);
+                    if (code != 1) z = Float(false);
                     result[i] = new[] { x, y, z };
                 }
                 if (expected >= 0 && _position != expected) throw new InvalidDataException("CFV3 坐标位图计数不一致");
@@ -586,37 +623,14 @@ namespace TxTools.CatiaPartTree.Conversion
                 Skip(checked(words * 2));
                 int map = _position;
                 Skip((count + 1) / 2);
-                var result = new double[count][];
-                int used = 0;
-                for (int i = 0; i < count; i++)
-                {
-                    int code = (_data[map + i / 2] >> (4 * (i % 2))) & 15;
-                    if (code > 11 || (zSignOnly && code != 4 && code != 5))
-                        throw new NotSupportedException("CGR 法向主轴码未适配");
-                    var normal = new double[3];
-                    int axis = (code >= 6 ? code - 6 : code) / 2;
-                    double sign = (code & 1) == 0 ? 1 : -1;
-                    if (code >= 6) normal[axis] = sign;
-                    else
-                    {
-                        if (used > words - 2) throw new InvalidDataException("CFV3 法向分量截断");
-                        double a = BitConverter.ToInt16(_data, start + used * 2) / 32767.0;
-                        double b = BitConverter.ToInt16(_data, start + used * 2 + 2) / 32767.0;
-                        used += 2;
-                        normal[axis == 0 ? 1 : 0] = a;
-                        normal[axis == 2 ? 1 : 2] = b;
-                        normal[axis] = sign * Math.Sqrt(Math.Max(0, 1 - a * a - b * b));
-                        normal = Unit(normal[0], normal[1], normal[2]);
-                    }
-                    result[i] = normal;
-                }
-                if (used != words) throw new InvalidDataException("CFV3 法向分量计数不一致");
+                var result = NativeCadReader.DecodeVertexNormals(_data, start, map, count, words, zSignOnly);
+                if (result == null) _fallbackNormals++;
                 return result;
             }
             private static double[] Unit(double x, double y, double z)
             {
                 double length = Math.Sqrt(x * x + y * y + z * z);
-                return length == 0 ? null : new[] { x / length, y / length, z / length };
+                return length > 0 && !double.IsInfinity(length) ? new[] { x / length, y / length, z / length } : null;
             }
         }
 

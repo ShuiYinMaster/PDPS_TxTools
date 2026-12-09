@@ -139,13 +139,52 @@ namespace TxTools.CatiaPartTree.Conversion
 
         private static bool Degenerate(double[][] points, int[] triangle)
         {
-            var a = points[triangle[0]];
-            var b = points[triangle[1]];
-            var c = points[triangle[2]];
+            return Degenerate(points[triangle[0]], points[triangle[1]], points[triangle[2]]);
+        }
+
+        internal static bool Degenerate(double[] a, double[] b, double[] c)
+        {
             double x = (b[1] - a[1]) * (c[2] - a[2]) - (b[2] - a[2]) * (c[1] - a[1]);
             double y = (b[2] - a[2]) * (c[0] - a[0]) - (b[0] - a[0]) * (c[2] - a[2]);
             double z = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
             return x * x + y * y + z * z == 0;
+        }
+
+        internal static bool IsFiniteVector(double[] vector) => vector != null && vector.Length == 3 &&
+            vector.All(value => !double.IsNaN(value) && !double.IsInfinity(value));
+
+        // The readers can retain index slots even when a position is unreadable.
+        // Compact those slots away before the mesh is handed to strict validators.
+        internal MeshShape KeepUsableFaces(out int removed, double[][] storedPoints = null)
+        {
+            var finite = (storedPoints ?? vertices).Select(IsFiniteVector).ToArray();
+            var faces = new List<int[]>(triangles.Length);
+            var colors = new List<byte[]>(rgb.Length);
+            for (int i = 0; i < triangles.Length; i++)
+            {
+                var face = triangles[i];
+                if (face.Length != 3 || face.Any(index => index < 0 || index >= vertices.Length || !finite[index]) ||
+                    Degenerate(vertices, face) || (storedPoints != null && Degenerate(storedPoints, face))) continue;
+                faces.Add(face);
+                colors.Add(rgb[i]);
+            }
+            removed = triangles.Length - faces.Count;
+            if (faces.Count == 0) return null;
+            if (removed == 0 && finite.All(value => value)) return this;
+            var remap = new int[vertices.Length];
+            var points = new List<double[]>();
+            var alignedNormals = normals == null ? null : new List<double[]>();
+            for (int i = 0; i < vertices.Length; i++)
+            {
+                if (!finite[i]) continue;
+                remap[i] = points.Count;
+                points.Add(vertices[i]);
+                alignedNormals?.Add(normals[i]);
+            }
+            return new MeshShape { name = name, instanceId = instanceId, sourceFile = sourceFile, sourceSha256 = sourceSha256,
+                vertices = points.ToArray(), normals = alignedNormals?.ToArray(), rgb = colors.ToArray(),
+                triangles = faces.Select(face => face.Select(index => remap[index]).ToArray()).ToArray(),
+                nativeNormalBindings = nativeNormalBindings && alignedNormals != null && alignedNormals.All(normal => normal != null) };
         }
 
         // Source CGR leaves occasionally contain zero-area triangles. They carry
@@ -181,37 +220,32 @@ namespace TxTools.CatiaPartTree.Conversion
         // Drop only those triangles so one bad instance cannot fail the whole file.
         internal MeshShape BakeInstanceForJt(Frame12 frame, out int removed)
         {
-            var result = BakeGeometry(frame);
+            var result = BakeGeometry(frame, allowNormalFallback: true);
             // Assembly transforms can collapse small faces at the precision used by JT.
             var rounded = result.vertices.Select(point => point.Select(value => (double)(float)value).ToArray()).ToArray();
-            var triangles = new List<int[]>(result.triangles.Length);
-            var colors = new List<byte[]>(result.rgb.Length);
-            for (int i = 0; i < result.triangles.Length; i++)
-            {
-                var triangle = result.triangles[i];
-                if (Degenerate(result.vertices, triangle) || Degenerate(rounded, triangle)) continue;
-                triangles.Add(triangle);
-                colors.Add(result.rgb[i]);
-            }
-            removed = result.triangles.Length - triangles.Count;
-            if (triangles.Count == 0) return null;
-            if (removed != 0)
-            {
-                result.triangles = triangles.ToArray();
-                result.rgb = colors.ToArray();
-            }
+            result = result.KeepUsableFaces(out removed, rounded);
+            if (result == null) return null;
             result.Validate();
             return result;
         }
 
-        private MeshShape BakeGeometry(Frame12 vehicleFromPart)
+        private MeshShape BakeGeometry(Frame12 vehicleFromPart, bool allowNormalFallback = false)
         {
             Validate();var result=new MeshShape{name=name,instanceId=instanceId,sourceFile=sourceFile,sourceSha256=sourceSha256,
                 vertices=vertices.Select(vehicleFromPart.Point).ToArray(),triangles=triangles.Select(t=>(int[])t.Clone()).ToArray(),rgb=rgb.Select(c=>(byte[])c.Clone()).ToArray(),nativeNormalBindings=nativeNormalBindings};
-            if(vehicleFromPart.Determinant<0)foreach(var t in result.triangles){int old=t[1];t[1]=t[2];t[2]=old;}
+            double determinant=vehicleFromPart.Determinant;
+            if(determinant<0)foreach(var t in result.triangles){int old=t[1];t[1]=t[2];t[2]=old;}
             if(normals!=null)
             {
-                var inverse=vehicleFromPart.Inverse().Components;
+                double[] inverse;
+                try { inverse=vehicleFromPart.Inverse().Components; }
+                catch (Exception error) when (allowNormalFallback &&
+                    (error is InvalidOperationException || error is InvalidDataException))
+                {
+                    result.nativeNormalBindings=false;
+                    result.normals=new double[vertices.Length][];
+                    return result;
+                }
                 result.normals=normals.Select(n=>
                 {
                     // Normals are covectors. Use inverse-transpose for scale/shear;
@@ -220,9 +254,11 @@ namespace TxTools.CatiaPartTree.Conversion
                     var d=new[]{inverse[0]*n[0]+inverse[1]*n[1]+inverse[2]*n[2],
                         inverse[3]*n[0]+inverse[4]*n[1]+inverse[5]*n[2],
                         inverse[6]*n[0]+inverse[7]*n[1]+inverse[8]*n[2]};
-                    double length=Math.Sqrt(d[0]*d[0]+d[1]*d[1]+d[2]*d[2]);if(length==0)return null;
+                    double length=Math.Sqrt(d[0]*d[0]+d[1]*d[1]+d[2]*d[2]);
+                    if(length==0||(allowNormalFallback&&(double.IsNaN(length)||double.IsInfinity(length))))return null;
                     return new[]{d[0]/length,d[1]/length,d[2]/length};
                 }).ToArray();
+                if(allowNormalFallback&&result.normals.Any(n=>n==null))result.nativeNormalBindings=false;
             }
             return result;
         }
@@ -348,12 +384,16 @@ namespace TxTools.CatiaPartTree.Conversion
         }
         public static SourceMeshScene ReadPart(string path)
         {
+            return ReadPart(path,out _);
+        }
+        internal static SourceMeshScene ReadPart(string path,out string warning)
+        {
             path=Path.GetFullPath(path);
             if(!Path.GetExtension(path).Equals(".CATPart",StringComparison.OrdinalIgnoreCase))throw new NotSupportedException("Direct part conversion requires CATPart");
             byte[] data=File.ReadAllBytes(path);string hash;
             using(var sha=System.Security.Cryptography.SHA256.Create())hash=BitConverter.ToString(sha.ComputeHash(data)).Replace("-", "").ToLowerInvariant();
             string name=Path.GetFileNameWithoutExtension(path);
-            var mesh=NativeCadReader.Mesh(NativeCadReader.EmbeddedCgr(data),name,"source/1",path,hash);
+            var mesh=NativeCadReader.Mesh(NativeCadReader.EmbeddedCgr(data),name,"source/1",path,hash,out warning);
             // Geometry and digest come from the same immutable byte snapshot.
             return new SourceMeshScene{name=name,sourceFile=path,sourceSha256=hash,shapes=new[]{mesh}};
         }

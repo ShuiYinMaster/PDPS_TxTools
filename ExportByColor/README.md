@@ -6,7 +6,7 @@ Export Process Simulate resources to CATIA-compatible 3DXML, CGR or mesh formats
 
 ## 命令
 
-- `TxTools → .直出3DXML / CGR / 网格`
+- `TxTools → 模型导出`
 
 ## 导出模式
 
@@ -41,7 +41,7 @@ Export Process Simulate resources to CATIA-compatible 3DXML, CGR or mesh formats
 
 ## 基本用法
 
-1. 启动 `.直出3DXML / CGR / 网格`。
+1. 启动 `模型导出`。
 2. 在资源列表中确认可见对象和导出范围。
 3. 勾选导出路线或网格格式，按需拾取参考坐标。导出页、路线、格式、圆柱重建、无层级导出和合并选项按 Windows 用户保存。
 4. 指定输出目录并执行导出，查看日志中的成功/失败统计。

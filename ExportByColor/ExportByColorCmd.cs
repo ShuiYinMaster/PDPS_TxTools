@@ -9,10 +9,10 @@ namespace TxTools.ExportByColor
         public override string Bitmap => "image.Small.ExportByColor.bmp";
         public override string LargeBitmap => "image.ExportByColor.png";
 
-        public override string Name { get { return ".直出3DXML / CGR / 网格"; } }
+        public override string Name { get { return "模型导出"; } }
         public override string Category { get { return "TxTools"; } }
         public override string Tooltip { get { return "从所选 PS 资源导出 3DXML、CGR 或通用网格"; } }
-        public override string Description { get { return "按 PS 场景或资源 JT 的层级导出 3DXML，支持面域和边线选择记录"; } }
+        public override string Description { get { return "导出 3DXML、CGR 或通用网格，支持颜色分组与参考坐标设置"; } }
 
         public override void Execute(object cmdParams)
         {

@@ -99,9 +99,9 @@ namespace TxTools.Agent
             });
         }
 
-        public override string Name { get { return "TxAgent"; } }
+        public override string Name { get { return "仿真助手"; } }
         public override string Category { get { return "TxTools"; } }
-        public override string Description => "可接入deepseek进行一些简单的自动化处理";
+        public override string Description => "通过 AI 查询或操作场景，支持多模型和可复用配方";
 
         public override void Execute(object cmdParams)
         {

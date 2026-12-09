@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Globalization;
+using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -17,11 +18,12 @@ namespace TxTools.WeldPointImporter
 {
     internal sealed class WeldPointImporterForm : TxForm
     {
-        private enum Source { Points, GeometrySphere, SolidBody, ThreeDXml, BiW, Stud, Table }
+        private enum Source { Points, GeometrySphere, SolidBody, ThreeDXml, BiW, Stud, Table, Curves }
         private enum NamingMode { Original, Standard, Custom }
         private const int NameMarkerPadding = 18;
         private static readonly Size Design = new Size(1040, 670), Minimum = new Size(920, 570);
         private readonly List<ImportPoint> _points = new List<ImportPoint>();
+        private readonly List<ImportCurve> _curves = new List<ImportCurve>();
         private Dictionary<int, DuplicateMatch> _duplicates = new Dictionary<int, DuplicateMatch>();
         private int[] _visible = Array.Empty<int>();
         private readonly ComboBox _source = Choice(178, "CATIA 几何点", "CATIA 图形集球体", "CATIA 几何体重心", "3DXML 焊点符号", "BiW Joint Element", "CATIA 螺柱实例原点", "CSV / Excel 点表");
@@ -35,30 +37,38 @@ namespace TxTools.WeldPointImporter
         private readonly NumericUpDown _threshold = FormUiKit.MkNumeric(0.001m, 1000, 5, 0.5m, 3);
         private readonly CheckBox _append = FormUiKit.MkCheckBox("追加到列表", true);
         private readonly CheckBox _skip = FormUiKit.MkCheckBox("创建时跳过重复点", true);
+        private readonly CheckBox _createMfg = FormUiKit.MkCheckBox("创建为 MFG", true);
         private readonly CheckBox _skipHidden = FormUiKit.MkCheckBox("排除隐藏对象");
         private readonly Label _instructions = MessageLabel(), _target = MessageLabel();
+        private readonly Label _curveSummary = MessageLabel();
+        private readonly FlowLayoutPanel _curveDestinationRow = Row();
+        private readonly TextBox _curveFolder = FormUiKit.MkTextBox("使用 PS 默认位置", 210);
+        private readonly TxObjEditBoxCtrl _curveTarget;
         private readonly PointStatisticsBar _statistics;
         private readonly PointStatusBar _status;
         private readonly FlowLayoutPanel _sourceRow = Row(), _sourceOptions = Row(), _namingRow = Row(), _targetRow = Row();
         private readonly DataGridView _grid = new DataGridView();
         private readonly PointPreview _preview = new PointPreview { Dock = DockStyle.Fill };
-        private readonly Button _create = FormUiKit.MkButton("创建焊点", true), _details = FormUiKit.MkButton("读取详情", false);
+        private readonly Button _read = FormUiKit.MkButton("读取点位", true), _create = FormUiKit.MkButton("创建焊点", true),
+            _details = FormUiKit.MkButton("读取详情", false);
         private readonly bool _designer;
         private PointReadResult _lastRead;
         private TxDocument _document;
         private long _generation;
         private bool _scaled, _busy;
+        private bool _showCurves;
+        private string _curveSourceName = "连续特征", _curvePath;
         private PointNaming _naming = new PointNaming();
         private NamingMode _namingMode;
 
         internal WeldPointImporterForm(bool designer = false)
         {
             _designer = designer;
-            FormUiKit.InitStandardForm(this, designer ? "焊点导入" : "焊点提取与创建", Design, Minimum);
+            FormUiKit.InitStandardForm(this, "焊点导入", Design, Minimum);
             SemiModal = false;
             _statistics = new PointStatisticsBar();
             _status = new PointStatusBar();
-            var root = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 7, Padding = new Padding(10) };
+            var root = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 8, Padding = new Padding(10) };
             for (int index = 0; index < root.RowCount; index++)
                 root.RowStyles.Add(new RowStyle(index == 4 ? SizeType.Percent : SizeType.AutoSize, index == 4 ? 100 : 0));
             root.Controls.Add(_sourceRow, 0, 0);
@@ -66,14 +76,13 @@ namespace TxTools.WeldPointImporter
             root.Controls.Add(_instructions, 0, 2);
             root.Controls.Add(_namingRow, 0, 3);
             root.Controls.Add(BuildReview(), 0, 4);
-            root.Controls.Add(_targetRow, 0, 5);
-            root.Controls.Add(_status, 0, 6);
+            root.Controls.Add(_curveDestinationRow, 0, 5);
+            root.Controls.Add(_targetRow, 0, 6);
+            root.Controls.Add(_status, 0, 7);
             Controls.Add(root);
 
-            _sourceRow.Controls.AddRange(new Control[] { Label("点位来源", _source), _source });
-            var read = FormUiKit.MkButton("读取点位", true);
-            _sourceRow.Controls.AddRange(new Control[] { read, _append, _details });
-            read.Click += async (s, e) => await ReadSource();
+            _sourceRow.Controls.AddRange(new Control[] { Label("导入来源", _source), _source, _read, _append, _details });
+            _read.Click += async (s, e) => await ReadSource();
             _details.Click += (s, e) => ShowReadDetails();
             _source.SelectedIndexChanged += (s, e) => ConfigureSource();
             _biwSource.SelectedIndexChanged += (s, e) => ConfigureSource();
@@ -93,7 +102,24 @@ namespace TxTools.WeldPointImporter
                 _targetRow.Controls.AddRange(new Control[] { _skip, _create, _target });
             }
             else
-                _targetRow.Controls.AddRange(new Control[] { Label("新操作名称", _operation), _operation, _skip, _create, _target });
+            {
+                _source.Items.Add("CATIA 直线 / 曲线");
+                _targetRow.Controls.AddRange(new Control[] { Label("新焊接操作", _operation), _operation, _createMfg, _skip, _create, _target });
+                _curveTarget = new TxObjEditBoxCtrl { Width = 205, Height = 28, Font = FormUiKit.BaseFont, PickOnly = true,
+                    AccessibleName = "在当前 PS 工程拾取已有连续特征操作" };
+                _curveTarget.SetValidator(new ContinuousOperationValidator());
+                PickFocus.Wire(_curveTarget);
+                _curveTarget.Picked += (s, e) =>
+                {
+                    if (!e.IsValidObjectPicked) SetStatus(PointStatus.Notice, "请在当前 PS 操作树中拾取连续特征操作。");
+                };
+                _curveFolder.ReadOnly = true;
+                _curveDestinationRow.Controls.AddRange(new Control[] { Label("关联连续操作", _curveTarget), _curveTarget });
+                AddButton(_curveDestinationRow, "清除关联", () => _curveTarget.Object = null);
+                _curveDestinationRow.Controls.AddRange(new Control[] { Label("JT 存放位置", _curveFolder), _curveFolder });
+                AddButton(_curveDestinationRow, "选择文件夹", ChooseCurveFolder);
+                AddButton(_curveDestinationRow, "默认位置", () => SetCurveFolder(null));
+            }
             _operation.TextChanged += (s, e) => UpdateTarget();
             _create.Click += (s, e) => CreatePoints();
             _preview.PointSelected += SelectInGrid;
@@ -120,6 +146,7 @@ namespace TxTools.WeldPointImporter
             _statistics.Dock = DockStyle.None;
             _statistics.Anchor = AnchorStyles.None;
             reviewHeader.Controls.Add(_statistics);
+            reviewHeader.Controls.Add(_curveSummary);
             var previewTools = Row();
             previewTools.Dock = DockStyle.None;
             previewTools.Anchor = AnchorStyles.None;
@@ -155,24 +182,38 @@ namespace TxTools.WeldPointImporter
                     SortMode = DataGridViewColumnSortMode.NotSortable, DefaultCellStyle = new DataGridViewCellStyle { Alignment = DataGridViewContentAlignment.MiddleRight } });
             _grid.CellValueNeeded += (s, e) =>
             {
-                if (e.RowIndex < 0 || e.RowIndex >= _visible.Length) return;
+                if (e.RowIndex < 0) return;
+                if (_showCurves)
+                {
+                    if (e.RowIndex >= _curves.Count) return;
+                    var curve = _curves[e.RowIndex];
+                    switch (e.ColumnIndex)
+                    {
+                        case 0: e.Value = curve.Name; break;
+                        case 1: e.Value = curve.IsLine ? "直线" : "曲线"; break;
+                        case 2: e.Value = curve.Length.ToString("0.###", CultureInfo.InvariantCulture); break;
+                        case 3: e.Value = curve.Vertices.Count; break;
+                    }
+                    return;
+                }
+                if (e.RowIndex >= _visible.Length) return;
                 var point = _points[_visible[e.RowIndex]];
                 e.Value = e.ColumnIndex == 0 ? point.Name : point.Axis(e.ColumnIndex - 1).ToString("0.######", CultureInfo.InvariantCulture);
             };
             _grid.CellValuePushed += (s, e) =>
             {
-                if (e.ColumnIndex == 0 && e.RowIndex >= 0 && e.RowIndex < _visible.Length)
+                if (!_showCurves && e.ColumnIndex == 0 && e.RowIndex >= 0 && e.RowIndex < _visible.Length)
                     _points[_visible[e.RowIndex]].Name = Convert.ToString(e.Value)?.Trim() ?? "";
             };
             _grid.CellFormatting += (s, e) =>
             {
-                if (e.RowIndex >= 0 && e.RowIndex < _visible.Length && _duplicates.ContainsKey(_visible[e.RowIndex]))
+                if (!_showCurves && e.RowIndex >= 0 && e.RowIndex < _visible.Length && _duplicates.ContainsKey(_visible[e.RowIndex]))
                     e.CellStyle.BackColor = Theme.RowWarn;
             };
             _grid.CellPainting += PaintNameMarker;
             _grid.CellToolTipTextNeeded += (s, e) =>
             {
-                if (e.RowIndex < 0 || e.RowIndex >= _visible.Length) return;
+                if (_showCurves || e.RowIndex < 0 || e.RowIndex >= _visible.Length) return;
                 var point = _points[_visible[e.RowIndex]];
                 string layer = point.LayerCount.HasValue ? point.LayerCount.Value + " 层板" : "双层（默认）";
                 e.ToolTipText = point.Name + " · " + layer;
@@ -187,7 +228,7 @@ namespace TxTools.WeldPointImporter
 
         private void PaintNameMarker(object sender, DataGridViewCellPaintingEventArgs e)
         {
-            if (e.ColumnIndex != 0 || e.RowIndex < 0 || e.RowIndex >= _visible.Length) return;
+            if (_showCurves || e.ColumnIndex != 0 || e.RowIndex < 0 || e.RowIndex >= _visible.Length) return;
             e.Paint(e.ClipBounds, e.PaintParts);
             var state = e.Graphics.Save();
             e.Graphics.SetClip(Rectangle.Intersect(e.ClipBounds, e.CellBounds), CombineMode.Intersect);
@@ -239,6 +280,9 @@ namespace TxTools.WeldPointImporter
                 case Source.SolidBody:
                     text = "在 CATIA 中激活 CATPart 或 CATProduct，读取可测量实体的重心，请在预览中移除非焊点实体。";
                     break;
+                case Source.Curves:
+                    text = "读取 CATIA 图形集中的直线和曲线后，在 PS 中核对路径、JT 位置和关联操作，再创建连续特征。";
+                    break;
                 default:
                     text = "在 CATIA 中激活 CATPart 或 CATProduct，读取几何点。双击列表名称可单独修改。";
                     break;
@@ -249,6 +293,55 @@ namespace TxTools.WeldPointImporter
             _sourceOptions.Visible = _sourceOptions.Controls.Count > 0;
             _sourceOptions.ResumeLayout(true);
             _instructions.Text = text;
+            bool showCurves = source == Source.Curves;
+            _curveDestinationRow.Visible = showCurves;
+            _curveSummary.Visible = showCurves;
+            _statistics.Visible = _namingRow.Visible = !showCurves;
+            _read.Text = showCurves ? "读取线特征" : "读取点位";
+            if (!_designer)
+            {
+                foreach (Control control in _targetRow.Controls)
+                    if (control != _create && control != _target) control.Visible = !showCurves;
+                _curveTarget.ListenToPick = showCurves;
+            }
+            if (_showCurves == showCurves) return;
+            _grid.EndEdit();
+            _showCurves = showCurves;
+            var headers = showCurves ? new[] { "特征名称", "类型", "长度 (mm)", "采样点" } : new[] { "点名称", "X (mm)", "Y (mm)", "Z (mm)" };
+            for (int index = 0; index < headers.Length; index++) _grid.Columns[index].HeaderText = headers[index];
+            _grid.Columns[0].ReadOnly = showCurves;
+            RefreshRows(true);
+        }
+
+        private void ChooseCurveFolder()
+        {
+            using var dialog = new FolderBrowserDialog { Description = "选择连续制造特征的 JT 存放文件夹", ShowNewFolderButton = true };
+            if (Directory.Exists(_curvePath)) dialog.SelectedPath = _curvePath;
+            if (dialog.ShowDialog(this) == DialogResult.OK) SetCurveFolder(dialog.SelectedPath);
+        }
+
+        private void SetCurveFolder(string folder)
+        {
+            _curvePath = folder;
+            _curveFolder.Text = folder ?? "使用 PS 默认位置";
+        }
+
+        private sealed class ContinuousOperationValidator : ITxValidator
+        {
+            public bool IsValidObject(ITxObject obj, out string errorMessage)
+            {
+                errorMessage = "请选择连续特征操作。";
+                return obj == null || obj is TxContinuousRoboticOperation;
+            }
+
+            public bool IsValidText(string text, out string errorMessage)
+            {
+                errorMessage = "请从 PS 操作树拾取连续特征操作。";
+                return string.IsNullOrWhiteSpace(text);
+            }
+
+            public ITxObject GetObject(string text) => null;
+            public string GetText(ITxObject obj) => obj?.Name ?? "";
         }
 
         private async Task ReadSource()
@@ -287,7 +380,7 @@ namespace TxTools.WeldPointImporter
                     reader = () => PointTableFile.Read(table);
                     break;
                 default:
-                    var cadMode = source == Source.Stud ? CatiaPointMode.Studs : source == Source.BiW ? CatiaPointMode.BiW
+                    var cadMode = source == Source.Curves ? CatiaPointMode.Curves : source == Source.Stud ? CatiaPointMode.Studs : source == Source.BiW ? CatiaPointMode.BiW
                         : source == Source.GeometrySphere ? CatiaPointMode.GeometricalSpheres : source == Source.SolidBody ? CatiaPointMode.SolidBodies
                         : CatiaPointMode.Points;
                     string query = _stud.Text;
@@ -303,27 +396,44 @@ namespace TxTools.WeldPointImporter
             {
                 _lastRead = await (useCatia ? RunCatia(reader) : Task.Run(reader));
                 if (IsDisposed) return;
+                if (source == Source.Curves)
+                {
+                    if (_lastRead.Curves.Count > 0)
+                    {
+                        if (!append) _curves.Clear();
+                        _curves.AddRange(_lastRead.Curves);
+                        _curveSourceName = _lastRead.SourceName ?? "连续特征";
+                        RefreshRows(true);
+                    }
+                    ShowReadStatus(_lastRead.Curves.Count, _curves.Count, "条线特征");
+                    return;
+                }
                 if (_lastRead.Points.Count > 0)
                 {
                     if (!append) _points.Clear();
                     int first = _points.Count;
                     _points.AddRange(_lastRead.Points);
                     ApplyNames(first);
+                    if (!_designer && !string.IsNullOrWhiteSpace(_lastRead.SourceName)) _operation.Text = _lastRead.SourceName;
                     _filter.SelectedIndex = 0;
                     Recheck(true);
                 }
-                int imported = _lastRead.Points.Count, warnings = _lastRead.WarningCount;
-                string message = imported == 0 ? "未读到符合条件的点位。" : "已读入 " + imported + " 个点。";
-                if (imported == 0 && _points.Count > 0) message += "列表保留原有 " + _points.Count + " 个点。";
-                if (warnings > 0) message += "有 " + warnings + " 条提示，可打开“读取详情”。";
-                SetStatus(imported == 0 || warnings > 0 ? PointStatus.Notice : PointStatus.Success, message);
+                ShowReadStatus(_lastRead.Points.Count, _points.Count, "个点");
             }
             catch (Exception error)
             {
-                if (!IsDisposed) SetStatus(PointStatus.Error, "读取点位失败。" + error.GetBaseException().Message
-                    + (_points.Count == 0 ? "" : "\n列表保留原有 " + _points.Count + " 个点。"));
+                if (!IsDisposed) SetStatus(PointStatus.Error, "读取失败。" + error.GetBaseException().Message);
             }
             finally { if (!IsDisposed) { SetBusy(false); ReadTarget(); } }
+        }
+
+        private void ShowReadStatus(int imported, int currentCount, string unit)
+        {
+            int warnings = _lastRead.WarningCount;
+            string message = imported == 0 ? "未读到符合条件的特征。" : "已读入 " + imported + " " + unit + "。";
+            if (imported == 0 && currentCount > 0) message += "列表保留原有 " + currentCount + " " + unit + "。";
+            if (warnings > 0) message += "有 " + warnings + " 条提示，可打开“读取详情”。";
+            SetStatus(imported == 0 || warnings > 0 ? PointStatus.Notice : PointStatus.Success, message);
         }
 
         private static Task<PointReadResult> RunCatia(Func<PointReadResult> reader)
@@ -364,6 +474,17 @@ namespace TxTools.WeldPointImporter
         private void RefreshRows(bool fit)
         {
             _grid.EndEdit();
+            if (_showCurves)
+            {
+                _grid.RowCount = _curves.Count;
+                _grid.Invalidate();
+                _preview.UpdateCurves(_curves);
+                _preview.SelectPoint(CurrentPoint());
+                int lines = _curves.Count(curve => curve.IsLine);
+                _curveSummary.Text = "直线 " + lines + "   ·   曲线 " + (_curves.Count - lines);
+                UpdateTarget();
+                return;
+            }
             int selected = CurrentPoint();
             _visible = Enumerable.Range(0, _points.Count).Where(index => _filter.SelectedIndex == 0
                 || _duplicates.ContainsKey(index) == (_filter.SelectedIndex == 2)).ToArray();
@@ -379,13 +500,14 @@ namespace TxTools.WeldPointImporter
         private int CurrentPoint()
         {
             int row = _grid.CurrentCell?.RowIndex ?? -1;
+            if (_showCurves) return row >= 0 && row < _curves.Count ? row : -1;
             return row >= 0 && row < _visible.Length ? _visible[row] : -1;
         }
 
         private void SelectInGrid(int index)
         {
-            int row = Array.IndexOf(_visible, index);
-            if (row < 0) return;
+            int row = _showCurves ? index : Array.IndexOf(_visible, index);
+            if (row < 0 || row >= _grid.RowCount) return;
             _grid.ClearSelection();
             _grid.CurrentCell = _grid.Rows[row].Cells[0];
             _grid.Rows[row].Selected = true;
@@ -447,6 +569,8 @@ namespace TxTools.WeldPointImporter
             }
             try
             {
+                var previousDocument = _document;
+                long previousGeneration = _generation;
                 _document = TxApplication.ActiveDocument;
                 var study = _document?.CurrentStudy;
                 if (study == null)
@@ -459,6 +583,7 @@ namespace TxTools.WeldPointImporter
                     _generation = SceneUndoScope.DocumentGeneration;
                     _target.Text = "目标工程  " + study.Name;
                 }
+                if (!Equals(previousDocument, _document) || previousGeneration != _generation) _curveTarget.Object = null;
             }
             catch (Exception)
             {
@@ -470,6 +595,12 @@ namespace TxTools.WeldPointImporter
 
         private void UpdateTarget()
         {
+            if (_showCurves)
+            {
+                _create.Enabled = !_busy && _document != null && _curves.Count > 0;
+                _create.Text = _curves.Count == 0 ? "创建连续特征" : "创建 " + _curves.Count + " 条连续特征";
+                return;
+            }
             int count = _points.Count - (_skip.Checked ? _duplicates.Count : 0);
             _create.Enabled = !_busy && count > 0 && (_designer || (_document != null && !string.IsNullOrWhiteSpace(_operation.Text)));
             _create.Text = _designer ? (count == 0 ? "准备 MFG 导入" : "准备 " + count + " 个 MFG 焊点")
@@ -479,6 +610,17 @@ namespace TxTools.WeldPointImporter
         private void CreatePoints()
         {
             if (_busy || !_grid.EndEdit()) return;
+            if (_showCurves)
+            {
+                try
+                {
+                    var result = PsPointWriter.CreateContinuous(_document, _generation, _curveSourceName, _curves,
+                        _curveTarget.Object as TxContinuousRoboticOperation, _curvePath);
+                    ReportCreation(result, _curves.Count, "条连续特征");
+                }
+                catch (Exception error) { SetStatus(PointStatus.Error, error.Message); }
+                return;
+            }
             var pending = _points.Where((point, index) => !_skip.Checked || !_duplicates.ContainsKey(index)).ToArray();
             if (pending.Length == 0) return;
             try
@@ -490,22 +632,28 @@ namespace TxTools.WeldPointImporter
                     SetStatus(PointStatus.Success, "已准备 " + pending.Length + " 个 MFG 焊点。请在导入窗口执行导入。");
                     return;
                 }
-                var result = PsPointWriter.Create(_document, _generation, _operation.Text.Trim(), pending);
-                if (result.Error == null)
-                    SetStatus(PointStatus.Success, "已在 “" + result.OperationName + "” 创建 " + result.Created + " 个焊点。可在 PS 中按 Ctrl+Z 撤销。");
-                else
-                {
-                    string undo = result.SceneMayHaveChanged ? "。如需撤销本批次，请在 PS 中按 Ctrl+Z。" : "。";
-                    SetStatus(PointStatus.Error, "已确认创建 " + result.Created + "/" + pending.Length + " 个焊点。" + result.Error + undo);
-                }
+                var result = PsPointWriter.Create(_document, _generation, _operation.Text.Trim(), pending, _createMfg.Checked);
+                ReportCreation(result, pending.Length, "个焊点");
             }
             catch (Exception error) { SetStatus(PointStatus.Error, error.Message); }
+        }
+
+        private void ReportCreation(PointWriteResult result, int requested, string unit)
+        {
+            if (result.Error == null)
+                SetStatus(PointStatus.Success, "已在 “" + result.OperationName + "” 创建 " + result.Created + " " + unit + "。可在 PS 中按 Ctrl+Z 撤销。");
+            else
+            {
+                string undo = result.SceneMayHaveChanged ? " 如需撤销本批次，请在 PS 中按 Ctrl+Z。" : "";
+                SetStatus(PointStatus.Error, "已确认创建 " + result.Created + "/" + requested + " " + unit + "。" + result.Error + undo);
+            }
         }
 
         private void SetBusy(bool busy)
         {
             _busy = busy;
             _sourceRow.Enabled = _sourceOptions.Enabled = _namingRow.Enabled = _targetRow.Enabled = _grid.Enabled = !busy;
+            _curveDestinationRow.Enabled = !busy;
             _details.Enabled = !busy && _lastRead?.WarningCount > 0;
             UseWaitCursor = busy;
             UpdateTarget();

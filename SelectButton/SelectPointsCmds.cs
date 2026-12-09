@@ -53,7 +53,7 @@ namespace TxTools.SelectPoints
         public override string Bitmap => "image.Small.WeldPoint.bmp";
         public override string LargeBitmap => "image.WeldPoint.png";
 
-        public override string Name => ".选中所有焊点";
+        public override string Name => "选焊点";
         public override string Category => "TxTools";
         public override string Description => "选中所有焊点";
         public override void Execute(object cmdParams)
@@ -67,7 +67,7 @@ namespace TxTools.SelectPoints
         public override string Bitmap => "image.Small.ViaPoint.bmp";
         public override string LargeBitmap => "image.ViaPoint.png";
 
-        public override string Name => ".选中所有过渡点";
+        public override string Name => "选过渡点";
         public override string Category => "TxTools";
         public override string Description => "选中所有过渡点";
         public override void Execute(object cmdParams)
@@ -81,7 +81,7 @@ namespace TxTools.SelectPoints
         public override string Bitmap => "image.Small.SeamPoint.bmp";
         public override string LargeBitmap => "image.SeamPoint.png";
 
-        public override string Name => ".选中所有连续点";
+        public override string Name => "选连续点";
         public override string Category => "TxTools";
         public override string Description => "选中所有连续点";
         public override void Execute(object cmdParams)

@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Drawing;
+using System.Globalization;
 using System.Windows.Forms;
 using Tecnomatix.Engineering.Ui;
 using TxTools.Common;
@@ -12,12 +13,17 @@ namespace TxTools.FenceBuilder
         private static readonly Size DesignSize = new Size(652, 484);
         private readonly FencePreferences _draft;
         private readonly List<Action> _readControls = new List<Action>();
+        private readonly HashSet<NumericUpDown> _invalidNumbers = new HashSet<NumericUpDown>();
         private readonly Panel _settingsScroll;
+        private readonly Action<FencePreferences> _preview;
+        private readonly Timer _previewTimer = new Timer { Interval = 120 };
+        private bool _previewDirty = true;
         private bool _scaled;
 
-        internal FenceSettingsForm(FencePreferences settings)
+        internal FenceSettingsForm(FencePreferences settings, Action<FencePreferences> preview)
         {
             _draft = settings.Copy();
+            _preview = preview;
             FormUiKit.InitStandardForm(this, "围栏参数设置", DesignSize, new Size(620, 415));
             StartPosition = FormStartPosition.CenterParent;
             MinimizeBox = false;
@@ -92,6 +98,11 @@ namespace TxTools.FenceBuilder
             var layers = new TextBox { Text = _draft.DxfLayers ?? string.Empty, Dock = DockStyle.Fill, AccessibleName = "图层过滤" };
             AddField(dxf, "图层过滤（逗号分隔）", layers);
             _readControls.Add(() => _draft.DxfLayers = layers.Text.Trim());
+            layers.TextChanged += (s, e) =>
+            {
+                _draft.DxfLayers = layers.Text.Trim();
+                _previewDirty = true;
+            };
             Number(dxf, "孤立短线阈值 (mm)", _draft.DxfIsolatedThreshold, 0, 10000, value => _draft.DxfIsolatedThreshold = value);
             Check(dxf, "生成时平移到原点", _draft.DxfToOrigin, value => _draft.DxfToOrigin = value);
 
@@ -105,6 +116,12 @@ namespace TxTools.FenceBuilder
             AcceptButton = save;
             CancelButton = cancel;
             save.Click += SaveSettings;
+            _previewTimer.Tick += (s, e) =>
+            {
+                if (!_previewDirty) return;
+                _previewDirty = false;
+                _preview(_invalidNumbers.Count == 0 ? _draft : null);
+            };
         }
 
         internal FencePreferences SavedSettings { get; private set; }
@@ -114,6 +131,13 @@ namespace TxTools.FenceBuilder
             base.OnLoad(e);
             FormUiKit.ApplyDpiScaling(this, ref _scaled, DesignSize);
             _settingsScroll.AutoScroll = true;
+            _previewTimer.Start();
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) _previewTimer.Dispose();
+            base.Dispose(disposing);
         }
 
         private void SaveSettings(object sender, EventArgs e)
@@ -167,6 +191,18 @@ namespace TxTools.FenceBuilder
             };
             AddField(table, label, number);
             _readControls.Add(() => setter((double)number.Value));
+            number.TextChanged += (s, e) =>
+            {
+                _previewDirty = true;
+                if (!decimal.TryParse(number.Text, NumberStyles.Number, CultureInfo.CurrentCulture, out decimal target) ||
+                    target < number.Minimum || target > number.Maximum)
+                {
+                    _invalidNumbers.Add(number);
+                    return;
+                }
+                _invalidNumbers.Remove(number);
+                setter((double)target);
+            };
             return number;
         }
 
@@ -176,6 +212,7 @@ namespace TxTools.FenceBuilder
             table.Controls.Add(control, 0, table.RowCount++);
             table.SetColumnSpan(control, 2);
             _readControls.Add(() => setter(control.Checked));
+            control.CheckedChanged += (s, e) => { setter(control.Checked); _previewDirty = true; };
             return control;
         }
 

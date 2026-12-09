@@ -13,7 +13,7 @@ namespace TxTools.WeldPointImporter
     {
         internal static PointReadResult Read(string path)
         {
-            var result = new PointReadResult();
+            var result = new PointReadResult { SourceName = Path.GetFileNameWithoutExtension(path) };
             var rows = Path.GetExtension(path).Equals(".xlsx", StringComparison.OrdinalIgnoreCase)
                 ? XlsxReader.Read(path).Primary?.Rows
                 : ReadDelimited(path);
@@ -106,7 +106,7 @@ namespace TxTools.WeldPointImporter
 
         internal static PointReadResult Read(string path)
         {
-            var result = new PointReadResult();
+            var result = new PointReadResult { SourceName = Path.GetFileNameWithoutExtension(path) };
             if (Path.GetExtension(path).Equals(".CATProduct", StringComparison.OrdinalIgnoreCase))
                 result.Points.AddRange(ReadProduct(path));
             else ReadNeutral(FileParserService.ReadTextAuto(path), result);

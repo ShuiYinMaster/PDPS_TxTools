@@ -43,6 +43,7 @@ namespace TxTools.ResourceImporter
         private readonly ToolStripControlHost _searchHost;
         private List<ResourceFolderMatch> _folderMatches = new List<ResourceFolderMatch>();
         private readonly CheckBox _skipHidden = FormUiKit.MkCheckBox("跳过隐藏几何体（3DXML / STEP）", true);
+        private readonly CheckBox _useModelName = FormUiKit.MkCheckBox("使用模型默认实例名称", true);
         private readonly Label _status = new Label { AutoSize = true, Anchor = AnchorStyles.Left };
         private readonly ProgressBar _progressBar = new ProgressBar
         {
@@ -106,8 +107,9 @@ namespace TxTools.ResourceImporter
             footer.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             footer.Controls.Add(_status, 0, 0);
             footer.Controls.Add(ButtonRow(_import, _cancel), 1, 0);
-            frame.Controls.Add(_skipHidden, 0, 1);
-            frame.SetColumnSpan(_skipHidden, 2);
+            var options = ButtonRow(_skipHidden, _useModelName);
+            frame.Controls.Add(options, 0, 1);
+            frame.SetColumnSpan(options, 2);
             frame.Controls.Add(_progressBar, 0, 2);
             frame.SetColumnSpan(_progressBar, 2);
             frame.Controls.Add(footer, 0, 3);
@@ -654,6 +656,7 @@ namespace TxTools.ResourceImporter
             var selected = SelectedItems();
             _add.Enabled = idle;
             _skipHidden.Enabled = idle;
+            _useModelName.Enabled = idle;
             _remove.Enabled = _prototype.Enabled = idle && selected.Length > 0;
             _assign.Enabled = idle && selected.Length > 0 && _folders.SelectedNode?.Tag is string;
             _folderSearch.Enabled = idle;
@@ -681,6 +684,7 @@ namespace TxTools.ResourceImporter
             }
             var items = rows.Select(row => (ResourceImportItem)row.Tag).ToArray();
             bool skipHidden = _skipHidden.Checked;
+            bool useModelName = _useModelName.Checked;
             var active = _active = new CancellationTokenSource();
             _progressBar.Value = 0;
             _progressBar.Maximum = rows.Length;
@@ -706,7 +710,7 @@ namespace TxTools.ResourceImporter
                     UpdateControls();
                     _status.Text = phase;
                     _status.Update();
-                });
+                }, useModelName);
             }
             catch (OperationCanceledException) { stop = "已取消导入"; }
             catch (Exception error) { stop = error.Message; }

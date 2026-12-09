@@ -1,10 +1,10 @@
-﻿# WeldPointMatrix — Weld Point Matrix / 焊点矩阵
+﻿# WeldPointMatrix — Weld Point Matrix / 点位矩阵
 
 Compare locations across multiple operations, position associated robots and insert weld or via locations in Process Simulate.
 
 ## 命令
 
-`焊点矩阵`；入口类：`WeldPointMatrixCommand`。
+`点位矩阵`；入口类：`WeldPointMatrixCommand`。
 
 ## 功能与使用
 

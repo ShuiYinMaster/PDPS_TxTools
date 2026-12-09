@@ -26,15 +26,18 @@ namespace TxTools.FenceBuilder
             internal int Written;
         }
 
-        internal static void SetPanelWidths(TxDocument document, IReadOnlyList<FencePanelEdit> selected, double width, Action<string> log)
+        internal static void SetPanelWidths(TxDocument document, IReadOnlyList<FencePanelEdit> selected, double width, Action<string> log,
+            FenceViewport.EditPreview preview = null)
         {
             if (!FenceDesign.IsFinite(width) || width <= 0) throw new InvalidOperationException("请输入大于零的网片宽度。");
             var placements = ForSelection(document, selected, log);
-            ApplyBatch(placements.Select(placement => placement.Prepare(placement.PlanWidths(width))).ToList());
+            var batches = placements.Select(placement => placement.Prepare(placement.PlanWidths(width))).ToList();
+            if (preview == null) ApplyBatch(batches);
+            else DrawBatches(preview, batches);
         }
 
         internal static IReadOnlyList<double> ArrangePanels(TxDocument document, IReadOnlyList<FencePanelEdit> selected,
-            FenceArrangementAxis direction, double? gap, FenceSpacingBasis basis, Action<string> log)
+            FenceArrangementAxis direction, double? gap, FenceSpacingBasis basis, Action<string> log, FenceViewport.EditPreview preview = null)
         {
             if (selected.Count < 2) throw new InvalidOperationException("请至少选取两片独立网片。");
             if (gap.HasValue && (!FenceDesign.IsFinite(gap.Value) || gap.Value < 0))
@@ -101,9 +104,15 @@ namespace TxTools.FenceBuilder
                 return (item.Placement, Target: new Target { Panel = item.Panel,
                     Start = Sum(item.Panel.Edit.Hinge, shift), End = Sum(item.Panel.Edit.Latch, shift) });
             });
+            var batches = targets.GroupBy(item => item.Placement).Select(group =>
+                group.Key.Prepare(group.Select(item => item.Target).ToList())).ToList();
+            if (preview != null)
+            {
+                DrawBatches(preview, batches);
+                return Array.Empty<double>();
+            }
             var measured = new List<double>();
-            ApplyBatch(targets.GroupBy(item => item.Placement).Select(group =>
-                group.Key.Prepare(group.Select(item => item.Target).ToList())).ToList(), () =>
+            ApplyBatch(batches, () =>
             {
                 var readback = segments.Select(item => item.Panel.Edit.ReadSceneCenter()).ToList();
                 if (readback.Where((point, i) => Math.Abs(Across(point) - segments[anchor].Across) > PointTolerance ||
@@ -271,10 +280,21 @@ namespace TxTools.FenceBuilder
                 TxVector a = panel.Edit.Hinge, b = panel.Edit.Latch;
                 var fit = locations.TryGetValue(panel, out var target) ? (Start: target.Start, End: target.End) : FitEndpoints(panel, a, b, proposed);
                 if (SamePosition(a, fit.Start) && SamePosition(b, fit.End)) continue;
-                AddAdjusted(batch.Changes, panel.Edit, a, b, fit.Start, fit.End);
+                TxVector shift = Subtract(fit.Start, a);
+                if (panel.Edit.Data.IsGate && SamePosition(shift, Subtract(fit.End, b)))
+                {
+                    var world = new TxTransformation { Translation = shift };
+                    batch.Changes.AddRange(panel.Edit.Solids.Select(part => Rigid(part, world)));
+                }
+                else AddAdjusted(batch.Changes, panel.Edit, a, b, fit.Start, fit.End);
                 batch.Endpoints.Add((panel.Edit, fit.Start, fit.End, a, b));
             }
             return batch;
+        }
+
+        private static void DrawBatches(FenceViewport.EditPreview preview, IEnumerable<Batch> batches)
+        {
+            foreach (var batch in batches) DrawChanges(preview, batch.Changes, batch.Placement._accepted);
         }
 
         private static void ApplyBatch(List<Batch> batches, Action verify = null)

@@ -88,7 +88,7 @@ namespace TxTools.WeldSpotAllocator
             this.Load += new System.EventHandler(this.AllocatorForm_Load);
             this.FormClosed += new System.Windows.Forms.FormClosedEventHandler(this.AllocatorForm_Closed);
 
-            FormUiKit.InitStandardForm(this, "焊点分配 / 更新", _design,
+            FormUiKit.InitStandardForm(this, "焊点分配与更新", _design,
                 new Size(800, 640), sizable: true);
             try { SemiModal = false; } catch { }
 
@@ -470,7 +470,7 @@ namespace TxTools.WeldSpotAllocator
             _chkTargetWorld.Visible = differentFrames;
             _targetFramePicker.Enabled = differentFrames && !_chkTargetWorld.Checked;
             if (differentFrames)
-                _lblHint.Text = "默认按导插枪规则读取各操作的自身坐标。需要统一某一侧时，在当前工程选取该侧坐标，再预览匹配。";
+                _lblHint.Text = "默认按“插枪与焊点导出”的规则读取各操作的自身坐标。需要统一某一侧时，在当前工程选取该侧坐标，再预览匹配。";
             else if (Mode == AllocMode.Symmetric)
                 _lblHint.Text = "选对侧待分配操作，并在当前工程确认参考车件坐标后预览。对称面为参考车件的局部 XZ 平面。";
             else if (Mode == AllocMode.NewSpot)

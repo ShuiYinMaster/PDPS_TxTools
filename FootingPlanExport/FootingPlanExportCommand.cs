@@ -10,12 +10,12 @@ namespace TxTools.FootingPlanExport
     public sealed class FootingPlanExportCommand : TxButtonCommand
     {
         private static FootingPlanExportForm _form;
-        public override string Name => "导出地脚图";
+        public override string Name => "截面导出";
         public override string Bitmap => "image.Small.FootingPlanExport.bmp";
         public override string LargeBitmap => "image.FootingPlanExport.png";
         public override string Category => "TxTools";
-        public override string Description => "沿全局 Z 轴指定高度，自动截取整个场景并导出毫米制 DXF，无需选择设备";
-        public override string Tooltip => "导出地脚图：截平面 → 截面边线 → COJT → DXF";
+        public override string Description => "沿全局 Z 轴指定高度，自动截取可见场景并导出毫米制 DXF，无需选择设备";
+        public override string Tooltip => "截面导出：截平面 → 截面边线 → COJT → DXF";
 
         public override void Execute(object cmdParams)
         {

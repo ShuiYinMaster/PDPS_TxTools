@@ -510,7 +510,7 @@ namespace TxTools.FenceBuilder
                 new TxVector(right.X + axis.X * jamb / 2, right.Y + axis.Y * jamb / 2, z), height, jamb, isOpen);
         }
 
-        private (TxVector Start, TxVector End, double Height) ReadSceneBaseline()
+        internal (TxVector Start, TxVector End, double Height) ReadSceneBaseline()
         {
             if (IsDoubleGate)
             {
@@ -549,7 +549,8 @@ namespace TxTools.FenceBuilder
             return new TxVector((a.X + b.X) / 2, (a.Y + b.Y) / 2, a.Z);
         }
 
-        internal static bool TryPost(ITxObject item, out TxSolid post, out TxVector point)
+        internal static bool TryPost(ITxObject item, out TxSolid post, out TxVector point,
+            IReadOnlyList<TxSolid> ownerParts = null)
         {
             post = item as TxSolid;
             point = null;
@@ -576,13 +577,19 @@ namespace TxTools.FenceBuilder
                 post = nearby[0];
                 members = new List<TxSolid> { post, plate };
             }
-            if (post == null || !HasRole(post, "FencePost") || ResolveOwner(post) == null) return false;
+            if (post == null || !HasRole(post, "FencePost")) return false;
+            var postOwner = ResolveOwner(post);
+            if (postOwner == null) return false;
             var center = post.AbsoluteLocation.Translation;
             double offset = 0;
             if (Attribute(post, PostKey) is TxStringAttribute attribute)
                 double.TryParse(attribute.Value, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out offset);
-            else if (members?.FirstOrDefault(s => HasRole(s, "FenceBaseplate")) is TxSolid baseplate)
-                offset = center.Z - baseplate.AbsoluteLocation.Translation.Z;
+            else
+            {
+                var baseplate = members?.FirstOrDefault(s => HasRole(s, "FenceBaseplate")) ??
+                    FencePlacement.FindBaseplate(ownerParts ?? Owned<TxSolid>(postOwner), center);
+                if (baseplate != null) offset = center.Z - baseplate.AbsoluteLocation.Translation.Z;
+            }
             point = new TxVector(center.X, center.Y, center.Z - offset);
             return Finite(point);
         }
@@ -622,14 +629,12 @@ namespace TxTools.FenceBuilder
             HasRole(part, FenceDoubleGate.LeftLeaf) || HasRole(part, FenceDoubleGate.RightLeaf);
 
         internal static List<FencePanelEdit> InResource(TxComponent owner, Action<string> log, FencePanelEdit selected = null)
+            => ReadResourcePanels(owner, log, selected == null ? Enumerable.Empty<FencePanelEdit>() : new[] { selected });
+
+        internal static List<FencePanelEdit> ReadResourcePanels(TxComponent owner, Action<string> log, IEnumerable<FencePanelEdit> selected)
         {
-            var panels = new List<FencePanelEdit>();
-            var known = new HashSet<string>(StringComparer.Ordinal);
-            if (selected != null)
-            {
-                panels.Add(selected);
-                known.UnionWith(selected.Solids.Select(item => item.Id));
-            }
+            var panels = selected.ToList();
+            var known = new HashSet<string>(panels.SelectMany(panel => panel.Solids).Select(item => item.Id), StringComparer.Ordinal);
             var anchors = Owned<TxSolid>(owner).Where(item => HasRole(item, "FenceFrameBottom")).Cast<ITxObject>()
                 .Concat(GateAnchors(owner)).Concat(GateGroups(owner));
             foreach (var anchor in anchors)
@@ -645,6 +650,12 @@ namespace TxTools.FenceBuilder
                 if (panel.Group != null) known.Add(panel.Group.Id);
             }
             return panels;
+        }
+
+        internal static List<TxSolid> UnresolvedPanelParts(IEnumerable<TxSolid> solids, IEnumerable<FencePanelEdit> panels)
+        {
+            var known = new HashSet<string>(panels.SelectMany(panel => panel.Solids).Select(part => part.Id), StringComparer.Ordinal);
+            return solids.Where(part => !known.Contains(part.Id) && IsPanelCandidate(part)).ToList();
         }
 
         internal void StoreEndpoints(TxVector hinge, TxVector latch)
@@ -861,7 +872,7 @@ namespace TxTools.FenceBuilder
             AppearanceHelper.TrySetColor(solid, Color.DimGray, log);
         }
 
-        internal static int DeleteSelection(IReadOnlyList<FencePanelEdit> panels, Action<string> log, Action changed, bool removeUnusedPosts = false)
+        internal static int DeleteSelection(IReadOnlyList<FencePanelEdit> panels, Action<string> log, Action changed, bool removeEndPosts = false)
         {
             var resources = panels.GroupBy(panel => panel.Owner.Id).ToList();
             foreach (var resource in resources) RequireModeling(resource.First().Owner);
@@ -879,9 +890,9 @@ namespace TxTools.FenceBuilder
                     if (!parts.Add(solid.Id))
                         throw new InvalidOperationException("所选围栏包含重叠的部件记录，请重新拾取网片或门。");
                 }
-                var posts = removeUnusedPosts ? SharedSupports(resource, owner, log) : new List<TxSolid>();
-                shared.Add(owner.Id, posts);
-                foreach (TxSolid solid in posts)
+                var supportParts = UnusedSupports(resource.ToList(), owner, removeEndPosts, log);
+                shared.Add(owner.Id, supportParts);
+                foreach (TxSolid solid in supportParts)
                 {
                     if (!solid.IsValid() || !solid.CanBeDeleted)
                         throw new InvalidOperationException($"资源「{owner.Name}」内有失效或锁定的共用立柱，无法删除所选围栏。");
@@ -930,44 +941,31 @@ namespace TxTools.FenceBuilder
             return postsRemoved;
         }
 
-        /// <summary>
-        /// 随网片一并删除的立柱与底板：删除后不再连接任何网片的立柱也一起删除，
-        /// 拐角另一侧还有网片的立柱保留。网片识别不完整时只按共用关系删除。
-        /// </summary>
-        private static List<TxSolid> SharedSupports(IEnumerable<FencePanelEdit> selection, TxComponent owner, Action<string> log)
+        private static List<TxSolid> UnusedSupports(IReadOnlyList<FencePanelEdit> selection, TxComponent owner,
+            bool removeEndPosts, Action<string> log)
         {
             var result = new List<TxSolid>();
-            var chosen = new HashSet<Guid>(selection.Select(panel => panel.Data.Id));
+            if (selection.Count < 2 && !removeEndPosts) return result;
             var solids = Owned<TxSolid>(owner);
             var posts = FencePlacement.ReadPosts(solids);
             if (posts.Count == 0) return result;
-            var all = InResource(owner, log);
-            int frames = solids.Count(solid => HasRole(solid, "FenceFrameBottom") || HasRole(solid, FenceDoubleGate.Header));
-            bool complete = all.Count >= frames;
-            if (!complete)
+            var chosen = new HashSet<FencePanelEdit>(selection);
+            var all = ReadResourcePanels(owner, log, selection);
+            var unresolved = UnresolvedPanelParts(solids, all);
+            var topology = FencePlacement.ReadTopology(all, posts);
+            var remaining = topology.Where(panel => !chosen.Contains(panel.Edit)).ToList();
+            var deleted = topology.Where(panel => chosen.Contains(panel.Edit)).ToList();
+            var unused = posts.Where(post => deleted.Count(panel => FencePlacement.Touches(panel, post.Key)) >= (removeEndPosts ? 1 : 2) &&
+                !remaining.Any(panel => FencePlacement.MayTouch(panel, post)) &&
+                !FencePlacement.MayTouchUnresolved(unresolved, post.Value)).ToList();
+            var retained = posts.Except(unused).ToList();
+            result.AddRange(unused.Select(post => post.Key));
+            foreach (var post in unused)
             {
-                log?.Invoke("[围栏编辑] 有网片未能识别，保留立柱。");
-                return result;
-            }
-            var users = new Dictionary<string, List<Guid>>(StringComparer.Ordinal);
-            var byId = new Dictionary<string, TxSolid>(StringComparer.Ordinal);
-            foreach (var panel in FencePlacement.ReadTopology(all, posts))
-                foreach (TxSolid post in new[] { panel.StartPost, panel.EndPost })
-                {
-                    if (post == null || !post.IsValid()) continue;
-                    if (!users.TryGetValue(post.Id, out var list)) users.Add(post.Id, list = new List<Guid>());
-                    if (!list.Contains(panel.Edit.Data.Id)) list.Add(panel.Edit.Data.Id);
-                    byId[post.Id] = post;
-                }
-            foreach (var item in users)
-            {
-                bool unused = item.Value.All(chosen.Contains);
-                if (!unused) continue;
-                TxSolid post = byId[item.Key];
-                if (!TryPost(post, out _, out TxVector ground)) continue;
-                result.Add(post);
-                TxSolid plate = FencePlacement.FindBaseplate(solids, ground);
-                if (plate != null) result.Add(plate);
+                TxSolid plate = FencePlacement.FindBaseplate(solids, post.Value);
+                if (plate != null && !result.Any(part => part.Id == plate.Id) &&
+                    !retained.Any(other => FencePlacement.IsBaseplateAt(plate, other.Value)))
+                    result.Add(plate);
             }
             return result;
         }
@@ -982,7 +980,7 @@ namespace TxTools.FenceBuilder
             catch (Exception ex) { log?.Invoke("[围栏编辑] 无法清理空组：" + ex.Message); }
         }
 
-        internal TxManipulator Highlight(TxPhysicalRoot root, double? insert = null, bool? hingeAtEnd = null, bool linked = false)
+        internal TxManipulator Highlight(TxPhysicalRoot root, bool? hingeAtEnd = null, bool linked = false)
         {
             TxVector a = Hinge, b = Latch;
             var preview = root.CreateManipulator(new TxManipulatorCreationData("围栏选片", new TxTransformation()));
@@ -1015,17 +1013,6 @@ namespace TxTools.FenceBuilder
                     if (Data.IsOpen && Data.HingeRight) a = QuarterTurn(b, -1).Transform(a);
                     else if (Data.IsOpen) b = QuarterTurn(a, 1).Transform(b);
                     Outline(a, b, Data.Height);
-                }
-                double width = Length(a, b);
-                if (insert.HasValue && insert.Value > 0 && insert.Value < width)
-                {
-                    var axis = new TxVector((b.X - a.X) / width, (b.Y - a.Y) / width, 0);
-                    var node = FenceDoubleGate.Along(a, axis, insert.Value);
-                    var color = new TxColor(246, 171, 46);
-                    preview.AddElement(new TxManipulatorLineElementData(new TxTransformation(), node,
-                        new TxVector(node.X, node.Y, node.Z + Data.Height)) { Color = color, Pickable = false, AlwaysOnTop = true });
-                    preview.AddElement(new TxManipulatorSphereElementData(FenceGeometryBuilder.BoxTransform(a, axis,
-                        new TxVector(0, 0, 1)), 20) { Color = color, Pickable = false });
                 }
                 preview.Display();
                 return preview;

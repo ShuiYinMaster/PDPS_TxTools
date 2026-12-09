@@ -6,8 +6,8 @@ Synchronize Process Simulate resource-dialog folders with the system library roo
 
 ## 命令
 
-- `.路径同步`：将所有目标目录同步为 `System Root Path`。
-- `.同步到所选组件`：将所有目标目录同步为当前选中组件的库存储目录。
+- `库根同步`：将所有目标目录同步为 `System Root Path`。
+- `组件目录同步`：将所有目标目录同步为当前选中组件的库存储目录。
 
 ## 同步目标
 
@@ -17,12 +17,12 @@ Synchronize Process Simulate resource-dialog folders with the system library roo
 - `Insert Component` 的 `GET_COMPONENT_DIALOG_LAST_FOLDER`
 - `Import Mfgs` 的 `LastBrowsedDirectory`
 
-`.路径同步` 的源为 `Software\TECNOMATIX\TUNE\NewAssembler\Options\EMS` 下的 `System Root Path`。
+`库根同步` 的源为 `Software\TECNOMATIX\TUNE\NewAssembler\Options\EMS` 下的 `System Root Path`。
 
 ## 使用说明
 
-1. 需要按系统库根同步时，直接执行 `.路径同步`。
-2. 需要按某个组件所在库目录同步时，先在 PS 树或视图中选中组件，再执行 `.同步到所选组件`。
+1. 需要按系统库根同步时，直接执行 `库根同步`。
+2. 需要按某个组件所在库目录同步时，先在 PS 树或视图中选中组件，再执行 `组件目录同步`。
 3. 操作完成后，消息框会回读并显示各目标键的实际值。
 
 ## 注意事项

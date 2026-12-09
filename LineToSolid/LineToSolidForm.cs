@@ -82,7 +82,7 @@ namespace TxTools.LineToSolid
         public LineToSolidForm()
         {
             SemiModal = false;
-            FormUiKit.InitStandardForm(this, "创建线槽、水管", _designSize, new Size(720, 440));
+            FormUiKit.InitStandardForm(this, "创建线槽与水管", _designSize, new Size(720, 440));
             this.Padding = new Padding(4);
 
             BuildToolStrip();

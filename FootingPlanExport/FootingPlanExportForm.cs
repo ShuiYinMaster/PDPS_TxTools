@@ -27,7 +27,7 @@ namespace TxTools.FootingPlanExport
         internal FootingPlanExportForm()
         {
             SemiModal = false;
-            FormUiKit.InitStandardForm(this, "导出地脚图", DesignSize, new Size(400, 178));
+            FormUiKit.InitStandardForm(this, "截面导出", DesignSize, new Size(400, 178));
             MaximizeBox = false;
             var layout = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(14), ColumnCount = 2, RowCount = 3 };
             layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
@@ -46,7 +46,7 @@ namespace TxTools.FootingPlanExport
             _export.Click += async (s, e) => await ExportAsync();
             FormClosing += (s, e) =>
             {
-                if (_busy) { e.Cancel = true; _cancellation?.Cancel(); Text = "导出地脚图 — 正在结束当前操作"; }
+                if (_busy) { e.Cancel = true; _cancellation?.Cancel(); Text = "截面导出 — 正在结束当前操作"; }
             };
             FormClosed += (s, e) => _cancellation?.Dispose();
         }
@@ -60,7 +60,7 @@ namespace TxTools.FootingPlanExport
         private void UpdateProgress(int value, string stage)
         {
             _progress.Value = Math.Max(0, Math.Min(100, value));
-            Text = "导出地脚图 — " + stage;
+            Text = "截面导出 — " + stage;
             _progress.Refresh();
         }
 
@@ -104,7 +104,7 @@ namespace TxTools.FootingPlanExport
                     FileName = "FootingPlan_Z" + _height.Value.ToString("+0.###;-0.###;0", CultureInfo.InvariantCulture) + ".dxf"
                 })
                 {
-                    if (dialog.ShowDialog(this) != DialogResult.OK) { Text = "导出地脚图 — 已保留结果，点击导出重新保存"; return; }
+                    if (dialog.ShowDialog(this) != DialogResult.OK) { Text = "截面导出 — 已保留结果，点击导出重新保存"; return; }
                     UpdateProgress(94, "保存并校验 DXF");
                     await Task.Run(() => _cache.SaveDxf(dialog.FileName));
                 }
@@ -118,14 +118,14 @@ namespace TxTools.FootingPlanExport
                 }
                 catch (Exception error) { warning = "\n缓存未能清理：" + _cache.RunDirectory + "\n" + error.Message; WriteError(error); }
                 UpdateProgress(100, "导出完成");
-                MessageBox.Show(this, "DXF 已保存：\n" + _cache.SavedPath + warning, "导出地脚图", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                MessageBox.Show(this, "DXF 已保存：\n" + _cache.SavedPath + warning, "截面导出", MessageBoxButtons.OK, MessageBoxIcon.Information);
             }
-            catch (OperationCanceledException) { Text = "导出地脚图 — 已取消，缓存保留"; }
+            catch (OperationCanceledException) { Text = "截面导出 — 已取消，缓存保留"; }
             catch (Exception error)
             {
                 WriteError(error);
-                Text = "导出地脚图 — 导出失败";
-                MessageBox.Show(this, error.Message + (_cache == null ? "" : "\n缓存保留：" + _cache.RunDirectory), "导出地脚图", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                Text = "截面导出 — 导出失败";
+                MessageBox.Show(this, error.Message + (_cache == null ? "" : "\n缓存保留：" + _cache.RunDirectory), "截面导出", MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
             finally { _busy = false; _export.Enabled = true; _height.Enabled = !_ready; }
         }

@@ -46,7 +46,7 @@ namespace TxTools.CrossEnvIO
         public CrossEnvIOForm(SynchronizationContext psCtx)
         {
             SemiModal = false;
-            FormUiKit.InitStandardForm(this, "跨环境传输 · 模型结构 / 焊点", _design, new Size(460, 700), sizable: true);
+            FormUiKit.InitStandardForm(this, "跨工程传输", _design, new Size(460, 700), sizable: true);
             BuildUi();
             FormClosing += (s, e) => { if (_busy) { e.Cancel = true; _closeRequested=true; _cancellation?.Cancel(); _status.Text = "正在结束当前操作，完成后关闭窗口。"; } };
             LibraryPersistence.Reloading+=ClearScenePickersForReload;
@@ -94,7 +94,7 @@ namespace TxTools.CrossEnvIO
         }
         private void BuildOptions()
         {
-            _settingsWindow = new Form { Text = "跨环境传输 · 高级规则", Tag=this, ShowInTaskbar = true, StartPosition = FormStartPosition.Manual,
+            _settingsWindow = new Form { Text = "跨工程传输 · 高级规则", Tag=this, ShowInTaskbar = true, StartPosition = FormStartPosition.Manual,
                 Font = FormUiKit.BaseFont, ClientSize = new Size(540,700), MinimumSize = new Size(460,480), AutoScaleMode = AutoScaleMode.Dpi };
             _settingsWindow.FormClosing += (s,e) => { if(e.CloseReason==CloseReason.UserClosing){ e.Cancel = true; _settingsWindow.Hide(); } };
             _settingsWindow.ClientSizeChanged += (s,e) => FitColumns();

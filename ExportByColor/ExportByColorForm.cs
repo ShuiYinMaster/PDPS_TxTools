@@ -64,7 +64,7 @@ namespace TxTools.ExportByColor
             SemiModal = false;
             _svc = new ExportByColorService(psCtx);
             FormUiKit.InitStandardForm(this,
-                "导出 3DXML / CGR / 通用网格",
+                "模型导出",
                 _designSize, _minSize);
             Controls.Add(BuildBody());
         }

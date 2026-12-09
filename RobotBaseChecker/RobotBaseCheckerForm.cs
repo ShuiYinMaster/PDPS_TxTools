@@ -39,7 +39,7 @@ namespace TxTools.RobotBaseChecker
 
         public RobotBaseCheckerForm()
         {
-            FormUiKit.InitStandardForm(this, "机器人 BASE0 一致性检查",
+            FormUiKit.InitStandardForm(this, "BASE0 检查与校正",
                 _designSize, new Size(900, 500), sizable: true);
             SemiModal = false;            // 非模态：双安全（构造 + OnInitTxForm）
             BuildUi();

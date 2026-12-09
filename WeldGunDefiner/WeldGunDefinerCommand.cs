@@ -8,7 +8,7 @@ namespace TxTools.WeldGunDefiner
         public override string Bitmap => "image.Small.WeldGunDefiner.bmp";
         public override string LargeBitmap => "image.Xgun.png";
 
-        public override string Name => ".快速创建 / X枪运动学";
+        public override string Name => "X 枪运动学";
         public override string Category => "TxTools";
         public override string Description => "快速创建X枪运动学";
 

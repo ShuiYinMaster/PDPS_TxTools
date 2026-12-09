@@ -140,7 +140,7 @@ namespace TxTools.CrossEnvIO
         // PS 2402 exposes single-component loading. Submit the whole batch on
         // the document thread before checking any of the returned instances.
         internal static CojtLoadResult[] LoadCojts(IReadOnlyList<string> paths, string libraryRoot, Action<int> beforeLoad,
-            bool allowRoot = false)
+            bool allowRoot = false, Func<int, string> instanceName = null)
         {
             var root = TxApplication.ActiveDocument?.PhysicalRoot;
             if (root == null) throw new InvalidOperationException("无活动的 PhysicalRoot。");
@@ -164,7 +164,7 @@ namespace TxTools.CrossEnvIO
                     {
                         LibraryInsertion.AtDestination(path, libraryRoot, sdkPath =>
                         {
-                            var data = new TxInsertComponentCreationData(string.Empty, sdkPath)
+                            var data = new TxInsertComponentCreationData(instanceName?.Invoke(i), sdkPath)
                             {
                                 AbsoluteLocation = new TxTransformation()
                             };

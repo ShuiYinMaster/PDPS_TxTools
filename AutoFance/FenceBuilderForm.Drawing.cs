@@ -768,9 +768,9 @@ namespace TxTools.FenceBuilder
                 ? new TxVector(point.X, last.Y, _drawingZ) : new TxVector(last.X, point.Y, _drawingZ);
         }
 
-        private FenceParameters DrawingParameters()
+        private FenceParameters DrawingParameters(FenceParameters draft = null)
         {
-            var parameters = (_loadedDrawingParameters ?? _preferences.Parameters).Copy();
+            var parameters = (draft ?? _loadedDrawingParameters ?? _preferences.Parameters).Copy();
             parameters.IgnoreSegmentZ = false;
             parameters.ForceAxisAligned = false;
             parameters.CreateUnderActiveModeling = false;
@@ -784,12 +784,15 @@ namespace TxTools.FenceBuilder
             return dx * dx + dy * dy >= minLength * minLength;
         }
 
-        private List<BaseSegmentChain> DrawingChains(TxVector candidate)
+        private List<BaseSegmentChain> DrawingChains(TxVector candidate, double? previewZ = null)
         {
             var chains = new List<BaseSegmentChain>(_drawingPaths.Count);
             foreach (FencePath path in _drawingPaths)
             {
-                var chain = FenceDesign.CreateChain(path.Nodes, _drawingZ, path.IsClosed, path == _drawingPath ? candidate : null);
+                var nodes = previewZ.HasValue
+                    ? path.Nodes.Select(node => new FencePathNode(node.Id, new TxVector(node.X, node.Y, previewZ.Value))).ToList()
+                    : path.Nodes;
+                var chain = FenceDesign.CreateChain(nodes, previewZ ?? _drawingZ, path.IsClosed, path == _drawingPath ? candidate : null);
                 if (path.StartPost != null)
                 {
                     TxVector start = path.Nodes[0].Point();
@@ -801,9 +804,11 @@ namespace TxTools.FenceBuilder
             return chains;
         }
 
-        private void UpdateDrawingPreview(object sender, EventArgs e)
+        private void UpdateDrawingPreview(object sender, EventArgs e) => UpdateDrawingPreview();
+
+        private void UpdateDrawingPreview(FencePreferences settings = null)
         {
-            if (_closingFence || _switchingWorkspaces) return;
+            if (_closingFence || _switchingWorkspaces && settings == null) return;
             if (_observedGeneration != SceneUndoScope.DocumentGeneration) WatchActiveSelection();
             if (_drawingDocument != null && !DrawingDocumentIsCurrent())
             {
@@ -819,12 +824,17 @@ namespace TxTools.FenceBuilder
                 RefreshFenceModeling();
                 if (_fenceEditor.IsMoving && Control.MouseButtons != MouseButtons.None) return;
                 RefreshSceneBaseline();
-                if (!_drawingDirty) return;
-                _drawingDirty = false;
-                var parameters = DrawingParameters();
-                TxVector candidate = DrawingPoint(out _);
-                var chains = DrawingChains(candidate);
-                var startPoints = _drawingPaths.Select(path => path.Nodes[0].Point()).ToList();
+                if (settings == null)
+                {
+                    if (!_drawingDirty) return;
+                    _drawingDirty = false;
+                }
+                var parameters = DrawingParameters(settings?.Parameters);
+                double? previewZ = _drawingTarget == null ? settings?.DrawingGroundZ : null;
+                double ground = previewZ ?? _drawingZ;
+                TxVector candidate = settings == null ? DrawingPoint(out _) : null;
+                var chains = DrawingChains(candidate, previewZ);
+                var startPoints = _drawingPaths.Select(path => new TxVector(path.Nodes[0].X, path.Nodes[0].Y, ground)).ToList();
                 if (_drawingPath == null && candidate != null) startPoints.Add(candidate);
                 if (startPoints.Count == 0 && _existingBaseline == null)
                 {
@@ -840,11 +850,11 @@ namespace TxTools.FenceBuilder
                 bool widthValid = parameters.MeshNominalWidth >= FenceLayoutPlanner.MinimumDrawnPanelWidth(parameters);
                 bool anchorsValid = DrawingPostsAreCurrent();
                 FenceLayout layout = anchorsValid && widthValid && length / parameters.MeshNominalWidth + segmentCount <= 300
-                    ? FenceLayoutPlanner.PlanDrawing(chains, _drawingZ, parameters, null) : null;
+                    ? FenceLayoutPlanner.PlanDrawing(chains, ground, parameters, null) : null;
                 FencePathUpdate change = null;
                 string previewIssue = anchorsValid ? null : "草稿吸附的立柱已移动或删除，请撤销对应的草稿节点后重新拾取。";
                 bool editingSavedPath = _drawingTarget != null && !_appendDrawing;
-                if (_targetInModeling && layout != null && (HasDrawingChanges() || candidate != null))
+                if (_targetInModeling && layout != null && (HasDrawingChanges() || candidate != null || settings != null))
                 {
                     try
                     {
@@ -855,13 +865,13 @@ namespace TxTools.FenceBuilder
                     catch (InvalidOperationException ex) { layout = null; previewIssue = ex.Message; }
                 }
                 else if (editingSavedPath) layout = null;
-                if (_drawingPreview == null)
+                if (_drawingPreview?.IsValid() != true)
                     _drawingPreview = _drawingDocument.PhysicalRoot.CreateManipulator(
                         new TxManipulatorCreationData("TxTools 围栏预览", new TxTransformation()));
                 bool drawDraft = anchorsValid && !editingSavedPath;
                 FenceViewport.Draw(_drawingPreview, drawDraft ? (IReadOnlyList<BaseSegmentChain>)chains : Array.Empty<BaseSegmentChain>(),
                     layout, parameters, drawDraft ? (IEnumerable<TxVector>)startPoints : Array.Empty<TxVector>(), anchorsValid ? invalid : null,
-                    _existingBaseline, change?.Removed, editingSavedPath, _drawingZ);
+                    _existingBaseline, change?.Removed, editingSavedPath, ground);
                 (_drawingViewer ?? TxApplication.ViewersManager.GraphicViewer)?.Refresh();
                 string counts = layout == null ? "仅预览中心线" : $"{layout.Posts.Count} 根立柱 · {layout.Panels.Count} 片网片";
                 if (!widthValid) counts = "标称网片太窄，请增大宽度或减小外框截面";

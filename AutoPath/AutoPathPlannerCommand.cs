@@ -11,7 +11,7 @@ namespace TxTools.AutoPathPlanner
         public override string LargeBitmap => "image.AutoPath.png";
 
         public override string Category { get { return "TxTools"; } }
-        public override string Name { get { return "自动路径规划(RRT)"; } }
+        public override string Name { get { return "焊接路径规划"; } }
 
         public override void Execute(object cmdParams)
         {

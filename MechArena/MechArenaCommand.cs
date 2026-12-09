@@ -14,7 +14,7 @@ namespace TxTools.MechArena
         public override string Bitmap => "image.Small.MechArena.bmp";
         public override string LargeBitmap => "image.MechArena.png";
         // 必须实现抽象属性
-        public override string Name => ".机器人竞技场";
+        public override string Name => "机器人竞技场";
         public override string Category => "TxTools";
 
         public override void Execute(object cmdParams) => Open(tour: false);
@@ -37,7 +37,7 @@ namespace TxTools.MechArena
     {
         public override string Bitmap => "image.Small.MechArena.bmp";
         public override string LargeBitmap => "image.MechArena.png";
-        public override string Name => ".产线游览";
+        public override string Name => "产线游览";
         public override string Category => "TxTools";
 
         public override void Execute(object cmdParams) => MechArenaStartCommand.Open(tour: true);

@@ -124,7 +124,9 @@ namespace TxTools.WeldPointImporter
 
     internal sealed class PointReadResult
     {
+        internal string SourceName;
         internal readonly List<ImportPoint> Points = new List<ImportPoint>();
+        internal readonly List<ImportCurve> Curves = new List<ImportCurve>();
         internal readonly List<string> Warnings = new List<string>();
         internal int WarningCount { get; private set; }
 
@@ -132,6 +134,38 @@ namespace TxTools.WeldPointImporter
         {
             WarningCount++;
             if (Warnings.Count < 5) Warnings.Add(message);
+        }
+    }
+
+    internal sealed class ImportCurve
+    {
+        internal readonly string Name;
+        internal readonly bool IsLine;
+        internal readonly IReadOnlyList<double[]> Vertices;
+        internal readonly double Length;
+
+        internal ImportCurve(string name, bool isLine, IEnumerable<double[]> vertices)
+        {
+            Name = name;
+            IsLine = isLine;
+            var points = new List<double[]>();
+            foreach (var point in vertices)
+            {
+                if (point.Length != 3 || !point.All(ImportPoint.IsFinite))
+                    throw new InvalidDataException("曲线坐标无效。");
+                double distance = points.Count == 0 ? 0 : Distance(points[points.Count - 1], point);
+                if (points.Count != 0 && distance <= 1e-7) continue;
+                points.Add(point);
+                Length += distance;
+            }
+            if (points.Count < 2 || !ImportPoint.IsFinite(Length)) throw new InvalidDataException("无法构建有长度的曲线。");
+            Vertices = points;
+        }
+
+        private static double Distance(double[] a, double[] b)
+        {
+            double x = a[0] - b[0], y = a[1] - b[1], z = a[2] - b[2];
+            return Math.Sqrt(x * x + y * y + z * z);
         }
     }
 

@@ -15,7 +15,7 @@ A grid-based snake game that creates and moves scene geometry inside Process Sim
 
 ## 玩法
 
-1. 打开一个 PS study，点击 Ribbon 上的「贪吃蛇小游戏」。
+1. 打开一个 PS study，点击 Ribbon 上的「贪吃蛇」。
 2. 点「开始 / 重开」：场景原点生成蛇头，随机位置生成食物。
 3. 方向键 / WASD 控制方向，空格暂停。
 4. 吃到食物：长度 +1，速度按分数阶梯式提升。

@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.IO;
+using System.Linq;
 using System.Windows.Forms;
 using Tecnomatix.Engineering;
 using Tecnomatix.Engineering.Ui;
@@ -38,7 +39,7 @@ namespace TxTools.FenceBuilder
         public FenceBuilderForm()
         {
             SemiModal = false;
-            FormUiKit.InitStandardForm(this, "围栏生成器", DesignSize, new Size(604, DrawingHeight));
+            FormUiKit.InitStandardForm(this, "围栏建模", DesignSize, new Size(604, DrawingHeight));
             BuildUI();
             DpiChanged += (s, e) =>
             {
@@ -232,6 +233,11 @@ namespace TxTools.FenceBuilder
             else RefreshWorkspaceInput();
             try
             {
+                var preview = DrawingTabSelected ? (Action<FencePreferences>)(draft =>
+                {
+                    if (draft != null) UpdateDrawingPreview(draft);
+                    else RemoveDrawingPreview();
+                }) : BaselineSettingsPreview();
                 FencePreferences initial = _preferences.Copy();
                 if (DrawingTabSelected && _loadedDrawingParameters != null)
                 {
@@ -241,7 +247,7 @@ namespace TxTools.FenceBuilder
                     loaded.CreateUnderActiveModeling = initial.Parameters.CreateUnderActiveModeling;
                     initial.Parameters = loaded;
                 }
-                using (var dialog = new FenceSettingsForm(initial))
+                using (var dialog = new FenceSettingsForm(initial, preview))
                 {
                     if (dialog.ShowDialog(this) != DialogResult.OK) return;
                     FencePreferences saved = dialog.SavedSettings;
@@ -277,7 +283,77 @@ namespace TxTools.FenceBuilder
                 _switchingWorkspaces = false;
                 RefreshWorkspaceInput();
                 if (resume && DrawingDocumentIsCurrent()) StartDrawing();
+                if (DrawingTabSelected)
+                {
+                    _drawingDirty = true;
+                    UpdateDrawingPreview();
+                }
+                else
+                {
+                    RemoveDrawingPreview();
+                    TxApplication.ViewersManager.GraphicViewer?.Refresh();
+                }
             }
+        }
+
+        private Action<FencePreferences> BaselineSettingsPreview()
+        {
+            var document = TxApplication.ActiveDocument;
+            long generation = SceneUndoScope.DocumentGeneration;
+            List<BaseSegmentChain> scene = null, dxf = null;
+            double minX = 0, minY = 0, threshold = double.NaN;
+            string layers = null;
+            return draft =>
+            {
+                if (draft == null || document == null || !Equals(document, TxApplication.ActiveDocument) ||
+                    generation != SceneUndoScope.DocumentGeneration)
+                {
+                    RemoveDrawingPreview();
+                    return;
+                }
+                try
+                {
+                    scene = scene ?? ReadSceneChains(null);
+                    if (_dxfPath != null && (dxf == null || threshold != draft.DxfIsolatedThreshold || layers != draft.DxfLayers))
+                    {
+                        threshold = draft.DxfIsolatedThreshold;
+                        layers = draft.DxfLayers;
+                        if (!_dxfDirty && threshold == _preferences.DxfIsolatedThreshold && layers == _preferences.DxfLayers)
+                        {
+                            dxf = _dxfChains;
+                            minX = _dxfMinX;
+                            minY = _dxfMinY;
+                        }
+                        else
+                        {
+                            dxf = null;
+                            var source = ReadDxf(_dxfPath, draft, null);
+                            dxf = FenceDxfReader.ToBaseChains(source, 0, "DXF:" + Path.GetFileNameWithoutExtension(_dxfPath));
+                            minX = source.MinX;
+                            minY = source.MinY;
+                        }
+                    }
+                    var chains = new List<BaseSegmentChain>(scene);
+                    if (dxf?.Count > 0)
+                        chains.AddRange(draft.DxfToOrigin ? FenceDxfReader.OffsetChains(dxf, -minX, -minY, "@origin") : dxf);
+                    if (chains.Count == 0)
+                    {
+                        RemoveDrawingPreview();
+                        return;
+                    }
+                    if (_drawingPreview?.IsValid() != true)
+                        _drawingPreview = document.PhysicalRoot.CreateManipulator(
+                            new TxManipulatorCreationData("围栏基线参数预览", new TxTransformation()));
+                    FenceViewport.DrawLayouts(_drawingPreview, chains.Select(chain => FenceLayoutPlanner.Plan(chain, draft.Parameters, null)),
+                        draft.Parameters);
+                    TxApplication.ViewersManager.GraphicViewer?.Refresh();
+                }
+                catch (Exception ex)
+                {
+                    RemoveDrawingPreview();
+                    Log("[基线预览] " + ex.Message);
+                }
+            };
         }
 
         private void ShowFenceLog()
@@ -423,29 +499,7 @@ namespace TxTools.FenceBuilder
                     }
                 }
 
-                List<ITxObject> raw = ReadGridObjects();
-                if (raw.Count > 0)
-                {
-                    // 展开容器(资源/零件等) → 提取全部曲线特征（与 OnAddFromSelection 同款逻辑）
-                    var baselines = new List<ITxObject>();
-                    foreach (ITxObject obj in raw)
-                    {
-                        if (PolylineReader.ClassifyFeature(obj) != TxTools.LineToSolid.FeatureKind.Unknown)
-                            baselines.Add(obj);
-                        else
-                            PolylineReader.CollectCurvesRecursive(obj, baselines);
-                    }
-                    Log("[Gen] 网格 " + raw.Count + " 项 → 展开后曲线特征 " + baselines.Count + " 个");
-                    foreach (ITxObject obj in baselines)
-                    {
-                        BaseSegmentChain c = FenceBaselineReader.ReadAsChain(obj, Log);
-                        if (c != null) chains.Add(c);
-                    }
-                }
-                else
-                {
-                    Log("[Gen] 基线列表为空，仅使用 DXF 基线");
-                }
+                chains.AddRange(ReadSceneChains(Log));
 
                 if (chains.Count == 0)
                 {
@@ -497,6 +551,20 @@ namespace TxTools.FenceBuilder
             }
         }
 
+        private List<BaseSegmentChain> ReadSceneChains(Action<string> log)
+        {
+            var raw = ReadGridObjects();
+            var baselines = new List<ITxObject>();
+            foreach (ITxObject obj in raw)
+            {
+                if (PolylineReader.ClassifyFeature(obj) != TxTools.LineToSolid.FeatureKind.Unknown)
+                    baselines.Add(obj);
+                else PolylineReader.CollectCurvesRecursive(obj, baselines);
+            }
+            log?.Invoke($"[基线] 网格 {raw.Count} 项，展开后有 {baselines.Count} 个曲线特征。");
+            return baselines.Select(obj => FenceBaselineReader.ReadAsChain(obj, log)).Where(chain => chain != null).ToList();
+        }
+
         // ===================== DXF 基线 =====================
 
         private void OnImportDxf(object sender, EventArgs e)
@@ -540,15 +608,7 @@ namespace TxTools.FenceBuilder
         {
             try
             {
-                var opt = new FenceDxfOptions
-                {
-                    IsolatedSegmentThreshold = _preferences.DxfIsolatedThreshold,
-                    LayerFilter = _preferences.DxfLayers,
-                    JoinTolerance = 0.5,
-                    EntityZ = 0.0
-                };
-
-                FenceDxfResult r = FenceDxfReader.Read(path, opt, Log);
+                FenceDxfResult r = ReadDxf(path, _preferences, Log);
                 if (r.Polylines.Count == 0)
                 {
                     Log("[DXF] WARN 未解析出可用基线，保留原有导入结果");
@@ -592,6 +652,15 @@ namespace TxTools.FenceBuilder
                 return false;
             }
         }
+
+        private static FenceDxfResult ReadDxf(string path, FencePreferences settings, Action<string> log) =>
+            FenceDxfReader.Read(path, new FenceDxfOptions
+            {
+                IsolatedSegmentThreshold = settings.DxfIsolatedThreshold,
+                LayerFilter = settings.DxfLayers,
+                JoinTolerance = 0.5,
+                EntityZ = 0
+            }, log);
 
         private void UpdateDxfStatus(FenceDxfResult r)
         {

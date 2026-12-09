@@ -124,7 +124,7 @@ namespace TxTools.FenceBuilder
             _style.MeshColor = ReadColor(first, "FenceMesh", _style.MeshColor, log);
         }
 
-        internal FencePanelEdit Convert(double clearWidth, bool markRed, Action<string> log, out List<ITxObject> created)
+        private (Span Door, double Remaining, double PostGap) PlanSpan(double clearWidth)
         {
             if (Math.Abs(clearWidth - MaxClearWidth) <= Tolerance) clearWidth = MaxClearWidth;
             CheckWidth(clearWidth, _frameSize);
@@ -132,6 +132,35 @@ namespace TxTools.FenceBuilder
             double postGap = _frameSize / 2 + 5;
             if (remaining < 0 || remaining > 0 && remaining - 2 * postGap <= 2 * _frameSize + 1)
                 throw new InvalidOperationException($"请使用全跨净宽 {MaxClearWidth:F2} mm，或减小净宽，为两侧补片和立柱留出空间。");
+            return (new Span(Along(_interval.Start, _interval.Axis, remaining), Along(_interval.End, _interval.Axis, -remaining), _frameSize),
+                remaining, postGap);
+        }
+
+        internal void Preview(double clearWidth, bool markRed, FenceViewport.EditPreview preview)
+        {
+            var (span, remaining, postGap) = PlanSpan(clearWidth);
+            var axis = span.Axis;
+            var color = markRed ? new TxColor(242, 68, 80) : null;
+            double frame = _frameSize;
+            double height = span.Start.Z - _ground + _style.MeshHeight - frame;
+            TxVector Ground(TxVector edge) => new TxVector(edge.X, edge.Y, _ground);
+            preview.Box(Ground(span.Start), axis, frame, frame, height, color);
+            preview.Box(Along(Ground(span.End), axis, -frame), axis, frame, frame, height, color);
+            preview.Box(Elevated(span.Start, _style.MeshHeight - frame), axis, span.Width, frame, frame, color);
+            var leaf = _style.Copy();
+            leaf.MeshHeight -= frame + HingeGap;
+            preview.Panel(span.LeftHinge, Along(span.LeftHinge, axis, span.LeafWidth), leaf, color);
+            preview.Panel(span.RightHinge, Along(span.RightHinge, axis, -span.LeafWidth), leaf, color);
+            if (remaining <= 0) return;
+            preview.Box(Along(Ground(span.Start), axis, -postGap - frame / 2), axis, frame, frame, height + frame);
+            preview.Box(Along(Ground(span.End), axis, postGap - frame / 2), axis, frame, frame, height + frame);
+            preview.Panel(_interval.Start, Along(span.Start, axis, -2 * postGap), _style);
+            preview.Panel(Along(span.End, axis, 2 * postGap), _interval.End, _style);
+        }
+
+        internal FencePanelEdit Convert(double clearWidth, bool markRed, Action<string> log, out List<ITxObject> created)
+        {
+            var (span, remaining, postGap) = PlanSpan(clearWidth);
 
             var originals = ReplacedObjects.ToList();
             if (originals.Any(part => !part.CanBeDeleted)) throw new InvalidOperationException("选取区段有锁定的网片或立柱。");
@@ -143,7 +172,6 @@ namespace TxTools.FenceBuilder
             var replacements = new List<ITxObject>();
             created = replacements;
             void Record(TxSolid solid) { batch.Add(solid); replacements.Add(solid); }
-            var span = new Span(Along(_interval.Start, _interval.Axis, remaining), Along(_interval.End, _interval.Axis, -remaining), _frameSize);
             FencePanelEdit gate;
             try
             {

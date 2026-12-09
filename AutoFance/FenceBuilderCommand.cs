@@ -21,8 +21,8 @@ namespace TxTools.FenceBuilder
         public override string Bitmap => "image.Small.AutoFance.bmp";
         public override string LargeBitmap => "image.AutoFance.png";
 
-        public override string Name { get { return ".创建围栏"; } }
-        public override string Description { get { return "创建围栏"; } }
+        public override string Name { get { return "围栏建模"; } }
+        public override string Description { get { return "按路径生成围栏，或编辑已有围栏"; } }
         public override string Category { get { return "TxTools"; } }
 
         private static FenceBuilderForm _instance;

@@ -17,12 +17,12 @@ TxAgent 在 Process Simulate 2402 中提供聊天、工具调用、代码片段�
 ## 环境与启动
 
 聊天界面已拆为共享 `UserControl`，支持由 PS 可停靠 Viewer 承载。目标机器注册
-`TxAgentDockViewer` 后，原 TxAgent 命令自动使用停靠面板；未注册时继续使用独立窗口。
+`TxAgentDockViewer` 后，原仿真助手命令自动使用停靠面板；未注册时继续使用独立窗口。
 注册参数、当前验证范围及目标机器验收步骤见 [停靠 Viewer 部署说明](deployment/DockingViewer.md)。
 
 - 主插件为 .NET Framework 4.8 / x64；`TxTools.csproj` 当前设置 `LangVersion=8.0`，PS 脚本与配方中的 C# 保持 C# 7.3 兼容。
 - 聊天和配方界面使用 WebView2；模型请求由 C# 客户端发出。桌面宠物使用独立 Electron 进程，不在 PS 内解码动画。
-- 注册 `TxAgent` 命令并打开窗口，在界面配置提供商、模型和 API Key。源码提供 DeepSeek、Kimi、千问、OpenAI、Ollama 及自定义 OpenAI 兼容提供商；具体可用模型取决于端点配置。
+- 注册“仿真助手”命令并打开窗口，在界面配置提供商、模型和 API Key。源码提供 DeepSeek、Kimi、千问、OpenAI、Ollama 及自定义 OpenAI 兼容提供商；具体可用模型取决于端点配置。
 - Key 按提供商分别存入 `{providerId}.key`，由 Windows DPAPI 绑定当前用户加密。优先使用插件目录，不可写时回退到 `%LOCALAPPDATA%\TxTools.Agent`；更换用户或机器后需重新配置。
 
 ## 使用流程

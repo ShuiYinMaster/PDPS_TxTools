@@ -1,5 +1,7 @@
 using System;
+using System.Collections;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using Tecnomatix.Engineering;
 using Tecnomatix.Engineering.DataTypes;
@@ -16,10 +18,9 @@ namespace TxTools.WeldPointImporter
 
     internal static class PsPointWriter
     {
-        internal static PointWriteResult Create(TxDocument document, long generation, string operationName, IReadOnlyList<ImportPoint> points)
+        internal static PointWriteResult Create(TxDocument document, long generation, string operationName, IReadOnlyList<ImportPoint> points, bool createMfg)
         {
-            if (!Equals(document, TxApplication.ActiveDocument) || generation != SceneUndoScope.DocumentGeneration)
-                throw new InvalidOperationException("目标工程已切换或重载。请在目标工程重新打开焊点提取命令。");
+            VerifyDocument(document, generation);
             if (points.Count == 0 || string.IsNullOrWhiteSpace(operationName)) throw new ArgumentException("请填写操作名称并保留至少一个点。");
             var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var point in points)
@@ -31,21 +32,22 @@ namespace TxTools.WeldPointImporter
             foreach (ITxObject operation in root.GetDirectDescendants(new TxTypeFilter(typeof(ITxOperation))))
                 if (string.Equals(operation.Name, operationName, StringComparison.OrdinalIgnoreCase))
                     throw new InvalidOperationException("操作树根节点已存在 “" + operationName + "”。请更改操作名称。");
-            foreach (ITxObject point in document.MfgRoot.GetAllDescendants(new TxTypeFilter(typeof(TxWeldPoint))))
-                if (names.Contains(point.Name)) throw new InvalidOperationException("目标工程已有同名制造焊点 “" + point.Name + "”。请修改待创建点名。");
+            if (createMfg)
+                foreach (ITxObject point in document.MfgRoot.GetAllDescendants(new TxTypeFilter(typeof(TxWeldPoint))))
+                    if (names.Contains(point.Name)) throw new InvalidOperationException("目标工程已有同名制造焊点 “" + point.Name + "”。请修改待创建点名。");
 
             var result = new PointWriteResult { OperationName = operationName };
-            var operationData = new TxCompoundOperationCreationData(operationName);
-            if (!root.CanCreateCompoundOperation(operationData)) throw new InvalidOperationException("当前工程无法创建复合操作，请确认研究处于可编辑状态。");
-            string step = "创建复合操作";
+            var operationData = new TxWeldOperationCreationData(operationName);
+            if (!root.CanCreateWeldOperation(operationData)) throw new InvalidOperationException("当前工程无法创建焊接操作，请确认研究处于可编辑状态。");
+            string step = "创建焊接操作";
             try
             {
                 using (var transaction = SceneUndoScope.Begin(document, "焊点提取"))
                 {
                     transaction.EnsureDocument();
                     result.SceneMayHaveChanged = true;
-                    var operation = root.CreateCompoundOperation(operationData);
-                    if (operation == null) throw new InvalidOperationException("SDK 未返回复合操作。");
+                    var operation = root.CreateWeldOperation(operationData);
+                    if (operation == null) throw new InvalidOperationException("SDK 未返回焊接操作。");
                     result.OperationName = operation.Name;
                     foreach (var point in points)
                     {
@@ -54,11 +56,12 @@ namespace TxTools.WeldPointImporter
                         var position = new TxVector(point.X, point.Y, point.Z);
                         using (var data = new TxWeldLocationOperationCreationData(point.Name))
                         {
-                            data.WeldPointCreationData = TxMfgCreationDataFactory.CreateWeldPointCreationData(point.Name, position);
+                            if (createMfg)
+                                data.WeldPointCreationData = TxMfgCreationDataFactory.CreateWeldPointCreationData(point.Name, position);
                             data.ProjectedLocation = new TxTransformation(position, TxTransformation.TxTransformationType.Translate);
                             if (!operation.CanCreateWeldLocationOperation(data)) throw new InvalidOperationException("PS 拒绝创建该点。");
                             var weld = operation.CreateWeldLocationOperation(data);
-                            if (weld?.WeldPoint == null) throw new InvalidOperationException("SDK 未返回完整焊点。");
+                            if (weld == null || (createMfg && weld.WeldPoint == null)) throw new InvalidOperationException("SDK 未返回完整焊点。");
                             result.Created++;
                         }
                     }
@@ -67,6 +70,94 @@ namespace TxTools.WeldPointImporter
             }
             catch (Exception ex) { result.Error = step + "失败。" + ex.Message; }
             return result;
+        }
+
+        internal static PointWriteResult CreateContinuous(TxDocument document, long generation, string sourceName,
+            IReadOnlyList<ImportCurve> curves, TxContinuousRoboticOperation target, string folder)
+        {
+            VerifyDocument(document, generation);
+            if (curves.Count == 0) throw new ArgumentException("请先读取至少一条 CATIA 直线或曲线。");
+            bool teamcenter = TxApplication.PlatformType == TxPlatformType.Teamcenter;
+            if (teamcenter && target == null) throw new InvalidOperationException("请在目标 PS 工程中拾取连续特征操作。");
+            if (target != null && !Equals(document.GetObjectById(target.Id), target))
+                throw new InvalidOperationException("请在当前 PS 工程重新拾取连续特征操作。");
+            if (!string.IsNullOrEmpty(folder) && !Directory.Exists(folder))
+                throw new DirectoryNotFoundException("JT 存放位置不可用。请重新选择文件夹。");
+
+            var result = new PointWriteResult { OperationName = target?.Name ?? "制造特征树" };
+            string step = "建立连续特征的源曲线";
+            try
+            {
+                using (var transaction = SceneUndoScope.Begin(document, "创建连续特征"))
+                {
+                    transaction.EnsureDocument();
+                    var physicalRoot = document.PhysicalRoot;
+                    string componentName = physicalRoot.GetUniqueDisplayName(sourceName + "_源曲线");
+                    result.SceneMayHaveChanged = true;
+                    var component = physicalRoot.CreateLocalComponent(new TxLocalComponentCreationData(componentName, new TxTransformation()));
+                    if (component == null) throw new InvalidOperationException("SDK 未返回源曲线容器。");
+                    try
+                    {
+                        var mfgRoot = document.MfgRoot;
+                        var reservedPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                        foreach (var curve in curves)
+                        {
+                            step = "创建连续特征 “" + curve.Name + "”";
+                            transaction.EnsureDocument();
+                            var name = mfgRoot.GetUniqueDisplayName(curve.Name);
+                            string path = string.IsNullOrEmpty(folder) ? string.Empty : UniqueJtPath(folder, name, reservedPaths);
+                            var data = teamcenter ? TxMfgCreationDataFactory.CreateTcSeamMfgFeatureCreationData(name, target)
+                                : TxMfgCreationDataFactory.CreateSeamMfgFeatureCreationData(name);
+                            var geometry = CreateGeometry(component, name, curve);
+                            var seam = mfgRoot.CreateSeamMfgFeature(geometry, data, path);
+                            if (seam == null) throw new InvalidOperationException("SDK 未返回连续制造特征。");
+                            result.Created++;
+                            if (target != null && !teamcenter)
+                            {
+                                step = "关联连续特征 “" + curve.Name + "”";
+                                target.AssignMfgFeature(seam);
+                            }
+                        }
+                    }
+                    catch (Exception error) { result.Error = step + "失败。" + error.Message; }
+                    try
+                    {
+                        transaction.EnsureDocument();
+                        component.Delete();
+                    }
+                    catch (Exception error)
+                    { result.Error = (result.Error == null ? "" : result.Error + " ") + "清理源曲线容器失败。" + error.Message; }
+                    step = "结束撤销事务";
+                }
+            }
+            catch (Exception ex) { result.Error = (result.Error == null ? "" : result.Error + " ") + step + "失败。" + ex.Message; }
+            return result;
+        }
+
+        private static ITxObject CreateGeometry(ITxGeometryCreation component, string name, ImportCurve curve)
+        {
+            var points = curve.Vertices.Select(p => new TxVector(p[0], p[1], p[2])).ToArray();
+            ITxObject geometry = curve.IsLine
+                ? (ITxObject)component.CreateLine(new TxLineCreationData(name, new TxTransformation(), points[0], points[1]))
+                : component.CreatePolyline(new TxPolylineCreationData(name, new ArrayList(points)));
+            return geometry ?? throw new InvalidOperationException("SDK 未返回线几何。");
+        }
+
+        private static string UniqueJtPath(string folder, string name, HashSet<string> reserved)
+        {
+            var invalid = Path.GetInvalidFileNameChars();
+            string stem = new string(name.Select(c => invalid.Contains(c) ? '_' : c).ToArray()).Trim('.', ' ');
+            if (stem.Length == 0) stem = "ContinuousFeature";
+            string path = Path.Combine(folder, stem + ".jt");
+            for (int suffix = 2; File.Exists(path) || !reserved.Add(path); suffix++)
+                path = Path.Combine(folder, stem + "_" + suffix + ".jt");
+            return path;
+        }
+
+        private static void VerifyDocument(TxDocument document, long generation)
+        {
+            if (document == null || !Equals(document, TxApplication.ActiveDocument) || generation != SceneUndoScope.DocumentGeneration)
+                throw new InvalidOperationException("目标工程已切换或重载。请在目标工程重新打开焊点导入命令。");
         }
     }
 }

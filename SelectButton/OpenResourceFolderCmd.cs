@@ -30,7 +30,7 @@ namespace TxTools.OpenResourceFolder
 
         private const string LOG_PREFIX = "[OpenResFolder] ";
 
-        public override string Name => ".打开资源所在目录";
+        public override string Name => "打开资源目录";
         public override string Description { get { return "打开选中资源所在目录"; } }
         public override string Category => "TxTools";
 

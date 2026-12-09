@@ -6,7 +6,7 @@ Check robot reachability and joint-limit conditions for welding locations in Tec
 
 ## 命令
 
-- `.可达性检查`
+- `可达性检查`
 
 ## 检查项目
 
@@ -24,7 +24,7 @@ Check robot reachability and joint-limit conditions for welding locations in Tec
 
 ## 基本用法
 
-1. 启动 `.可达性检查`，在 PS 中拾取一个 OP 节点。
+1. 启动 `可达性检查`，在 PS 中拾取一个 OP 节点。
 2. 选择点类型、品牌及余量检查开关/阈值。
 3. 按需启用静态干涉检查，点击“开始检查”。
 4. 查看结果表和底部日志，必要时导出检查结果。

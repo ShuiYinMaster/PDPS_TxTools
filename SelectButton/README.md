@@ -6,10 +6,10 @@ Select weld points, via points or continuous locations from selected operations,
 
 ## 命令
 
-- `.选中所有焊点`
-- `.选中所有过渡点`
-- `.选中所有连续点`
-- `.打开资源所在目录`
+- `选焊点`
+- `选过渡点`
+- `选连续点`
+- `打开资源目录`
 
 ## 选点规则
 
@@ -22,7 +22,7 @@ Select weld points, via points or continuous locations from selected operations,
 
 1. 在 PS 操作树、路径编辑器或视口中选中操作/操作组。
 2. 点击对应的选点命令，插件会遍历后代并更新选择集。
-3. 使用“打开资源所在目录”时，先选中 Component、Part、Tool 等资源；插件会用资源文件所在路径调用 Windows Explorer。
+3. 使用“打开资源目录”时，先选中 Component、Part、Tool 等资源；插件会用资源文件所在路径调用 Windows Explorer。
 
 ## 注意事项
 

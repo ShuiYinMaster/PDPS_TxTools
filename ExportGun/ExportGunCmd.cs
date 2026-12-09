@@ -20,10 +20,10 @@ namespace TxTools.ExportGun
         public override string Bitmap => "image.Small.ExportGun.bmp";
         public override string LargeBitmap => "image.ExportGun.png";
 
-        public override string Name { get { return ".导插枪"; } }
+        public override string Name { get { return "插枪与焊点导出"; } }
         public override string Category { get { return "TxTools"; } }
-        public override string Tooltip { get { return "导出插枪和点云到 Catia"; } }
-        public override string Description { get { return "将插枪及焊点云数据导出到 Catia"; } }
+        public override string Tooltip { get { return "导出插枪、焊点球与 Excel 坐标"; } }
+        public override string Description { get { return "将插枪和焊点球导出到 CATIA，或将点位坐标导出到 Excel"; } }
         public override void Execute(object cmdParams)
         {
             // 在 PS 主线程捕获 SynchronizationContext

@@ -20,6 +20,28 @@ namespace TxTools.ExportByColor
             internal int Other=-1;
             internal List<int> Polyline;
         }
+        // Quantised position identity. Patches that were tessellated separately keep
+        // duplicated boundary vertices, so the source topology never joins them; the
+        // 0.01 mm grid stitches those seams back together.
+        private readonly struct FeaturePosition95 : IEquatable<FeaturePosition95>
+        {
+            internal readonly int X,Y,Z;
+            internal FeaturePosition95(float[] v)
+            {
+                X=(int)Math.Round(v[0]*100.0);
+                Y=(int)Math.Round(v[1]*100.0);
+                Z=(int)Math.Round(v[2]*100.0);
+            }
+            public bool Equals(FeaturePosition95 other){return X==other.X&&Y==other.Y&&Z==other.Z;}
+            public override bool Equals(object obj){return obj is FeaturePosition95 other&&Equals(other);}
+            public override int GetHashCode(){return (X*73856093)^(Y*19349663)^(Z*83492791);}
+            internal static bool Less(FeaturePosition95 a,FeaturePosition95 b)
+            {
+                if(a.X!=b.X)return a.X<b.X;
+                if(a.Y!=b.Y)return a.Y<b.Y;
+                return a.Z<b.Z;
+            }
+        }
 
         private static void WeldFeatureVertices(ref List<float[]> vertices,ref List<Face> faces,CancellationToken cancellation=default)
         {
@@ -149,7 +171,96 @@ namespace TxTools.ExportByColor
                     &&triangles[a/3][(a%3+1)%3]==triangles[b/3][b%3])
                     continuous.Add(EdgeKey(a/3,b/3));
             }
+            // Stitch the seams that the source topology does not describe: build the
+            // same edge set on quantised positions and pair opposed corners.
+            var weldedEdges=new Dictionary<(FeaturePosition95,FeaturePosition95),List<int>>();
+            for(int f=0;f<triangles.Count;f++)
+            {
+                var t=triangles[f];
+                for(int k=0;k<3;k++)
+                {
+                    var p0=new FeaturePosition95(vs[t[k]]);var p1=new FeaturePosition95(vs[t[(k+1)%3]]);
+                    var key=FeaturePosition95.Less(p0,p1)?(p0,p1):(p1,p0);
+                    List<int> list;
+                    if(!weldedEdges.TryGetValue(key,out list)){list=new List<int>();weldedEdges.Add(key,list);}
+                    list.Add(f*3+k);
+                }
+            }
+            var weldedPartner=new int[triangles.Count*3];
+            for(int i=0;i<weldedPartner.Length;i++)weldedPartner[i]=-1;
+            var outlineEdge=new bool[triangles.Count*3];
+            // Front/back copies of one sheet triangle share all three positions; they
+            // are one surface and must not become neighbours of each other.
+            var triangleKey=new (FeaturePosition95,FeaturePosition95,FeaturePosition95)[triangles.Count];
+            for(int f=0;f<triangles.Count;f++)
+            {
+                var lo=new FeaturePosition95(vs[triangles[f][0]]);
+                var mid=new FeaturePosition95(vs[triangles[f][1]]);
+                var hi=new FeaturePosition95(vs[triangles[f][2]]);
+                if(FeaturePosition95.Less(mid,lo)){var swap=lo;lo=mid;mid=swap;}
+                if(FeaturePosition95.Less(hi,mid)){var swap=mid;mid=hi;hi=swap;}
+                if(FeaturePosition95.Less(mid,lo)){var swap=lo;lo=mid;mid=swap;}
+                triangleKey[f]=(lo,mid,hi);
+            }
+            foreach(var list in weldedEdges.Values)
+            {
+                if(list.Count==1){outlineEdge[list[0]]=true;continue;}
+                var key0=triangleKey[list[0]/3];
+                bool single=true;
+                for(int i=1;i<list.Count;i++)if(!triangleKey[list[i]/3].Equals(key0)){single=false;break;}
+                if(single)foreach(int c in list)outlineEdge[c]=true;
+            }
+            foreach(var list in weldedEdges.Values)
+            {
+                if(list.Count<2)continue;
+                for(int i=0;i<list.Count;i++)
+                {
+                    int c=list[i];int first=c/3;
+                    if(weldedPartner[c]>=0)continue;
+                    var c0=new FeaturePosition95(vs[triangles[first][c%3]]);
+                    var c1=new FeaturePosition95(vs[triangles[first][(c%3+1)%3]]);
+                    for(int j=i+1;j<list.Count;j++)
+                    {
+                        int d=list[j];int second=d/3;
+                        if(second==first||weldedPartner[d]>=0)continue;
+                        if(triangleKey[first].Equals(triangleKey[second]))continue;
+                        var d0=new FeaturePosition95(vs[triangles[second][d%3]]);
+                        var d1=new FeaturePosition95(vs[triangles[second][(d%3+1)%3]]);
+                        if(!(c0.Equals(d1)&&c1.Equals(d0)))continue;
+                        weldedPartner[c]=d;weldedPartner[d]=c;
+                        break;
+                    }
+                }
+            }
+            for(int c=0;c<weldedPartner.Length;c++)
+            {
+                int d=weldedPartner[c];
+                if(d<c)continue;
+                int first=c/3,second=d/3;
+                if(first==second)continue;
+                neighbors[first].Add(second);neighbors[second].Add(first);
+            }
+            // Coincident triangles are one surface: duplicated sheets, front/back
+            // layers and repeated picks must land in the same selectable domain.
+            var coincident=new Dictionary<(FeaturePosition95,FeaturePosition95,FeaturePosition95),List<int>>();
+            var canonical=new int[triangles.Count];
+            for(int f=0;f<triangles.Count;f++)
+            {
+                canonical[f]=f;
+                List<int> group;
+                if(!coincident.TryGetValue(triangleKey[f],out group)){group=new List<int>();coincident.Add(triangleKey[f],group);}
+                group.Add(f);
+            }
+            foreach(var group in coincident.Values)
+            {
+                if(group.Count<2)continue;
+                int first=group[0];
+                for(int i=1;i<group.Count;i++){canonical[group[i]]=first;neighbors[first].Add(group[i]);neighbors[group[i]].Add(first);}
+            }
             var owner=new int[triangles.Count];for(int i=0;i<owner.Length;i++)owner[i]=-1;
+            // Patch-mosaic blocks (one small patch per few triangles) need the wider
+            // facet angle; ordinary parts keep the conservative crease angle.
+            double mergeDegrees=coincident.Count>=Math.Max(80,0.02*triangles.Count)?FacetMergeDegrees:SmoothFeatureDegrees;
             var domains=new List<List<int>>();
             for(int seed=0;seed<triangles.Count;seed++)
             {
@@ -160,7 +271,8 @@ namespace TxTools.ExportByColor
                 {
                     int f=queue.Dequeue();domain.Add(f);
                     foreach(int other in neighbors[f])
-                        if(owner[other]<0&&(continuous.Contains(EdgeKey(f,other))||SameFeaturePlane95(vs,triangles,normals,seed,other)))
+                        if(owner[other]<0&&(continuous.Contains(EdgeKey(f,other))||SameFeaturePlane95(vs,triangles,normals,seed,other)
+                            ||(smoothDomains&&SmoothFeatureEdge95(normals[f],normals[other],mergeDegrees))))
                         {owner[other]=id;queue.Enqueue(other);}
                 }
             }
@@ -180,11 +292,41 @@ namespace TxTools.ExportByColor
                 // Open/chunk boundaries and ambiguous nonmanifold joins have one record
                 // per incident face. Never invent a neighbor or silently discard a face.
                 foreach(int a in edge.Corners)
-                    boundary.Add(new FeatureBoundary95{A=triangles[a/3][a%3],B=triangles[a/3][(a%3+1)%3],TopologyA=topology[a/3][a%3],TopologyB=topology[a/3][(a%3+1)%3],Face=owner[a/3]});
+                {
+                    // Coincident duplicates share one surface record.
+                    if(canonical[a/3]!=a/3)continue;
+                    if(outlineEdge[a])
+                    {
+                        boundary.Add(new FeatureBoundary95{A=triangles[a/3][a%3],B=triangles[a/3][(a%3+1)%3],TopologyA=topology[a/3][a%3],TopologyB=topology[a/3][(a%3+1)%3],Face=owner[a/3]});
+                        continue;
+                    }
+                    int partner=weldedPartner[a];
+                    if(partner>=0)
+                    {
+                        int here=a/3,there=partner/3;
+                        // The two sides are the same stitched surface: no line belongs here.
+                        if(owner[here]==owner[there])continue;
+                        // A smooth or coplanar stitch is not a selectable edge either.
+                        if(SameFeaturePlane95(vs,triangles,normals,here,there)
+                            ||SmoothFeatureEdge95(normals[here],normals[there]))continue;
+                        // A real crease between two stitched patches: keep one record.
+                        if(owner[here]<owner[there])
+                            boundary.Add(new FeatureBoundary95{A=triangles[here][a%3],B=triangles[here][(a%3+1)%3],
+                                TopologyA=topology[here][a%3],TopologyB=topology[here][(a%3+1)%3],
+                                Face=owner[here],Other=owner[there]});
+                        continue;
+                    }
+                    // Shared by two patches but not pair-able: an interior seam of the
+                    // layered surface, not an outer boundary.
+                }
             }
             if(smoothDomains)
             {
                 boundary=ChainFeatureEdges95(boundary,vs,cylinder!=null);
+            }
+            boundary=DropScatteredFeatureEdges95(boundary,vs);
+            if(smoothDomains)
+            {
                 ReorderFeatureDomains95(ref domains,boundary);
             }
             bool wide=vs.Count>255;

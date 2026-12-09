@@ -143,7 +143,7 @@ namespace TxTools.WeldSpotGrouper
         public GrouperForm() : this(null) { }
         public GrouperForm(StructureNode source, string description = null)
         {
-            FormUiKit.InitStandardForm(this, "快速分序 · 工序组织与点位分配", _design, new Size(650, 780), sizable: true);
+            FormUiKit.InitStandardForm(this, "焊点分序", _design, new Size(650, 780), sizable: true);
             SemiModal = false; FormBorderStyle = FormBorderStyle.Sizable; MaximizeBox = true;
             _document = TxApplication.ActiveDocument; _source = source == null ? null : source.Copy();
             if (source != null) _sourceLabel.Text = "来源：" + (description ?? "结构草稿") + " / " + source.Label;

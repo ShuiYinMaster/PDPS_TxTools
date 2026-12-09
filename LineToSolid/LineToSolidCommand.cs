@@ -22,7 +22,7 @@ namespace TxTools.LineToSolid
         }
         public override string Name
         {
-            get { return ".创建线槽、水管"; }
+            get { return "创建线槽与水管"; }
         }
 
         public override string Description

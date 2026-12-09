@@ -22,20 +22,25 @@ namespace TxTools.AutoRecorder
     /// 操作使用 SDK 多选网格；右侧编辑独立镜头片段及兼容 Location 视角。
     /// 预览在 PS 主视口执行，录制由仿真时间事件驱动。
     /// </summary>
-    public partial class AutoRecorderForm : PickAwareTxForm
+    public class AutoRecorderForm : PickAwareTxForm
     {
         // ===== 根布局 =====
 
         // ===== 操作选择 =====
-        private readonly List<ITxObject> _operations = new List<ITxObject>();
-        private CheckBox _chkAutoApplyView;
+        private TxObjGridCtrl _grid;
+        private Label _lblOpInfo;
+        private Button _btnSaveView;        // "📷 记录当前视角"（起始视角）
+        private CheckBox _chkAutoApplyView;   // "拾取时自动定位视角"
 
         // op → 该 op 的视角脚本（起始 + 关键帧）
         private readonly System.Collections.Generic.Dictionary<ITxObject, OperationViewSchedule> _opSchedules
             = new System.Collections.Generic.Dictionary<ITxObject, OperationViewSchedule>();
+        private ITxObject _lastPickedOp;
 
         // ===== 关键帧面板（常驻右列，无折叠） =====
         private Panel _grpKf;            // 面板（用 Panel 不用 GroupBox，避免 Title 区占高）
+        private ComboBox _cmbKfOpSelector;  // 当前编辑哪个 op
+        private bool _syncingKfFromGrid;    // 防止 grid→下拉 同步造成的回环
         private DataGridView _gridKf;           // location 表
         private CameraShotEditor _shotEditor;
         private SimulationPreview _fullPreview;
@@ -98,6 +103,7 @@ namespace TxTools.AutoRecorder
         private const int FORM_W = 1060;
         private const float LEFT_PCT = 46F;
         private const float RIGHT_PCT = 54F;
+        private const int CARD1_H = 290;
         private const int LOG_H = 130;
         private const int FORM_H_FALLBACK = 680;
         private static readonly Size _designSize = new Size(FORM_W, FORM_H_FALLBACK);
@@ -115,8 +121,9 @@ namespace TxTools.AutoRecorder
             // 统一窗体规范 + DPI（套件唯一一处缩放设置，详见 FormUiKit）。
             // 串扰修复：InitStandardForm 内部已按 ExportGun 方案设唯一 Name，
             // 各窗体几何独立持久化、互不干扰。本窗体固定尺寸、折叠展开由 ClientSize 驱动。
-            FormUiKit.InitStandardForm(this, "TxTools 操作录像",
+            FormUiKit.InitStandardForm(this, "仿真录像",
                 _designSize, new Size(1000, 620), sizable: true);
+            this.StartPosition = FormStartPosition.Manual;   // 自行 PositionTopRight，不挡主视口
             this.ClientSize = new Size(FORM_W, FORM_H_FALLBACK);
 
             _fullPreview=new SimulationPreview(_psCtx);
@@ -145,9 +152,7 @@ namespace TxTools.AutoRecorder
             _uiTimer.Tick += OnUiTick;
 
             BuildUi();
-            Controls.Add(_webStartupLabel);
             BindEvents();
-            Shown += async (sender, args) => await StartWebWorkspace();
         }
 
         public override void OnInitTxForm()
@@ -161,9 +166,26 @@ namespace TxTools.AutoRecorder
             LoadCodecs();
             LoadTimeSources();
             UpdateFormHeight();      // DPI 缩放后按内容实测重设窗体高度
+            PositionTopRight();      // 不挡主视口
             ApplyViewerSizeDefault();// 把视口尺寸填到分辨率输入框作为默认
             RefreshButtonState();
+            RefreshKfOpSelector();
             RefreshKfPanelContent();
+            // 启动抢焦点由 FormUiKit.GridPickFocus.Wire 统一处理
+        }
+
+        /// <summary>窗口移到当前屏幕右上角，避免遮挡 3D 主视口的拾取。</summary>
+        private void PositionTopRight()
+        {
+            try
+            {
+                var screen = Screen.FromControl(this) ?? Screen.PrimaryScreen;
+                var wa = screen.WorkingArea;
+                this.Location = new Point(
+                    Math.Max(wa.Left, wa.Right - this.Width - 20),
+                    Math.Max(wa.Top, Math.Min(wa.Top + 60, wa.Bottom - this.Height)));
+            }
+            catch { }
         }
 
         /// <summary>读取主视口当前像素尺寸，填到 ResW/ResH 输入框作为默认。</summary>
@@ -195,39 +217,124 @@ namespace TxTools.AutoRecorder
         // ============================================================
         private void BuildUi()
         {
-            var operationsHost = new Panel();
-            _chkAutoApplyView = new CheckBox { Checked = false };
-            operationsHost.Controls.Add(_chkAutoApplyView);
+            // ---------- 卡片 1：操作选择（固定高，grid Fill） ----------
+            var grp1 = NewGroupBox("操作选择（多选批量；每个操作可独立设置视角）");
+            grp1.Height = CARD1_H;
+            grp1.Padding = new Padding(10, 20, 10, 8);
+
+            // 参考 ExportGun：外层面板 + 1px 内边距 + FixedSingle 边框包住 TxObjGridCtrl
+            var gridPanel = new Panel
+            {
+                Dock = DockStyle.Fill,
+                BackColor = SystemColors.Window,
+                Padding = new Padding(1),
+                Margin = Padding.Empty,
+                BorderStyle = BorderStyle.FixedSingle
+            };
+            gridPanel.MinimumSize = new Size(0, 190);
+            _grid = new TxObjGridCtrl { Dock = DockStyle.Fill, ValidatorType = TxValidatorType.Operation };
+            try
+            {
+                _grid.EnableMultipleSelection = true;
+                _grid.EnableRecurringObjects = false;
+            }
+            catch { }
+            // TxObjGridCtrl 拾取焦点统一管理：启动抢焦点 + 点击重获焦点 + ESC 取消焦点（含 ListenToPick=true）
+            FormUiKit.GridPickFocus.Wire(_grid);
+            // 编辑操作选择：除下拉框外，监听 Objects 网格焦点行，同步关键帧编辑对象
+            try { _grid.SelectionChanged += OnObjectsGridSelectionChanged; } catch { }
+            gridPanel.Controls.Add(_grid);
+
+            // 底部：信息行 + 视角控制行（表格自排，替代绝对坐标）
+            var grp1Bottom = new TableLayoutPanel
+            {
+                Dock = DockStyle.Bottom,
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                ColumnCount = 2,
+                Padding = new Padding(0, 4, 0, 0)
+            };
+            grp1Bottom.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+            grp1Bottom.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            grp1Bottom.RowCount = 2;
+            grp1Bottom.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            grp1Bottom.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+
+            _lblOpInfo = new Label
+            {
+                Text = "未选择操作（在主视口拾取操作，可多次拾取以批量录制）",
+                ForeColor = SystemColors.GrayText,
+                Font = FormUiKit.BaseFont,
+                AutoSize = true,
+                Anchor = AnchorStyles.Left,
+                Margin = new Padding(2, 2, 0, 2)
+            };
+            grp1Bottom.Controls.Add(_lblOpInfo, 0, 0);
+            grp1Bottom.SetColumnSpan(_lblOpInfo, 2);
+
+            _chkAutoApplyView = new CheckBox
+            {
+                Text = "拾取时自动定位视角",
+                Font = FormUiKit.BaseFont,
+                Checked = false,
+                AutoSize = true,
+                Anchor = AnchorStyles.Left,
+                Margin = new Padding(2, 4, 0, 0)
+            };
+            grp1Bottom.Controls.Add(_chkAutoApplyView, 0, 1);
+
+            _btnSaveView = new FormUiKit.FlatColorButton
+            {
+                Text = "[记录当前视角为起始]",
+                Height = 26,
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                MinimumSize = new Size(150, 26),
+                FlatStyle = FlatStyle.Flat,
+                Font = FormUiKit.BaseFont,
+                Enabled = false,
+                BgColor = Theme.BtnSecondary,
+                ForeColor = Theme.BtnFore,
+                BorderColor = Color.FromArgb(190,203,215),
+                HoverColor = FormUiKit.Theme.BtnHover,
+                Anchor = AnchorStyles.Right,
+                Margin = new Padding(6, 2, 0, 0)
+            };
+            grp1Bottom.Controls.Add(_btnSaveView, 1, 1);
+
+            grp1.Controls.Add(gridPanel);      // Fill（先 Add）
+            grp1.Controls.Add(grp1Bottom);     // Bottom（后 Add → 占住底边）
+
 
             // 参数控件保留原有读写逻辑，基础输出栏与高级设置分开布局。
             _settingsTable = BuildParamsTable();
             _btnStart = NewButton("5  开始录制", 140, primary: true);
             _btnCancel = NewButton("取消录制", 100, primary: false);
             _btnClose = NewButton("关闭", 80, primary: false);
-            _btnToggleLog = NewButton("查看日志", 90, primary: false);
-            var actions=new FlowLayoutPanel {AutoSize=true,FlowDirection=FlowDirection.RightToLeft,WrapContents=false,Padding=new Padding(4),BackColor=RecorderUi.Surface};
+            _btnToggleLog = new Button {Text="查看日志",AutoSize=true};
+            var actions=new FlowLayoutPanel {AutoSize=true,FlowDirection=FlowDirection.RightToLeft,WrapContents=false,Padding=new Padding(4)};
             actions.Controls.Add(_btnClose);actions.Controls.Add(_btnCancel);actions.Controls.Add(_btnStart);actions.Controls.Add(_btnToggleLog);
-            _planHint=new Label{AutoSize=false,Width=330,Height=28,AutoEllipsis=true,TextAlign=ContentAlignment.MiddleLeft,ForeColor=RecorderUi.TextDim};actions.Controls.Add(_planHint);
-            _pnlLogContainer=new Panel {Height=0,Visible=false,BackColor=RecorderUi.Surface};
-            _rtbLog=new RichTextBox {Dock=DockStyle.Fill,ReadOnly=true,BorderStyle=BorderStyle.FixedSingle,DetectUrls=false,
-                BackColor=RecorderUi.LogBg,ForeColor=RecorderUi.LogText,Font=FormUiKit.MonoFont};
+            _planHint=new Label{AutoSize=false,Width=330,Height=28,AutoEllipsis=true,TextAlign=ContentAlignment.MiddleLeft,ForeColor=Color.FromArgb(0,106,115)};actions.Controls.Add(_planHint);
+            _pnlLogContainer=new Panel {Height=0,Visible=false};
+            _rtbLog=new RichTextBox {Dock=DockStyle.Fill,ReadOnly=true,BorderStyle=BorderStyle.FixedSingle,DetectUrls=false};
             _pnlLogContainer.Controls.Add(_rtbLog);
             PluginLog.Register(_pnlLogContainer,false,_btnToggleLog);
-            var advanced=NewButton("高级设置…", 96, primary: false);
+            var advanced=new Button {Text="高级设置…",AutoSize=true};
             advanced.Click+=(sender,args)=>ShowAdvancedSettings();
             var output=RecorderWorkspace.OutputBar(_lblPath,_txtPath,_btnBrowse,_numFps,advanced);
             _advancedSettingsButton=advanced;
+            grp1.Text="1  录制操作（可多选）";grp1.Padding=new Padding(8,24,8,8);
+            _lblOpInfo.AutoSize=false;_lblOpInfo.Dock=DockStyle.Fill;_lblOpInfo.Height=62;
+            _lblOpInfo.Text="在 PS 主视口拾取操作，可多次追加。选中一行后编排该操作的镜头。";
+            _chkAutoApplyView.Text="拾取后定位视角";_chkAutoApplyView.ForeColor=Color.DimGray;
+            _btnSaveView.Visible=false;
+
             BuildKeyframeCard();
-            _workspace = new RecorderWorkspace(operationsHost,_grpKf,output,actions,_pnlLogContainer) { Visible = false };
+            _workspace = new RecorderWorkspace(grp1,_grpKf,output,actions,_pnlLogContainer);
             Controls.Add(_workspace);
 
             // ---------- StatusStrip ----------
-            _statusStrip = new StatusStrip
-            {
-                Font = FormUiKit.BaseFont,
-                BackColor = RecorderUi.SurfaceAlt,
-                ForeColor = RecorderUi.Text
-            };
+            _statusStrip = new StatusStrip { Font = FormUiKit.BaseFont };
             _statusStrip.SizingGrip = false;   // 取消右下角拉伸控件
             _lblStatus = new ToolStripStatusLabel("状态：待机")
             {
@@ -259,7 +366,6 @@ namespace TxTools.AutoRecorder
                 AutoSize = true,
                 AutoSizeMode = AutoSizeMode.GrowAndShrink,
                 ColumnCount = 2,
-                BackColor = RecorderUi.Surface,
                 Padding = new Padding(2, 2, 2, 0)
             };
             t.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
@@ -270,7 +376,6 @@ namespace TxTools.AutoRecorder
             _txtPath = new TextBox
             {
                 Font = FormUiKit.BaseFont,
-                BackColor = RecorderUi.InputBg,
                 Anchor = AnchorStyles.Left | AnchorStyles.Right,
                 Margin = new Padding(0, 3, 4, 3)
             };
@@ -281,10 +386,10 @@ namespace TxTools.AutoRecorder
                 Height = 26,
                 FlatStyle = FlatStyle.Flat,
                 Font = FormUiKit.BaseFont,
-                BgColor = RecorderUi.Surface,
-                ForeColor = RecorderUi.OnColor(RecorderUi.Surface),
-                BorderColor = RecorderUi.BorderSoft,
-                HoverColor = RecorderUi.Hover,
+                BgColor = Color.FromArgb(237,242,247),
+                ForeColor = Theme.BtnFore,
+                BorderColor = Color.FromArgb(190,203,215),
+                HoverColor = FormUiKit.Theme.BtnHover,
                 Anchor = AnchorStyles.Right,
                 Margin = new Padding(0, 1, 0, 1)
             };
@@ -293,7 +398,6 @@ namespace TxTools.AutoRecorder
                 AutoSize = true,
                 AutoSizeMode = AutoSizeMode.GrowAndShrink,
                 ColumnCount = 2,
-                BackColor = RecorderUi.Surface,
                 Anchor = AnchorStyles.Left | AnchorStyles.Right,
                 Margin = Padding.Empty
             };
@@ -464,7 +568,6 @@ namespace TxTools.AutoRecorder
                 Text = text,
                 AutoSize = true,
                 Font = FormUiKit.BaseFont,
-                ForeColor = RecorderUi.Text,
                 Anchor = AnchorStyles.Left,
                 Margin = new Padding(2, 6, 8, 2)
             };
@@ -477,7 +580,7 @@ namespace TxTools.AutoRecorder
                 Text = text,
                 AutoSize = true,
                 Font = FormUiKit.BaseFont,
-                ForeColor = gray ? RecorderUi.TextFaint : RecorderUi.Text,
+                ForeColor = gray ? SystemColors.GrayText : SystemColors.ControlText,
                 Anchor = AnchorStyles.Left,
                 Margin = new Padding(2, 5, 2, 0)
             };
@@ -491,7 +594,6 @@ namespace TxTools.AutoRecorder
                 AutoSizeMode = AutoSizeMode.GrowAndShrink,
                 FlowDirection = FlowDirection.LeftToRight,
                 WrapContents = false,
-                BackColor = RecorderUi.Surface,
                 Anchor = AnchorStyles.Left,
                 Margin = Padding.Empty
             };
@@ -500,22 +602,31 @@ namespace TxTools.AutoRecorder
         // ============================================================
         // 控件工厂
         // ============================================================
+        private static GroupBox NewGroupBox(string text)
+        {
+            return new FormUiKit.ColoredGroupBox
+            {
+                Text = text,
+                Font = FormUiKit.BaseFont,
+                HeaderColor = Color.FromArgb(35,81,116),
+                ForeColor = Color.FromArgb(35,81,116)
+            };
+        }
+
         private static Button NewButton(string text, int width, bool primary)
         {
-            // 只有主操作上色；其余按钮统一白底 + 主题描边，避免彩色主题下按钮花成一片。
-            Color bg = primary ? Theme.BtnPrimary : RecorderUi.Surface;
             return new FormUiKit.FlatColorButton
             {
                 Text = text,
                 Width = width,
                 Height = 26,
                 FlatStyle = FlatStyle.Flat,
-                Font = primary ? FormUiKit.BoldFont : FormUiKit.BaseFont,
+                Font = FormUiKit.BaseFont,
                 Margin = new Padding(4, 0, 4, 0),
-                BgColor = bg,
-                ForeColor = primary ? RecorderUi.OnPrimary(bg) : RecorderUi.OnColor(bg),
-                BorderColor = RecorderUi.BorderSoft,
-                HoverColor = RecorderUi.Hover
+                BgColor = primary ? Color.FromArgb(20,105,166) : SystemColors.ControlLight,
+                ForeColor = primary ? Color.White : SystemColors.ControlText,
+                BorderColor = Color.FromArgb(190,203,215),
+                HoverColor = FormUiKit.Theme.BtnHover
             };
         }
 
@@ -531,11 +642,17 @@ namespace TxTools.AutoRecorder
 
         private void BindEvents()
         {
+            // TxObjGridCtrl 拾取
+            try { _grid.ObjectInserted += (s, e) => OnOperationPicked(); } catch { }
+            try { _grid.RowDeleted += (s, e) => OnOperationCleared(); } catch { }
+
             _btnBrowse.Click += OnBrowse;
             _btnStart.Click += OnStart;
             _btnCancel.Click += OnCancel;
             _btnClose.Click += (s, e) => this.Close();
             _btnToggleLog.Click += OnToggleLog;
+            _btnSaveView.Click += OnSaveCurrentView;
+            _btnSaveView.Visible = false; // 起始视角统一在右侧起始行记录。
 
             _chkCustomRes.CheckedChanged += (s, e) =>
             {
@@ -588,18 +705,35 @@ namespace TxTools.AutoRecorder
         // ============================================================
         // 操作选择回调
         // ============================================================
-        private void UpdateOperationOutput()
+        private void OnOperationPicked()
         {
-            int count = _operations.Count;
-            if (count == 0)
+            // 【焦点修复】拾取后焦点要回到 grid，否则下次拾取/键盘操作无响应
+            // （统一走 FormUiKit.GridPickFocus：Focus + 重设 ListenToPick 触发 PS 重新注册拾取）
+            FormUiKit.GridPickFocus.Activate(_grid);
+
+            int count = GetGridCount();
+            if (count == 0) { OnOperationCleared(); return; }
+
+            // 找出最新拾取的 op —— 在 grid 末尾
+            ITxObject latest = null;
+            try { latest = _grid.GetObject(count - 1) as ITxObject; } catch { }
+            if (latest != null && !ReferenceEquals(latest, _lastPickedOp))
             {
-                _lblPath.Text = "输出路径：";
-                return;
+                _lastPickedOp = latest;
+                // 记录选取操作时的视角作为起始视角
+                HandleNewOpCamera(latest);
             }
+
             if (count == 1)
             {
-                var op = _operations[0];
+                var op = _grid.GetObject(0) as ITxObject;
                 var name = PsReader.GetObjectName(op);
+                var dur = PsReader.GetOperationDuration(op);
+                _lblOpInfo.ForeColor = SystemColors.ControlText;
+                _lblOpInfo.Text = dur.HasValue
+                    ? string.Format("已选 1 个操作：{0}    (估计时长 {1:F2}s)", name, dur.Value)
+                    : "已选 1 个操作：" + name;
+
                 _lblPath.Text = "输出文件：";
                 if (string.IsNullOrWhiteSpace(_txtPath.Text) || _isPathInDirMode)
                 {
@@ -613,6 +747,10 @@ namespace TxTools.AutoRecorder
             }
             else
             {
+                _lblOpInfo.ForeColor = SystemColors.ControlText;
+                _lblOpInfo.Text = string.Format(
+                    "已选 {0} 个操作（将依次录制 {0} 个视频文件）", count);
+
                 _lblPath.Text = "输出目录：";
                 if (string.IsNullOrWhiteSpace(_txtPath.Text) || !_isPathInDirMode)
                 {
@@ -623,6 +761,9 @@ namespace TxTools.AutoRecorder
                 _isPathInDirMode = true;
             }
 
+            _btnSaveView.Enabled = (_lastPickedOp != null);
+            RefreshButtonState();
+            RefreshKfOpSelector();
         }
 
         // ============================================================
@@ -635,16 +776,9 @@ namespace TxTools.AutoRecorder
             _grpKf = new Panel
             {
                 Dock = DockStyle.Fill,          // 占满右列全部高度
-                BackColor = RecorderUi.Surface,
-                Padding = new Padding(1),
+                BorderStyle = BorderStyle.FixedSingle,
+                Padding = new Padding(0),
                 Margin = Padding.Empty,
-            };
-            // 自绘边框：与左侧 ColoredGroupBox 用同一条 CardBorder，避免系统 FixedSingle 的黑框在彩色主题下突兀。
-            _grpKf.Paint += (s, e) =>
-            {
-                using (var pen = new Pen(RecorderUi.Border))
-                    e.Graphics.DrawRectangle(pen, 0, 0,
-                        Math.Max(0, _grpKf.Width - 1), Math.Max(0, _grpKf.Height - 1));
             };
 
             // === 内容（用容器分区，Dock 自动布局） ===
@@ -660,7 +794,7 @@ namespace TxTools.AutoRecorder
                 Height = 20,
                 Text = "",
                 Font = FormUiKit.BaseFont,
-                ForeColor = RecorderUi.TextFaint,
+                ForeColor = SystemColors.GrayText,
                 TextAlign = ContentAlignment.MiddleLeft,
                 Visible = true,
             };
@@ -674,7 +808,6 @@ namespace TxTools.AutoRecorder
                 AutoSize = false,
                 Padding = new Padding(0, 4, 0, 4),
                 Margin = new Padding(0),
-                BackColor = RecorderUi.Surface,
                 Visible = true,
             };
 
@@ -690,9 +823,9 @@ namespace TxTools.AutoRecorder
                 Margin = new Padding(0, 0, 6, 0),
                 Enabled = false,
                 BgColor = Theme.BtnPrimary,
-                ForeColor = RecorderUi.OnPrimary(Theme.BtnPrimary),
-                BorderColor = RecorderUi.BorderSoft,
-                HoverColor = RecorderUi.Hover
+                ForeColor = Theme.BtnFore,
+                BorderColor = Color.FromArgb(190,203,215),
+                HoverColor = FormUiKit.Theme.BtnHover
             };
             _btnKfSet.Click += OnKfSet;
 
@@ -707,10 +840,10 @@ namespace TxTools.AutoRecorder
                 Font = FormUiKit.BaseFont,
                 Margin = new Padding(0, 0, 6, 0),
                 Enabled = false,
-                BgColor = RecorderUi.Surface,
-                ForeColor = RecorderUi.OnColor(RecorderUi.Surface),
-                BorderColor = RecorderUi.BorderSoft,
-                HoverColor = RecorderUi.Hover
+                BgColor = Theme.BtnSecondary,
+                ForeColor = Theme.BtnFore,
+                BorderColor = Color.FromArgb(190,203,215),
+                HoverColor = FormUiKit.Theme.BtnHover
             };
             _btnKfPreview.Click += OnKfPreview;
 
@@ -725,10 +858,10 @@ namespace TxTools.AutoRecorder
                 Font = FormUiKit.BaseFont,
                 Margin = new Padding(0),
                 Enabled = false,
-                BgColor = RecorderUi.Surface,
-                ForeColor = RecorderUi.OnColor(RecorderUi.Surface),
-                BorderColor = RecorderUi.BorderSoft,
-                HoverColor = RecorderUi.Hover
+                BgColor = Color.FromArgb(237,242,247),
+                ForeColor = Theme.BtnFore,
+                BorderColor = Color.FromArgb(190,203,215),
+                HoverColor = FormUiKit.Theme.BtnHover
             };
             _btnKfClear.Click += OnKfClear;
 
@@ -743,9 +876,38 @@ namespace TxTools.AutoRecorder
                 Height = 28,
                 Padding = new Padding(0),
                 Margin = new Padding(0),
-                BackColor = RecorderUi.Surface,
                 Visible = true,
             };
+            var lblOp = new Label
+            {
+                Left = 0,
+                Top = 5,
+                AutoSize = true,
+                Text = "编辑操作:",
+                Font = FormUiKit.BaseFont,
+                TextAlign = ContentAlignment.MiddleLeft,
+            };
+            _cmbKfOpSelector = new ComboBox
+            {
+                Top = 2,
+                Height = 22,
+                DropDownStyle = ComboBoxStyle.DropDownList,
+                Font = FormUiKit.BaseFont,
+                MaxDropDownItems = 12,
+                DropDownHeight = 240,
+                IntegralHeight = false,
+                Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right,
+            };
+            _cmbKfOpSelector.SelectedIndexChanged += OnKfOpSelectorChanged;
+            pnlOpRow.Controls.Add(lblOp);
+            pnlOpRow.Controls.Add(_cmbKfOpSelector);
+            // 加入容器后立即按 lblOp 实际宽度定位 ComboBox
+            pnlOpRow.HandleCreated += (s, e) =>
+            {
+                _cmbKfOpSelector.Left = lblOp.Right + 8;
+                _cmbKfOpSelector.Width = pnlOpRow.ClientSize.Width - _cmbKfOpSelector.Left;
+            };
+
             // location 表（Fill，占据剩余空间）
             _gridKf = new DataGridView
             {
@@ -759,9 +921,8 @@ namespace TxTools.AutoRecorder
                 RowHeadersVisible = false,
                 ColumnHeadersVisible = true,
                 ReadOnly = true,
-                BackgroundColor = RecorderUi.GridRow,
+                BackgroundColor = SystemColors.Window,
                 BorderStyle = BorderStyle.FixedSingle,
-                GridColor = RecorderUi.Divider,
                 Font = FormUiKit.BaseFont,
                 Visible = true,
                 AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.None,
@@ -775,13 +936,8 @@ namespace TxTools.AutoRecorder
                 FormUiKit.BoldFont;
             _gridKf.ColumnHeadersDefaultCellStyle.Padding = new Padding(2, 2, 2, 2);
             _gridKf.ColumnHeadersDefaultCellStyle.BackColor = Theme.GridHeader;
-            _gridKf.ColumnHeadersDefaultCellStyle.ForeColor = RecorderUi.Text;
+            _gridKf.ColumnHeadersDefaultCellStyle.ForeColor = SystemColors.ControlText;
             _gridKf.ColumnHeadersDefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleLeft;
-            _gridKf.DefaultCellStyle.BackColor = RecorderUi.GridRow;
-            _gridKf.DefaultCellStyle.ForeColor = RecorderUi.Text;
-            _gridKf.DefaultCellStyle.SelectionBackColor = RecorderUi.AccentSoft;
-            _gridKf.DefaultCellStyle.SelectionForeColor = RecorderUi.Text;
-            _gridKf.AlternatingRowsDefaultCellStyle.BackColor = RecorderUi.GridAlt;
 
             _gridKf.Columns.Add(new DataGridViewTextBoxColumn
             {
@@ -824,12 +980,14 @@ namespace TxTools.AutoRecorder
             _grpKf.Controls.Add(pnlOpRow);      // Top（先 Add）
 
             // 保存引用
+            _pnlOpRow = pnlOpRow;
+            _pnlKfBtns = pnlKfBtns;
 
-            var legacy = new TabPage("Location 视角") { BackColor = RecorderUi.Surface };
+            var legacy = new TabPage("Location 视角");
             legacy.Controls.Add(_gridKf);
             legacy.Controls.Add(pnlKfBtns);
             legacy.Controls.Add(_lblKfStatus);
-            var shots = new TabPage("镜头编排") { BackColor = RecorderUi.Surface };
+            var shots = new TabPage("镜头编排");
             _shotEditor = new CameraShotEditor();
             _shotEditor.Changed+=()=> {if(_kfEditingOp==null)return;GetOrCreateSchedule(_kfEditingOp).Quick=_shotEditor.QuickMode;RefreshButtonState();};
             _shotEditor.SaveRequested+=SaveCurrentPlan;
@@ -851,11 +1009,14 @@ namespace TxTools.AutoRecorder
             _grpKf.Controls.Add(tabs);
             tabs.BringToFront();
             pnlOpRow.BringToFront();
-            _editingTitle=new Label {Dock=DockStyle.Fill,Text="当前操作：尚未选择",Padding=new Padding(6,4,0,0),ForeColor=RecorderUi.Heading};
+            _cmbKfOpSelector.Visible=false;lblOp.Visible=false;
+            _editingTitle=new Label {Dock=DockStyle.Fill,Text="当前操作：尚未选择",Padding=new Padding(6,4,0,0),ForeColor=Color.FromArgb(35,81,116)};
             pnlOpRow.Controls.Add(_editingTitle);_editingTitle.BringToFront();
         }
 
         // 保存对 op 选择行容器 / 按钮行容器的引用
+        private Panel _pnlOpRow;
+        private FlowLayoutPanel _pnlKfBtns;
 
         /// <summary>
         /// 按左列内容实测高度重设窗体 ClientSize（高度由左列内容决定，右列关键帧占满该高度）。
@@ -868,6 +1029,102 @@ namespace TxTools.AutoRecorder
                 Size=new Size(Math.Min(Width,wa.Width),Math.Min(Height,wa.Height));
             if(_workspace!=null)_workspace.PerformLayout();
             if(_statusStrip!=null)_statusStrip.BringToFront();
+        }
+
+        /// <summary>
+        /// 刷新 op 下拉框 —— 列出当前所有已拾取的 op
+        /// </summary>
+        private void RefreshKfOpSelector()
+        {
+            if (_cmbKfOpSelector == null) return;
+            var prevOp = _kfEditingOp;
+            _cmbKfOpSelector.BeginUpdate();
+            _cmbKfOpSelector.Items.Clear();
+
+            int count = GetGridCount();
+            var ops = new List<ITxObject>(count);
+            for (int i = 0; i < count; i++)
+            {
+                ITxObject o = null;
+                try { o = _grid.GetObject(i) as ITxObject; } catch { }
+                if (o == null) continue;
+                ops.Add(o);
+                _cmbKfOpSelector.Items.Add(new KfOpItem(o));
+            }
+
+            // 优先保持之前选中的 op
+            int sel = -1;
+            if (prevOp != null)
+            {
+                for (int i = 0; i < ops.Count; i++)
+                    if (ReferenceEquals(ops[i], prevOp)) { sel = i; break; }
+            }
+            // 否则跟随最近拾取的
+            if (sel < 0 && _lastPickedOp != null)
+            {
+                for (int i = 0; i < ops.Count; i++)
+                    if (ReferenceEquals(ops[i], _lastPickedOp)) { sel = i; break; }
+            }
+            if (sel < 0 && ops.Count > 0) sel = ops.Count - 1;
+
+            _cmbKfOpSelector.SelectedIndex = sel;  // 会触发 OnKfOpSelectorChanged
+            _kfEditingOp = (sel >= 0) ? ops[sel] : null;
+            _cmbKfOpSelector.EndUpdate();
+        }
+
+        private void OnKfOpSelectorChanged(object sender, EventArgs e)
+        {
+            var item = _cmbKfOpSelector.SelectedItem as KfOpItem;
+            _kfEditingOp = (item != null) ? item.Op : null;
+            RefreshKfPanelContent();
+        }
+
+        /// <summary>
+        /// 监听 Objects 网格焦点行：点击某行时，同步"编辑操作"下拉框与关键帧编辑对象。
+        /// 与下拉框互为双向选择（下拉改 → 触发 OnKfOpSelectorChanged；网格改 → 走这里）。
+        /// </summary>
+        private void OnObjectsGridSelectionChanged(object sender, EventArgs e)
+        {
+            if (_syncingKfFromGrid) return;
+            try
+            {
+                int row = _grid.CurrentRow;
+                if (row < 0 || row >= _grid.Count) return;
+                var op = _grid.GetObject(row) as ITxObject;
+                if (op == null || ReferenceEquals(op, _kfEditingOp)) return;
+
+                // 同步下拉框（通过 SelectedIndexChanged 统一刷新面板）
+                _syncingKfFromGrid = true;
+                try
+                {
+                    for (int i = 0; i < _cmbKfOpSelector.Items.Count; i++)
+                    {
+                        var item = _cmbKfOpSelector.Items[i] as KfOpItem;
+                        if (item != null && ReferenceEquals(item.Op, op))
+                        {
+                            _cmbKfOpSelector.SelectedIndex = i;
+                            return;
+                        }
+                    }
+                }
+                finally { _syncingKfFromGrid = false; }
+
+                // 下拉框未收录该 op 时，直接改编辑对象
+                _kfEditingOp = op;
+                RefreshKfPanelContent();
+            }
+            catch { }
+        }
+
+        /// <summary>下拉框条目 —— 提供友好显示名 + 持有 op 引用</summary>
+        private class KfOpItem
+        {
+            public ITxObject Op;
+            public KfOpItem(ITxObject op) { Op = op; }
+            public override string ToString()
+            {
+                return Op == null ? "" : PsReader.GetObjectName(Op);
+            }
         }
 
         /// <summary>加速倍数下拉条目</summary>
@@ -936,7 +1193,7 @@ namespace TxTools.AutoRecorder
                 "op 起始时",
                 "—",
                 sched.InitialCamera != null ? "已设" : "—");
-            _gridKf.Rows[rowStart].DefaultCellStyle.BackColor = RecorderUi.GridAlt;
+            _gridKf.Rows[rowStart].DefaultCellStyle.BackColor = Theme.GridAlt;
             _gridKf.Rows[rowStart].Tag = 0;
 
             // 接下来一行行 = location 列表
@@ -981,14 +1238,14 @@ namespace TxTools.AutoRecorder
                 _lblKfStatus.Text = string.Format(
                     "已设定 {0}/{1} 个视角 —— 该操作没有读到 location（仅有起始视角可编辑）",
                     setCount, totalCount);
-                _lblKfStatus.ForeColor = RecorderUi.Warn;
+                _lblKfStatus.ForeColor = Theme.StatusWarn;
             }
             else
             {
                 _lblKfStatus.Text = string.Format(
                     "已设定 {0}/{1} 个视角（含起始视角），共 {2} 个 location",
                     setCount, totalCount, _kfLocations.Count);
-                _lblKfStatus.ForeColor = RecorderUi.TextFaint;
+                _lblKfStatus.ForeColor = SystemColors.GrayText;
             }
 
             if (_gridKf.Rows.Count > 0)
@@ -1013,7 +1270,6 @@ namespace TxTools.AutoRecorder
             _btnKfSet.Enabled = hasOp && hasSel && !isRecording;
             _btnKfPreview.Enabled = hasOp && hasSel && HasCameraForSelectedRow() && !isRecording;
             _btnKfClear.Enabled = hasOp && hasSel && HasCameraForSelectedRow() && !isRecording;
-            QueueWebState();
         }
 
         private bool HasCameraForSelectedRow()
@@ -1179,6 +1435,38 @@ namespace TxTools.AutoRecorder
             }
         }
 
+        /// <summary>
+        /// "📷 记录当前视角" 按钮 —— 把当前视口相机覆盖存到最近拾取的 op 上
+        /// </summary>
+        private void OnSaveCurrentView(object sender, EventArgs e)
+        {
+            if (_lastPickedOp == null) { Beep("请先拾取一个操作"); return; }
+            var viewer = PsReader.GetGraphicViewer();
+            if (viewer == null) { AppendLog("无法获取主视口", LogLevel.Error); return; }
+            var cam = CameraShot.Snapshot(PsReader.GetCurrentCamera(viewer));
+            if (cam == null) { AppendLog("无法读取当前视角", LogLevel.Warn); return; }
+
+            GetOrCreateSchedule(_lastPickedOp).InitialCamera = cam;
+            AppendLog("✓ 已记录起始视角 → " + PsReader.GetObjectName(_lastPickedOp), LogLevel.Success);
+        }
+
+        private void OnOperationCleared()
+        {
+            int count = GetGridCount();
+            if (count > 0) { OnOperationPicked(); return; }  // 还有别的项
+
+            _lblOpInfo.Text = "未选择操作（在主视口拾取操作，可多次拾取以批量录制）";
+            _lblOpInfo.ForeColor = SystemColors.GrayText;
+            _lblPath.Text = "输出路径：";
+            foreach(var schedule in _opSchedules.Values)foreach(var shot in schedule.Shots)shot.DisposeThumbnails();
+            _opSchedules.Clear();
+            _lastPickedOp = null;
+            _kfEditingOp = null;
+            _btnSaveView.Enabled = false;
+            RefreshButtonState();
+            RefreshKfOpSelector();
+        }
+
         // ============================================================
         // 路径浏览 —— 自适应：单选 → 文件对话框；多选 → 目录对话框
         // ============================================================
@@ -1285,7 +1573,7 @@ namespace TxTools.AutoRecorder
         }
         private void StartOperationPreview()
         {
-            if(_kfEditingOp==null||_fullPreview.Running||!CheckWebDocument())return;
+            if(_kfEditingOp==null||_fullPreview.Running)return;
             var schedule=GetOrCreateSchedule(_kfEditingOp);
             if(!schedule.Quick&&ShotPlan.Issues(schedule,PsReader.GetOperationDuration(_kfEditingOp),PsReader.GetOperationLocations(_kfEditingOp).Count).Count>0){RefreshButtonState();return;}
             try{_shotEditor.Restore();_fullPreview.Start(_kfEditingOp,schedule.Quick?null:schedule,_chkFocus.Checked);RefreshButtonState();UpdateStatusLabel("整段操作预演中（不生成视频）","—");}
@@ -1294,7 +1582,6 @@ namespace TxTools.AutoRecorder
 
         private void OnStart(object sender, EventArgs e)
         {
-            if (!CheckWebDocument()) return;
             _shotEditor.Restore();
             try
             {
@@ -1345,7 +1632,7 @@ namespace TxTools.AutoRecorder
                     {
                         var r = MessageBox.Show(this,
                             "文件已存在，是否覆盖？\n" + path,
-                            "TxTools 操作录像",
+                            "仿真录像",
                             MessageBoxButtons.YesNo,
                             MessageBoxIcon.Question);
                         if (r != DialogResult.Yes) return;
@@ -1406,7 +1693,7 @@ namespace TxTools.AutoRecorder
                       + "  1) 插件 DLL 所在目录\n"
                       + "  2) 系统 PATH\n\n"
                       + "不加速继续录制？（点否取消，回去先安置 ffmpeg）",
-                        "TxTools 操作录像",
+                        "仿真录像",
                         MessageBoxButtons.YesNo, MessageBoxIcon.Warning);
                     if (r != DialogResult.Yes) return;
                     opts.SpeedupFactor = 1.0;  // 降级为原速
@@ -1491,7 +1778,7 @@ namespace TxTools.AutoRecorder
             {
                 var r = MessageBox.Show(this,
                     "录制正在进行中。关闭窗口将取消录制，确定？",
-                    "TxTools 操作录像",
+                    "仿真录像",
                     MessageBoxButtons.YesNo,
                     MessageBoxIcon.Question);
                 if (r != DialogResult.Yes) { e.Cancel = true; return; }
@@ -1525,7 +1812,6 @@ namespace TxTools.AutoRecorder
             {
                 _tickElapsed += _uiTimer.Interval / 1000.0;
                 _lblTimer.Text = _tickElapsed.ToString("F1") + "s";
-                QueueWebStatus();
             }
         }
 
@@ -1554,7 +1840,7 @@ namespace TxTools.AutoRecorder
                 UpdateStatusLabel(
                     string.Format("● 录制中 [{0}/{1}] {2}", current, total, opName),
                     "0.0s");
-                _lblStatus.ForeColor = RecorderUi.Err;
+                _lblStatus.ForeColor = Color.Firebrick;
             }, null);
         }
 
@@ -1574,7 +1860,7 @@ namespace TxTools.AutoRecorder
                         break;
                     case RecordingState.Recording:
                         UpdateStatusLabel("● 录制中", "0.0s");
-                        _lblStatus.ForeColor = RecorderUi.Err;
+                        _lblStatus.ForeColor = Color.Firebrick;
                         break;
                     case RecordingState.Completed:
                         if (_svc.TotalJobs <= 1)
@@ -1582,7 +1868,7 @@ namespace TxTools.AutoRecorder
                             UpdateStatusLabel(string.Format("✓ 完成 ({0:F1}s)",
                                                _svc.LastDurationSeconds),
                                               _svc.LastDurationSeconds.ToString("F1") + "s");
-                            _lblStatus.ForeColor = RecorderUi.Ok;
+                            _lblStatus.ForeColor = Color.SeaGreen;
                             _uiTimer.Stop();
                             OfferOpenFile(_svc.LastFilePath);
                         }
@@ -1592,19 +1878,19 @@ namespace TxTools.AutoRecorder
                                                _svc.SucceededCount, _svc.TotalJobs),
                                               "—");
                             _lblStatus.ForeColor = _svc.FailedCount > 0
-                                                    ? RecorderUi.Warn : RecorderUi.Ok;
+                                                    ? Color.DarkOrange : Color.SeaGreen;
                             _uiTimer.Stop();
                             OfferOpenFolder(_svc.ProducedFiles);
                         }
                         break;
                     case RecordingState.Cancelled:
                         UpdateStatusLabel("已取消", "—");
-                        _lblStatus.ForeColor = RecorderUi.TextFaint;
+                        _lblStatus.ForeColor = SystemColors.GrayText;
                         _uiTimer.Stop();
                         break;
                     case RecordingState.Failed:
                         UpdateStatusLabel("✗ 失败", "—");
-                        _lblStatus.ForeColor = RecorderUi.Err;
+                        _lblStatus.ForeColor = Color.Firebrick;
                         _uiTimer.Stop();
                         break;
                 }
@@ -1621,20 +1907,12 @@ namespace TxTools.AutoRecorder
                           || _svc.State == RecordingState.Preparing || _fullPreview.Running;
             _shotEditor.SetBusy(isRunning);
             bool canStart = !isRunning
-                          && _operations.Count > 0
+                          && GetGridCount() > 0
                           && !string.IsNullOrWhiteSpace(_txtPath.Text);
 
             var issues=isRunning?new List<string>():PlanMessages(true);
-            _webPlanBlocked = issues.Count > 0;
             _btnStart.Enabled = canStart&&issues.Count==0;
-            if(_planHint!=null)
-            {
-                _planHint.Text=isRunning?"播放中 · 编辑已锁定":_operations.Count==0?"① 在当前 PS 工程选取操作":string.IsNullOrWhiteSpace(_txtPath.Text)?"② 选择输出文件位置":issues.Count==0?"✓ 已就绪，可预演或录制":"● "+issues[0];
-                // 未选操作 / 未填路径属引导，用中性灰；只有镜头配置有问题才标红，避免整行像报错。
-                _planHint.ForeColor=isRunning?RecorderUi.TextFaint
-                    :(_operations.Count==0||string.IsNullOrWhiteSpace(_txtPath.Text))?RecorderUi.TextDim
-                    :issues.Count==0?RecorderUi.Ok:RecorderUi.Err;
-            }
+            if(_planHint!=null){_planHint.Text=isRunning?"播放中 · 编辑已锁定":GetGridCount()==0?"① 在当前 PS 工程选取操作":string.IsNullOrWhiteSpace(_txtPath.Text)?"② 选择输出文件位置":issues.Count==0?"✓ 已就绪，可预演或录制":"● "+issues[0];_planHint.ForeColor=issues.Count==0&&!string.IsNullOrWhiteSpace(_txtPath.Text)?Color.FromArgb(0,106,115):Color.Firebrick;}
             if(_editingTitle!=null&&_kfEditingOp!=null&&!isRunning)
             {
                 var schedule=GetOrCreateSchedule(_kfEditingOp);
@@ -1649,7 +1927,7 @@ namespace TxTools.AutoRecorder
             _btnCancel.Enabled = isRunning&&!_fullPreview.Stopping;
 
             // 参数编辑在录制中禁用
-            _txtPath.BackColor=!isRunning&&string.IsNullOrWhiteSpace(_txtPath.Text)?RecorderUi.InvalidBg:RecorderUi.InputBg;
+            _txtPath.BackColor=!isRunning&&string.IsNullOrWhiteSpace(_txtPath.Text)?Color.MistyRose:SystemColors.Window;
             _txtPath.Enabled = !isRunning;
             _btnBrowse.Enabled = !isRunning;
             _cmbCodec.Enabled = !isRunning;
@@ -1661,15 +1939,49 @@ namespace TxTools.AutoRecorder
             _numResH.Enabled = !isRunning && _chkCustomRes.Checked;
             _chkFocus.Enabled = !isRunning;
             if (_cmbSpeedup != null) _cmbSpeedup.Enabled = !isRunning;
-            if (isRunning) EndWebPick();
+            try { _grid.Enabled = !isRunning; } catch { }
+            PickFocus.SetSuspended(_grid, isRunning);
+            _cmbKfOpSelector.Enabled = !isRunning;
+            if (_btnSaveView != null)
+                _btnSaveView.Enabled = !isRunning && _lastPickedOp != null;
             if (_chkAutoApplyView != null)
                 _chkAutoApplyView.Enabled = !isRunning;
             RefreshKfButtonState();
         }
 
-        private List<ITxObject> GetSelectedOperations() => new List<ITxObject>(_operations);
+        private int GetGridCount()
+        {
+            try { return _grid.Count; }
+            catch { return 0; }
+        }
 
-        private ITxObject GetSelectedOperation() => _operations.FirstOrDefault();
+        /// <summary>取出 grid 中所有 ITxObject。</summary>
+        private List<ITxObject> GetSelectedOperations()
+        {
+            var list = new List<ITxObject>();
+            try
+            {
+                int n = _grid.Count;
+                for (int i = 0; i < n; i++)
+                {
+                    var t = _grid.GetObject(i) as ITxObject;
+                    if (t != null) list.Add(t);
+                }
+            }
+            catch { }
+            return list;
+        }
+
+        /// <summary>取首项（兼容旧调用点用）。</summary>
+        private ITxObject GetSelectedOperation()
+        {
+            try
+            {
+                if (_grid.Count == 0) return null;
+                return _grid.GetObject(0) as ITxObject;
+            }
+            catch { return null; }
+        }
 
         private static string MakeSafeFileName(string s)
         {
@@ -1689,11 +2001,11 @@ namespace TxTools.AutoRecorder
             Color color; string prefix;
             switch (level)
             {
-                case LogLevel.Error: color = RecorderUi.LogErr; prefix = "[ERR ] "; break;
-                case LogLevel.Warn: color = RecorderUi.LogWarn; prefix = "[WARN] "; break;
-                case LogLevel.Success: color = RecorderUi.LogOk; prefix = "[ OK ] "; break;
-                case LogLevel.Info: color = RecorderUi.LogInfo; prefix = "[INFO] "; break;
-                default: color = RecorderUi.LogDetail; prefix = "[ .. ] "; break;
+                case LogLevel.Error: color = Color.Firebrick; prefix = "[ERR ] "; break;
+                case LogLevel.Warn: color = Color.DarkOrange; prefix = "[WARN] "; break;
+                case LogLevel.Success: color = Color.SeaGreen; prefix = "[ OK ] "; break;
+                case LogLevel.Info: color = Color.DarkSlateBlue; prefix = "[INFO] "; break;
+                default: color = Color.Gray; prefix = "[ .. ] "; break;
             }
             string line = DateTime.Now.ToString("HH:mm:ss") + " " + prefix + msg + "\r\n";
             _rtbLog.SelectionStart = _rtbLog.TextLength;
@@ -1701,15 +2013,13 @@ namespace TxTools.AutoRecorder
             _rtbLog.SelectionColor = color;
             _rtbLog.AppendText(line);
             _rtbLog.ScrollToCaret();
-            QueueWebStatus();
         }
 
         private void UpdateStatusLabel(string status, string timer)
         {
             _lblStatus.Text = "状态：" + status;
-            _lblStatus.ForeColor = RecorderUi.Text;
+            _lblStatus.ForeColor = SystemColors.ControlText;
             _lblTimer.Text = timer;
-            QueueWebStatus();
         }
 
         private void Beep(string msg)
@@ -1724,7 +2034,7 @@ namespace TxTools.AutoRecorder
             if (string.IsNullOrWhiteSpace(path) || !File.Exists(path)) return;
             var r = MessageBox.Show(this,
                 "录制完成：\n" + path + "\n\n是否打开视频文件？",
-                "TxTools 操作录像",
+                "仿真录像",
                 MessageBoxButtons.YesNo,
                 MessageBoxIcon.Information);
             if (r == DialogResult.Yes)
@@ -1745,7 +2055,7 @@ namespace TxTools.AutoRecorder
             var r = MessageBox.Show(this,
                 string.Format("批量录制完成，共生成 {0} 个视频。\n\n输出目录：\n{1}\n\n是否打开目录？",
                               files.Count, dir),
-                "TxTools 操作录像",
+                "仿真录像",
                 MessageBoxButtons.YesNo,
                 MessageBoxIcon.Information);
             if (r == DialogResult.Yes)
@@ -1792,8 +2102,6 @@ namespace TxTools.AutoRecorder
         {
             if (disposing)
             {
-                EndWebPick();
-                _webTimer.Dispose();
                 _fullPreview?.Dispose();
                 foreach(var schedule in _opSchedules.Values)foreach(var shot in schedule.Shots)shot.DisposeThumbnails();
                 _advancedFields.Dispose();

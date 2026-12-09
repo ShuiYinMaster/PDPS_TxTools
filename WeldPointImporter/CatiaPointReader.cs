@@ -12,11 +12,12 @@ using Catia = TxTools.Agent.Core.Catia.CatiaBridge;
 
 namespace TxTools.WeldPointImporter
 {
-    internal enum CatiaPointMode { Points, GeometricalSpheres, SolidBodies, BiW, Studs }
+    internal enum CatiaPointMode { Points, GeometricalSpheres, SolidBodies, BiW, Studs, Curves }
 
     internal static class CatiaPointReader
     {
         private const int CatMeasurablePoint = 11;
+        private const int CatMeasurableCurve = 8, CatMeasurableCircle = 9, CatMeasurableLine = 10;
 
         private sealed class Occurrence
         {
@@ -42,7 +43,7 @@ namespace TxTools.WeldPointImporter
             var document = TryGet(app, "ActiveDocument");
             if (document == null) throw new InvalidOperationException("请在 CATIA 中激活源文档。");
             string name = GetText(document, "Name");
-            var result = new PointReadResult();
+            var result = new PointReadResult { SourceName = Path.GetFileNameWithoutExtension(name) };
             using var visibility = skipHidden ? SelectionVisibility.TryCreate(document, result) : null;
 
             if (name.EndsWith(".CATPart", StringComparison.OrdinalIgnoreCase) && mode != CatiaPointMode.BiW && mode != CatiaPointMode.Studs)
@@ -221,7 +222,7 @@ namespace TxTools.WeldPointImporter
                         || (IsGenericShape(type) && TryGet(shape, "Radius") != null && TryGet(shape, "Center") != null)
                     : type.StartsWith("HybridShapePoint", StringComparison.OrdinalIgnoreCase) || IsGenericShape(type)
                         || type.Equals("HybridShapeIntersection", StringComparison.OrdinalIgnoreCase);
-                if (relevant && visibility?.IsHidden(shape) != true && seen.Add(shape))
+                if ((relevant || mode == CatiaPointMode.Curves) && visibility?.IsHidden(shape) != true && seen.Add(shape))
                     Measure(shape, part, spa, service, frame, path, set, mode, result, IsGenericShape(type));
             }
             foreach (string collection in new[] { "HybridBodies", "OrderedGeometricalSets" })
@@ -301,6 +302,11 @@ namespace TxTools.WeldPointImporter
             CatiaPointMode mode, PointReadResult result, bool generic = false)
         {
             string name = GetText(shape, "Name");
+            if (mode == CatiaPointMode.Curves)
+            {
+                ReadCurve(shape, part, spa, service, frame, path, name, result);
+                return;
+            }
             if (name.Length == 0) name = "Point_" + (result.Points.Count + 1);
             try
             {
@@ -318,6 +324,64 @@ namespace TxTools.WeldPointImporter
             {
                 // Generic HybridShape interfaces can also represent curves and surfaces.
                 if (!generic || mode != CatiaPointMode.Points) result.Warn(path + "/" + name + "：" + Message(ex));
+            }
+        }
+
+        private static void ReadCurve(object shape, object part, object spa, Lazy<object> service, Frame12 frame,
+            string path, string name, PointReadResult result)
+        {
+            if (name.Length == 0) name = "Curve_" + (result.Curves.Count + 1);
+            object reference, measurable;
+            int kind;
+            try
+            {
+                reference = Catia.InvokeMethod(part, "CreateReferenceFromObject", shape);
+                measurable = Catia.InvokeMethod(spa, "GetMeasurable", reference);
+                kind = Convert.ToInt32(Catia.InvokeGet(measurable, "GeometryName"), CultureInfo.InvariantCulture);
+            }
+            catch (Exception error)
+            {
+                string type = TypeName(shape);
+                if (type.StartsWith("HybridShapeLine", StringComparison.OrdinalIgnoreCase)
+                    || type.StartsWith("HybridShapeCurve", StringComparison.OrdinalIgnoreCase)
+                    || type.StartsWith("HybridShapeSpline", StringComparison.OrdinalIgnoreCase)
+                    || type.StartsWith("HybridShapeCircle", StringComparison.OrdinalIgnoreCase))
+                    result.Warn(path + "/" + name + "：" + Message(error));
+                return;
+            }
+            if (kind != CatMeasurableLine && kind != CatMeasurableCircle && kind != CatMeasurableCurve) return;
+            try
+            {
+                bool isLine = kind == CatMeasurableLine;
+                var vertices = isLine ? ReadLine(measurable, service) : SampleCurve(part, reference, measurable, service);
+                result.Curves.Add(new ImportCurve(name, isLine, vertices.Select(frame.Point)));
+            }
+            catch (Exception error) { result.Warn(path + "/" + name + "：" + Message(error)); }
+        }
+
+        private static IEnumerable<double[]> ReadLine(object measurable, Lazy<object> service)
+        {
+            var coordinates = ReadMeasurement(measurable, service, "GetPointsOnCurve", 9);
+            yield return new[] { coordinates[0], coordinates[1], coordinates[2] };
+            yield return new[] { coordinates[6], coordinates[7], coordinates[8] };
+        }
+
+        private static IEnumerable<double[]> SampleCurve(object part, object reference, object measurable, Lazy<object> service)
+        {
+            double length = Convert.ToDouble(Catia.InvokeGet(measurable, "Length"), CultureInfo.InvariantCulture);
+            if (!ImportPoint.IsFinite(length) || length <= 0) throw new InvalidDataException("CATIA 没有返回有效曲线长度。");
+            int intervals = (int)Math.Max(8, Math.Min(2048, Math.Ceiling(length / 2)));
+            var factory = Catia.InvokeGet(part, "HybridShapeFactory");
+            for (int index = 0; index <= intervals; index++)
+            {
+                var point = Catia.InvokeMethod(factory, "AddNewPointOnCurveFromPercent", reference, (double)index / intervals, false);
+                try
+                {
+                    // Compute the detached point without appending it to the CATPart.
+                    Catia.InvokeMethod(point, "Compute");
+                    yield return ReadMeasurement(point, service, "GetCoordinates");
+                }
+                finally { if (Marshal.IsComObject(point)) Marshal.ReleaseComObject(point); }
             }
         }
 
@@ -342,11 +406,11 @@ namespace TxTools.WeldPointImporter
             return frame;
         }
 
-        private static double[] ReadMeasurement(object measurable, Lazy<object> service, string method)
+        private static double[] ReadMeasurement(object measurable, Lazy<object> service, string method, int length = 3)
         {
             try
             {
-                var direct = ReadArray(measurable, method, 3);
+                var direct = ReadArray(measurable, method, length);
                 if (direct.Any(value => value != 0)) return direct;
             }
             catch (Exception ex) when (ex is COMException || ex is TargetInvocationException || ex is InvalidDataException || ex is MissingMemberException)
@@ -354,9 +418,9 @@ namespace TxTools.WeldPointImporter
             // Some CATIA versions leave the SAFEARRAY unchanged on late-bound SPA calls.
             // A local CATVBA output array also distinguishes a real origin from that failure.
             const string function = "TxToolsMeasure";
-            string code = "Public Function " + function + "(m)\r\nDim p(2)\r\nm." + method + " p\r\n" + function + " = p\r\nEnd Function\r\n";
+            string code = "Public Function " + function + "(m)\r\nDim p(" + (length - 1) + ")\r\nm." + method + " p\r\n" + function + " = p\r\nEnd Function\r\n";
             object returned = Catia.InvokeMethod(service.Value, "Evaluate", code, 0, function, new object[] { measurable });
-            return ValidateArray(returned as Array, method, 3);
+            return ValidateArray(returned as Array, method, length);
         }
 
         private static double[] ReadArray(object target, string method, int length)

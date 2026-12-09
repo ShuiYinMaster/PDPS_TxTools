@@ -62,7 +62,7 @@ namespace TxTools.WeldPointMatrix
         private WeldPointMatrixForm()
         {
             Name = typeof(WeldPointMatrixForm).FullName;
-            FormUiKit.InitStandardForm(this, "焊点矩阵", _designSize,
+            FormUiKit.InitStandardForm(this, "点位矩阵", _designSize,
                 new Size(760, 480), sizable: true);
             try { SemiModal = false; } catch { }
             BuildUi();

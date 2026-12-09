@@ -83,6 +83,63 @@ namespace TxTools.ExportByColor
             return result;
         }
 
+        private const double SmoothFeatureDegrees = 2.0;
+        private const double FacetMergeDegrees = 20.0;
+        private const double MinimumFeatureEdgeLengthMm = 3.0;
+
+        private static bool SmoothFeatureEdge95(double[] a,double[] b,double degrees=SmoothFeatureDegrees)
+        {
+            // A crease below the merge angle is not a selectable edge. A tessellated
+            // cylinder turns a few degrees per facet and must stay one domain.
+            return Dot95(a,b)>=Math.Cos(degrees*Math.PI/180);
+        }
+
+        private static int FeatureDegree95(Dictionary<int,int> degree,int vertex)
+        {
+            int value;return degree.TryGetValue(vertex,out value)?value:0;
+        }
+
+        private static double FeaturePolylineLength95(List<int> line,List<float[]> vs)
+        {
+            double total=0;
+            for(int i=1;i<line.Count;i++)
+            {
+                var a=vs[line[i-1]];var b=vs[line[i]];
+                double dx=(double)b[0]-a[0],dy=(double)b[1]-a[1],dz=(double)b[2]-a[2];
+                total+=Math.Sqrt(dx*dx+dy*dy+dz*dz);
+            }
+            return total;
+        }
+
+        private static List<FeatureBoundary95> DropScatteredFeatureEdges95(List<FeatureBoundary95> boundary,List<float[]> vs)
+        {
+            // Short boundary pieces that join nothing at either end are leftovers of
+            // the tessellated edge set: they render as loose dashes across a face.
+            // Real rims and outlines always continue into another edge.
+            if(boundary.Count==0)return boundary;
+            var degree=new Dictionary<int,int>();
+            foreach(var edge in boundary)
+            {
+                var line=edge.Polyline;
+                if(line==null){degree[edge.A]=FeatureDegree95(degree,edge.A)+1;degree[edge.B]=FeatureDegree95(degree,edge.B)+1;continue;}
+                for(int i=1;i<line.Count;i++)
+                {
+                    degree[line[i-1]]=FeatureDegree95(degree,line[i-1])+1;
+                    degree[line[i]]=FeatureDegree95(degree,line[i])+1;
+                }
+            }
+            var result=new List<FeatureBoundary95>(boundary.Count);
+            foreach(var edge in boundary)
+            {
+                var line=edge.Polyline;
+                if(line!=null&&line.Count>=2&&line[0]!=line[line.Count-1]
+                    &&FeatureDegree95(degree,line[0])==1&&FeatureDegree95(degree,line[line.Count-1])==1
+                    &&FeaturePolylineLength95(line,vs)<MinimumFeatureEdgeLengthMm)continue;
+                result.Add(edge);
+            }
+            return result;
+        }
+
         // Native direct32 encoding. Axis codes 6..11 mean the same unit normal
         // as codes 0..5 with two zero words; no precision is discarded here.
         private static ulong FeatureNormalCode95(float[] n)

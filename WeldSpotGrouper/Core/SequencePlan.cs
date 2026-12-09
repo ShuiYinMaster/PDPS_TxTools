@@ -216,7 +216,7 @@ namespace TxTools.WeldSpotGrouper
                 {
                     HashSet<StructureNode> nodes;
                     if (namedSpots.TryGetValue(spot, out nodes) && nodes.Overlaps(ambiguous))
-                    { entry.Spots.Remove(spot); Defer(p, spot, "CATIA 名称/编号对应多个 PS 实例，请在零件树整理中明确绑定实例"); }
+                    { entry.Spots.Remove(spot); Defer(p, spot, "CATIA 名称/编号对应多个 PS 实例，请在“零件导入”中明确绑定实例"); }
                 }
             // Existing target weld operations remain available as manual destinations.
             foreach (var existing in StructureEngine.Children(target).OfType<TxWeldOperation>())

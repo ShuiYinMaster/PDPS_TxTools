@@ -10,7 +10,7 @@ namespace TxTools.RobotBaseChecker
         public override string Bitmap => "image.Small.RobotBaseChecker.bmp";
         public override string LargeBitmap => "image.base0.png";
 
-        public override string Name => ".BASE0 一致性检查校正";
+        public override string Name => "BASE0 检查与校正";
 
         public override string Category => "TxTools";
         public override string Description => "检查BASE0是否符合标准，并一键校正";

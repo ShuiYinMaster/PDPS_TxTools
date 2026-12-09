@@ -82,7 +82,7 @@ namespace TxTools.ResourceImporter
         }
 
         internal async Task ImportBatchAsync(IReadOnlyList<ResourceImportItem> items, bool skipHidden, CancellationToken cancel,
-            IProgress<int> conversionProgress, Action<string> sceneProgress)
+            IProgress<int> conversionProgress, Action<string> sceneProgress, bool useModelName = true)
         {
             foreach (var item in items)
             {
@@ -122,7 +122,7 @@ namespace TxTools.ResourceImporter
                 {
                     if (target != null && !target.IsValid())
                         throw new InvalidOperationException("所选复合资源已失效，请重新选取后再导入。");
-                    ImportConverted(converted, target, sceneProgress);
+                    ImportConverted(converted, target, sceneProgress, useModelName);
                 }
             }
             catch (Exception error)
@@ -177,7 +177,7 @@ namespace TxTools.ResourceImporter
             return entries;
         }
 
-        private void ImportConverted(BatchEntry[] converted, TxCompoundResource target, Action<string> progress)
+        private void ImportConverted(BatchEntry[] converted, TxCompoundResource target, Action<string> progress, bool useModelName)
         {
             progress("准备 COJT · " + converted.Length + " 个文件");
             var ready = new List<BatchEntry>(converted.Length);
@@ -205,7 +205,7 @@ namespace TxTools.ResourceImporter
                 {
                     undo.EnsureDocument();
                     ready[index].Item.SceneWriteAttempted = true;
-                }, allowRoot: true);
+                }, allowRoot: true, instanceName: index => useModelName ? null : Path.GetFileNameWithoutExtension(ready[index].Item.File));
 
                 if (target != null)
                 {
@@ -228,7 +228,10 @@ namespace TxTools.ResourceImporter
                     try
                     {
                         ComponentIO.VerifyLoadedCojt(loaded[i], entry.Destination, Library);
-                        VerifyPrototype(entry, loaded[i].Instance);
+                        var instance = loaded[i].Instance;
+                        if (!useModelName)
+                            instance.Name = Path.GetFileNameWithoutExtension(entry.Item.File);
+                        VerifyPrototype(entry, instance);
                         if (entry.Item.Error == null && target != null && SceneAccess.Parent(loaded[i].Instance)?.Id != target.Id)
                             throw new IOException("导入实例的父级与所选复合资源不一致。");
                         entry.Item.Imported = entry.Item.Error == null;
@@ -285,7 +288,6 @@ namespace TxTools.ResourceImporter
         private static void VerifyPrototype(BatchEntry entry, ITxObject instance)
         {
             var item = entry.Item;
-            instance.Name = Path.GetFileNameWithoutExtension(item.File);
             var planning = (instance as ITxProcessModelObject)?.PlanningRepresentation;
             var prototype = (planning as ITxPlanningInstance)?.Prototype ?? planning as ITxPlanningPrototype;
             if (prototype != null && !string.Equals(prototype.PlanningType, item.Prototype.Type, StringComparison.OrdinalIgnoreCase))

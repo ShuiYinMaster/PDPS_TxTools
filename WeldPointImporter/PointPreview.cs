@@ -19,6 +19,7 @@ namespace TxTools.WeldPointImporter
     internal sealed class PointPreview : Control
     {
         private IReadOnlyList<ImportPoint> _points = Array.Empty<ImportPoint>();
+        private IReadOnlyList<ImportCurve> _curves;
         private IReadOnlyDictionary<int, DuplicateMatch> _duplicates = new Dictionary<int, DuplicateMatch>();
         private int[] _visible = Array.Empty<int>();
         private PointF[] _screen = Array.Empty<PointF>();
@@ -41,10 +42,18 @@ namespace TxTools.WeldPointImporter
         internal void UpdatePoints(IReadOnlyList<ImportPoint> points, IReadOnlyDictionary<int, DuplicateMatch> duplicates, int[] visible, bool fit)
         {
             _points = points;
+            _curves = null;
             _duplicates = duplicates;
             _visible = visible;
             if (fit) Fit();
             else Invalidate();
+        }
+
+        internal void UpdateCurves(IReadOnlyList<ImportCurve> curves)
+        {
+            _curves = curves;
+            _visible = Array.Empty<int>();
+            Fit();
         }
 
         internal void SelectPoint(int index)
@@ -59,12 +68,14 @@ namespace TxTools.WeldPointImporter
         {
             _zoom = 1;
             _pan = PointF.Empty;
-            if (_visible.Length == 0) { Invalidate(); return; }
-            var points = _visible.Select(index => _points[index]).ToArray();
+            var points = _curves == null
+                ? _visible.Select(index => (_points[index].X, _points[index].Y, _points[index].Z)).ToArray()
+                : _curves.SelectMany(curve => curve.Vertices).Select(vertex => (X: vertex[0], Y: vertex[1], Z: vertex[2])).ToArray();
+            if (points.Length == 0) { Invalidate(); return; }
             _x = Middle(points.Min(p => p.X), points.Max(p => p.X));
             _y = Middle(points.Min(p => p.Y), points.Max(p => p.Y));
             _z = Middle(points.Min(p => p.Z), points.Max(p => p.Z));
-            var bounds = points.Select(Project).ToArray();
+            var bounds = points.Select(p => Project(p.X, p.Y, p.Z)).ToArray();
             double minU = bounds.Min(p => p.U), maxU = bounds.Max(p => p.U);
             double minV = bounds.Min(p => p.V), maxV = bounds.Max(p => p.V);
             _centerU = _view == 3 ? 0 : Middle(minU, maxU);
@@ -82,19 +93,26 @@ namespace TxTools.WeldPointImporter
         private RectangleF PlotArea => new RectangleF(38 * Dpi, 14 * Dpi,
             Math.Max(1, Width - 52 * Dpi), Math.Max(1, Height - 44 * Dpi));
 
-        private (double U, double V) Project(ImportPoint point)
+        private (double U, double V) Project(double px, double py, double pz)
         {
             switch (_view)
             {
-                case 0: return (point.X - _x, point.Z - _z);
-                case 1: return (point.X - _x, point.Y - _y);
-                case 2: return (point.Y - _y, point.Z - _z);
+                case 0: return (px - _x, pz - _z);
+                case 1: return (px - _x, py - _y);
+                case 2: return (py - _y, pz - _z);
                 default:
-                    double x = point.X - _x, y = point.Y - _y, z = point.Z - _z;
+                    double x = px - _x, y = py - _y, z = pz - _z;
                     double u = Math.Cos(_yaw) * x - Math.Sin(_yaw) * y;
                     double depth = Math.Sin(_yaw) * x + Math.Cos(_yaw) * y;
                     return (u, Math.Cos(_pitch) * z - Math.Sin(_pitch) * depth);
             }
+        }
+
+        private PointF ToScreen(RectangleF area, double x, double y, double z)
+        {
+            var point = Project(x, y, z);
+            return new PointF(area.Left + area.Width / 2 + _pan.X + (float)((point.U - _centerU) * _fit * _zoom),
+                area.Top + area.Height / 2 + _pan.Y - (float)((point.V - _centerV) * _fit * _zoom));
         }
 
         protected override void OnPaint(PaintEventArgs e)
@@ -124,12 +142,19 @@ namespace TxTools.WeldPointImporter
                     graphics.DrawString(horizontal + " (mm)", Font, text, area.Left + area.Width / 2, area.Bottom + 4 * Dpi);
                     graphics.DrawString(vertical, Font, text, 12 * Dpi, area.Top + area.Height / 2);
                 }
-                if (_visible.Length == 0) graphics.DrawString("暂无点位", Font, text, area.Left + 10 * Dpi, area.Top + 10 * Dpi);
+                if ((_curves?.Count ?? _visible.Length) == 0)
+                    graphics.DrawString(_curves == null ? "暂无点位" : "暂无线特征", Font, text, area.Left + 10 * Dpi, area.Top + 10 * Dpi);
             }
             if (_screen.Length != _visible.Length) _screen = new PointF[_visible.Length];
             var state = graphics.Save();
             graphics.SetClip(area);
             graphics.SmoothingMode = SmoothingMode.AntiAlias;
+            if (_curves != null)
+            {
+                DrawCurves(graphics, area);
+                graphics.Restore(state);
+                return;
+            }
             using (var two = new SolidBrush(WeldLayerColors.Get(WeldLayerGroup.Two)))
             using (var three = new SolidBrush(WeldLayerColors.Get(WeldLayerGroup.Three)))
             using (var fourOrMore = new SolidBrush(WeldLayerColors.Get(WeldLayerGroup.FourOrMore)))
@@ -142,9 +167,8 @@ namespace TxTools.WeldPointImporter
                 for (int index = 0; index < _visible.Length; index++)
                 {
                     int id = _visible[index];
-                    var point = Project(_points[id]);
-                    var location = new PointF(area.Left + area.Width / 2 + _pan.X + (float)((point.U - _centerU) * _fit * _zoom),
-                        area.Top + area.Height / 2 + _pan.Y - (float)((point.V - _centerV) * _fit * _zoom));
+                    var point = _points[id];
+                    var location = ToScreen(area, point.X, point.Y, point.Z);
                     _screen[index] = location;
                     if (!area.Contains(location)) continue;
                     var marker = markers[(int)WeldLayers.Group(_points[id].LayerCount)];
@@ -163,6 +187,21 @@ namespace TxTools.WeldPointImporter
                 }
             }
             graphics.Restore(state);
+        }
+
+        private void DrawCurves(Graphics graphics, RectangleF area)
+        {
+            using var normal = new Pen(WeldLayerColors.Get(WeldLayerGroup.Two), 1.5f * Dpi);
+            using var selected = new Pen(FormUiKit.Theme.BtnHover, 3 * Dpi);
+            for (int index = 0; index < _curves.Count; index++)
+                if (index != _selected) Draw(_curves[index], normal);
+            if (_selected >= 0 && _selected < _curves.Count) Draw(_curves[_selected], selected);
+
+            void Draw(ImportCurve curve, Pen pen)
+            {
+                var vertices = curve.Vertices.Select(vertex => ToScreen(area, vertex[0], vertex[1], vertex[2])).ToArray();
+                graphics.DrawLines(pen, vertices);
+            }
         }
 
         protected override void OnResize(EventArgs e) { base.OnResize(e); Fit(); }
@@ -200,6 +239,14 @@ namespace TxTools.WeldPointImporter
             base.OnMouseUp(e);
             if (_dragButton == MouseButtons.Left && !_dragged && PlotArea.Contains(e.Location))
             {
+                if (_curves != null)
+                {
+                    int curve = CurveAt(e.Location);
+                    if (curve >= 0) PointSelected?.Invoke(curve);
+                    _dragButton = MouseButtons.None;
+                    Capture = false;
+                    return;
+                }
                 int nearest = -1;
                 double best = Math.Pow(8 * Dpi, 2);
                 for (int index = 0; index < Math.Min(_screen.Length, _visible.Length); index++)
@@ -214,6 +261,31 @@ namespace TxTools.WeldPointImporter
             }
             _dragButton = MouseButtons.None;
             Capture = false;
+        }
+
+        private int CurveAt(Point mouse)
+        {
+            int nearest = -1;
+            double best = Math.Pow(6 * Dpi, 2);
+            var area = PlotArea;
+            for (int index = 0; index < _curves.Count; index++)
+            {
+                var vertices = _curves[index].Vertices;
+                var a = ToScreen(area, vertices[0][0], vertices[0][1], vertices[0][2]);
+                for (int segment = 1; segment < vertices.Count; segment++)
+                {
+                    var vertex = vertices[segment];
+                    var b = ToScreen(area, vertex[0], vertex[1], vertex[2]);
+                    double dx = b.X - a.X, dy = b.Y - a.Y;
+                    double length = dx * dx + dy * dy;
+                    double t = length == 0 ? 0 : Math.Max(0, Math.Min(1, ((mouse.X - a.X) * dx + (mouse.Y - a.Y) * dy) / length));
+                    double x = mouse.X - (a.X + t * dx), y = mouse.Y - (a.Y + t * dy);
+                    double distance = x * x + y * y;
+                    if (distance < best) { best = distance; nearest = index; }
+                    a = b;
+                }
+            }
+            return nearest;
         }
 
         protected override void OnMouseCaptureChanged(EventArgs e)

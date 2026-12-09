@@ -215,13 +215,11 @@ namespace TxTools.CatiaPartTree.Ps
                     string stepDefinition = part.StepDefinition;
                     if (part.ConversionIssue != null)
                     {
-                        if (!_fileOnly && member == null && stepDefinition == null) throw new NotSupportedException(part.ConversionIssue);
                         SkipInstances(group.ToArray(), member ?? item.Node.SourceName, part.ConversionIssue);
                         continue;
                     }
                     if (_source.GeometryIssues.TryGetValue(part.File, out string issue))
                     {
-                        if (!_fileOnly) throw new IOException("所选零件 " + item.Node.SourceName + "：" + issue);
                         SkipInstances(group.ToArray(), item.Node.SourceName, issue);
                         continue;
                     }
@@ -244,7 +242,8 @@ namespace TxTools.CatiaPartTree.Ps
                 }
                 if (_packages.Count == 0)
                 {
-                    if (!_fileOnly) throw new NotSupportedException("所选实例没有可转换的几何。");
+                    if (!_fileOnly) throw new NotSupportedException("所选实例没有可转换的几何。" +
+                        Environment.NewLine + string.Join(Environment.NewLine, Warnings.Take(5)));
                     Stage = CatiaImportStage.Converted;
                     return;
                 }
@@ -326,10 +325,7 @@ namespace TxTools.CatiaPartTree.Ps
                 Stage = CatiaImportStage.Converted;
             }
             catch { Stage = CatiaImportStage.Failed; throw; }
-            finally
-            {
-                if (stepStaging != null) Directory.Delete(stepStaging, true);
-            }
+            finally { DeleteStaging(stepStaging); }
         }
 
         private void SavePrototypes(CancellationToken cancel, IProgress<string> progress)
@@ -433,9 +429,7 @@ namespace TxTools.CatiaPartTree.Ps
             finally
             {
                 package.Jt = destination;
-                try { Directory.Delete(staging, recursive: true); }
-                catch (IOException) { }
-                catch (UnauthorizedAccessException) { }
+                DeleteStaging(staging);
             }
         }
 
@@ -474,15 +468,18 @@ namespace TxTools.CatiaPartTree.Ps
                     }
                     RunConverter(worker, package, input, digest, manifest, optimize, cancel, diagnostics);
                 }
-                finally
-                {
-                    if (staging != null && Directory.Exists(staging))
-                    {
-                        if (File.Exists(input) && !string.Equals(input, package.Source, StringComparison.OrdinalIgnoreCase)) File.Delete(input);
-                        if (manifest != null) File.Delete(manifest);
-                        Directory.Delete(staging);
-                    }
-                }
+                finally { DeleteStaging(staging, diagnostics); }
+            }
+        }
+
+        private static void DeleteStaging(string path, CatiaConversionDiagnostics diagnostics = null)
+        {
+            if (path == null) return;
+            try { Directory.Delete(path, recursive: true); }
+            catch (DirectoryNotFoundException) { }
+            catch (Exception error) when (error is IOException || error is UnauthorizedAccessException)
+            {
+                diagnostics?.Write("临时文件清理失败：" + error.Message);
             }
         }
 
@@ -516,11 +513,13 @@ namespace TxTools.CatiaPartTree.Ps
                         throw new IOException(string.IsNullOrWhiteSpace(stderr.Result)
                             ? "转换程序未产出 JT（退出码 " + process.ExitCode + "）"
                             : stderr.Result.Trim());
-                    const string cgrWarningPrefix = "JT-WARNING ";
+                    const string jtWarningPrefix = "JT-WARNING ";
                     const string assemblyWarningPrefix = "3DXML-WARNING ";
+                    const string stepWarningPrefix = "STEP-WARNING ";
                     var warnings = stdout.Result.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries)
-                        .Where(line => line.StartsWith(cgrWarningPrefix, StringComparison.Ordinal) ||
-                            line.StartsWith(assemblyWarningPrefix, StringComparison.Ordinal))
+                        .Where(line => line.StartsWith(jtWarningPrefix, StringComparison.Ordinal) ||
+                            line.StartsWith(assemblyWarningPrefix, StringComparison.Ordinal) ||
+                            line.StartsWith(stepWarningPrefix, StringComparison.Ordinal))
                         .Select(line => line.Substring(line.IndexOf(' ') + 1));
                     package.Warning = string.Join(Environment.NewLine,
                         new[] { stderr.Result.Trim() }.Concat(warnings).Where(line => line.Length != 0));
@@ -659,7 +658,7 @@ namespace TxTools.CatiaPartTree.Ps
                     throw new IOException("[" + stage + "] 原生对象树重建后无法删除原对象“" + roots[i].Name + "”："
                         + error.GetBaseException().Message, error);
                 }
-                if (!PsCompoundHelper.TryRename(copies[i], roots[i].Name))
+                if (copies[i].Name != roots[i].Name && !PsCompoundHelper.TryRename(copies[i], roots[i].Name))
                     throw new IOException("[" + stage + "] 原生对象树重建后无法恢复名称：" + roots[i].Name);
             }
             log?.Invoke("[" + stage + "] 已用 Paste 重建原生对象树：" + roots.Count + " 棵子树");
@@ -731,7 +730,7 @@ namespace TxTools.CatiaPartTree.Ps
                 }
             }
             foreach (var pair in replaced)
-                if (!PsCompoundHelper.TryRename(pair.Item2, pair.Item1.Name))
+                if (pair.Item2.Name != pair.Item1.Name && !PsCompoundHelper.TryRename(pair.Item2, pair.Item1.Name))
                     throw new IOException("[" + stage + "] 实例原生树重建后无法恢复名称：" + pair.Item1.Name);
             log?.Invoke("[" + stage + "] 已用 Paste 重建实例原生树：" + replaced.Count + " 个实例");
             return true;
@@ -895,7 +894,7 @@ namespace TxTools.CatiaPartTree.Ps
             }
         }
 
-        internal void Import(Action<string> log)
+        internal void Import(Action<string> log, bool useModelName = true)
         {
             Require(CatiaImportStage.TreeCreated);
             if (!_converted) throw new InvalidOperationException("请先转换格式。");
@@ -924,7 +923,7 @@ namespace TxTools.CatiaPartTree.Ps
                     {
                         undo.EnsureDocument(); Current = instances[index].Name;
                         SceneWriteAttempted = attempted = true;
-                    });
+                    }, instanceName: index => useModelName ? null : instances[index].Name);
                     for (int i = 0; i < instances.Count; i++)
                     {
                         var item = instances[i];
@@ -933,7 +932,13 @@ namespace TxTools.CatiaPartTree.Ps
                         {
                             ComponentIO.VerifyLoadedCojt(loaded[i], paths[i], _library);
                             item.Result = loaded[i].Instance;
-                            undo.EnsureDocument(); item.Result.Name = item.Name;
+                            if (useModelName && string.IsNullOrWhiteSpace(item.Node.TargetName))
+                                item.Name = item.Result.Name;
+                            else
+                            {
+                                undo.EnsureDocument();
+                                item.Result.Name = item.Name;
+                            }
                         }
                         catch (OperationCanceledException) { throw; }
                         catch (Exception error)

@@ -586,16 +586,17 @@ namespace TxTools.CatiaPartTree.Conversion
                 if(!roundedCache.TryGetValue(mesh,out rounded))
                 {
                     rounded=new MeshShape{name=mesh.name,instanceId=mesh.instanceId,sourceFile=mesh.sourceFile,sourceSha256=mesh.sourceSha256,
-                        vertices=mesh.vertices.Select(v=>v.Select(x=>(double)F(x)).ToArray()).ToArray(),triangles=mesh.triangles,rgb=mesh.rgb,normals=mesh.normals};
-                    rounded=CompactRecords(rounded);
-                    // One CAD face can collapse below JT's float32 resolution.
-                    // Drop only that triangle; the remaining part still exports.
-                    var filtered=rounded.RemoveDegenerateTriangles();
-                    if(filtered==null)continue;
-                    rounded=filtered;
-                    rounded.Validate();
+                        vertices=mesh.vertices.Select(v=>v.Select(x=>(double)(float)x).ToArray()).ToArray(),triangles=mesh.triangles,rgb=mesh.rgb,normals=mesh.normals};
+                    // A coordinate can overflow or a face can collapse at JT's storage precision.
+                    rounded=rounded.KeepUsableFaces(out _);
+                    if(rounded!=null)
+                    {
+                        rounded=CompactRecords(rounded);
+                        rounded.Validate();
+                    }
                     roundedCache.Add(mesh,rounded);
                 }
+                if(rounded==null)continue;
                 foreach(var group in Enumerable.Range(0,rounded.triangles.Length).GroupBy(i=>BitConverter.ToString(rounded.rgb[i])))
                 {
                     var p=new Piece{Mesh=rounded,Faces=group.ToArray(),Color=rounded.rgb[group.First()]};
@@ -778,8 +779,26 @@ namespace TxTools.CatiaPartTree.Conversion
             if(result.Length!=toc+4+28*segments.Count)throw new InvalidDataException("JT size accounting mismatch");
             if(File.Exists(output))throw new IOException("Output already exists");
             Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(output)));string pending=output+".pending";
-            using(var s=new FileStream(pending,FileMode.CreateNew,FileAccess.Write))s.Write(result,0,result.Length);
-            File.Move(pending,output);
+            bool ownsPending=false;
+            try
+            {
+                using(var s=new FileStream(pending,FileMode.CreateNew,FileAccess.Write))
+                {
+                    ownsPending=true;
+                    s.Write(result,0,result.Length);
+                }
+                File.Move(pending,output);
+                ownsPending=false;
+            }
+            finally
+            {
+                if(ownsPending)
+                {
+                    try { File.Delete(pending); }
+                    catch (IOException) { }
+                    catch (UnauthorizedAccessException) { }
+                }
+            }
         }
     }
 }

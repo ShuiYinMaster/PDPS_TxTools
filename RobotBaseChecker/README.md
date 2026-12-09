@@ -6,7 +6,7 @@ Check robot BASE0 consistency and correct detected offsets in Process Simulate, 
 
 ## 命令
 
-- `.BASE0 一致性检查校正`
+- `BASE0 检查与校正`
 
 ## 功能
 
@@ -19,7 +19,7 @@ Check robot BASE0 consistency and correct detected offsets in Process Simulate, 
 
 ## 基本用法
 
-1. 启动 `.BASE0 一致性检查校正`。
+1. 启动 `BASE0 检查与校正`。
 2. 设置位置容差、旋转容差和品牌模式。
 3. 点击“开始检查”，逐行查看结果。
 4. 确认目标后点击“同步全部 BASE0”，或导出 CSV 留档。

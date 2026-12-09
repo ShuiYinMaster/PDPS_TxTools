@@ -35,8 +35,7 @@ namespace TxTools.CatiaPartTree.Conversion
                     for (int i = 0; i < vertices; i++)
                     {
                         points.Add(ReadVector(reader));
-                        double[] normal = ReadVector(reader);
-                        normals.Add(normal.All(n => n == 0) ? null : normal);
+                        normals.Add(ReadVector(reader, isNormal: true));
                     }
                     for (int i = 0; i < faces; i++)
                     {
@@ -56,9 +55,9 @@ namespace TxTools.CatiaPartTree.Conversion
             var mesh = new MeshShape { name = name, instanceId = "source/1", sourceFile = source, sourceSha256 = digest,
                 vertices = points.ToArray(), normals = normals.ToArray(), triangles = triangles.ToArray(), rgb = colors.ToArray(),
                 nativeNormalBindings = normals.All(n => n != null) };
-            var filtered = mesh.RemoveDegenerateTriangles();
+            var filtered = mesh.KeepUsableFaces(out int unusableFaces);
             if (filtered == null) throw new NotSupportedException("STEP 零件的三角面均无效或退化。");
-            skippedFaces += mesh.triangles.Length - filtered.triangles.Length;
+            skippedFaces += unusableFaces;
             var jtReady = filtered.BakeInstanceForJt(Frame12.Identity, out int roundedRemoved);
             if (jtReady == null) throw new NotSupportedException("STEP 零件的三角面在 JT 精度下均退化。");
             skippedFaces += roundedRemoved;
@@ -67,11 +66,15 @@ namespace TxTools.CatiaPartTree.Conversion
             return new SourceMeshScene { name = name, sourceFile = source, sourceSha256 = digest, shapes = new[] { jtReady } };
         }
 
-        private static double[] ReadVector(BinaryReader reader)
+        private static double[] ReadVector(BinaryReader reader, bool isNormal = false)
         {
             var vector = new[] { reader.ReadDouble(), reader.ReadDouble(), reader.ReadDouble() };
-            if (vector.Any(v => double.IsNaN(v) || double.IsInfinity(v)))
-                throw new InvalidDataException("STEP 网格坐标或法向无效。");
+            if (!MeshShape.IsFiniteVector(vector)) return null;
+            if (isNormal)
+            {
+                double length = Math.Sqrt(vector[0]*vector[0]+vector[1]*vector[1]+vector[2]*vector[2]);
+                if (length == 0 || double.IsInfinity(length)) return null;
+            }
             return vector;
         }
     }

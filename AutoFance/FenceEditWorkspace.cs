@@ -19,11 +19,11 @@ namespace TxTools.FenceBuilder
         private readonly CheckBox _red, _markDouble;
         private readonly ToolStripMenuItem _autoMove, _autoCorners, _deleteUnusedPosts;
         private static readonly TxGraphicsSingleObjectPickParameters MovePick = new TxGraphicsSingleObjectPickParameters();
-        private readonly Label _status, _widthLabel, _widthNote, _postOtherWidth, _offsetNote, _offsetXLabel, _offsetYLabel, _sideHint;
+        private readonly Label _status, _widthLabel, _widthNote, _heightLabel, _postWidthLabel, _postOtherWidth, _offsetNote, _offsetXLabel, _offsetYLabel, _sideHint;
         private readonly Button _collectButton, _move, _moveRow, _delete, _gate, _swing, _extend, _fillGap, _restorePanel, _applyWidth, _markSingle, _convert, _sideApply;
         private readonly FlowLayoutPanel _actions, _toolsBar, _widthRow, _offsetValueRow, _arrangeRow, _spacingRow, _doubleRow, _insertRow, _postRow, _sideRow;
-        private readonly EditNumber _width, _offsetX, _offsetY, _gap, _doubleWidth, _insertDistance, _postWidth;
-        private readonly BinaryChoice _axis, _spacingBasis, _side, _offsetAxes;
+        private readonly EditNumber _width, _height, _offsetX, _offsetY, _gap, _doubleWidth, _insertDistance, _postWidth;
+        private readonly BinaryChoice _heightAnchor, _axis, _spacingBasis, _side, _offsetAxes;
         private readonly Action<TxSolid> _beginFromPost;
         private readonly Action<FencePanelEdit> _panelEdited;
         private readonly Func<IEnumerable<ITxObject>, Action<IEnumerable<ITxObject>>> _trackReplacement;
@@ -40,6 +40,8 @@ namespace TxTools.FenceBuilder
         private readonly List<TxManipulator> _highlights = new List<TxManipulator>();
         private FencePlacement _placement;
         private FencePlacement.PostAdjustment _postAdjustment;
+        private TxVector _postGround;
+        private double? _postHeight;
         private bool _active, _syncing, _gridQueued, _pickQueued, _editing, _closed, _collecting, _activatingPicker, _selectionInModeling;
         private bool _gridInserted, _gridDeleted;
         private bool _targetNeedsModeling;
@@ -49,6 +51,10 @@ namespace TxTools.FenceBuilder
         private ViewerPick _viewerPick;
         private ViewerPick _lastPlainClick, _doubleClickStart;
         private bool _movementHighlightDirty;
+        private EditNumber _previewInput;
+        private TxManipulator _valuePreview;
+        private bool _valuePreviewDirty;
+        private string _previewError, _statusBeforePreviewError;
 
         private sealed class ViewerPick
         {
@@ -69,7 +75,7 @@ namespace TxTools.FenceBuilder
         }
 
         private readonly EditTool[] _tools;
-        private readonly EditTool _arrangeTool, _doubleTool, _singleTool, _insertTool;
+        private readonly EditTool _heightTool, _arrangeTool, _doubleTool, _singleTool, _insertTool;
         private IReadOnlyList<EditTool> _availableTools = Array.Empty<EditTool>();
         private EditTool _selectedTool;
 
@@ -81,6 +87,8 @@ namespace TxTools.FenceBuilder
             internal TxComponent Owner;
             internal string Key;
         }
+
+        private TxSolid SelectedPost => _selection.Count == 1 ? _selection[0].Post : null;
 
         internal bool OwnsPicking => _placement != null || _pieces.ListenToPick || _pickQueued;
         internal bool IsApplyingViewerMultiPick => _viewerPick != null && _viewerPick.Modifiers != Keys.None ||
@@ -142,7 +150,7 @@ namespace TxTools.FenceBuilder
             });
             _autoMove = new ToolStripMenuItem("单选普通网片时启动移动") { CheckOnClick = true };
             _autoCorners = new ToolStripMenuItem("侧移时自动补节点") { CheckOnClick = true, Checked = true };
-            _deleteUnusedPosts = new ToolStripMenuItem("删除时清理无连接立柱") { CheckOnClick = true };
+            _deleteUnusedPosts = new ToolStripMenuItem("删除时也清理失去连接的端柱") { CheckOnClick = true };
             var options = new ContextMenuStrip { Font = FormUiKit.BaseFont, BackColor = FormUiKit.CardBack };
             options.Items.AddRange(new ToolStripItem[] { _autoMove, _autoCorners, _deleteUnusedPosts });
             var optionsButton = FormUiKit.MkFuncButton("选项 ▾", FormUiKit.Theme.BtnSecondary);
@@ -207,26 +215,31 @@ namespace TxTools.FenceBuilder
             _toolsBar = Flow();
             _toolsBar.Margin = new Padding(0, 5, 0, 0);
 
+            var heightRow = Flow();
+            _heightLabel = AddLabel(heightRow, "网片高度（mm）");
+            _height = Number(0, 10, "高度（mm）");
+            heightRow.Controls.Add(_height);
+            _height.ApplyButton = Button(heightRow, "应用高度", ApplyHeight);
+            var heightAnchorRow = Flow();
+            _heightAnchor = new BinaryChoice("高度固定端", "固定顶端", "固定底端")
+            {
+                AccessibleDescription = "固定顶端时抬高底边。固定底端时降低顶边，并同步调整相连立柱。"
+            };
+            heightAnchorRow.Controls.Add(_heightAnchor);
+
             _insertRow = Flow();
             AddLabel(_insertRow, "立柱距网片首端（mm）");
             _insertDistance = Number(0, 10, "新立柱中心距网片首端");
             _insertRow.Controls.Add(_insertDistance);
-            _insertDistance.Enter += (s, e) =>
-            {
-                StopPlacement();
-                RefreshHighlights();
-            };
-            _insertDistance.Leave += (s, e) => RefreshHighlights();
-            _insertDistance.ValueChanged += (s, e) => { if (_insertDistance.ContainsFocus) RefreshHighlights(); };
             _insertDistance.ApplyButton = Button(_insertRow, "插入立柱并拆分", InsertPost);
 
             _postRow = Flow();
-            AddLabel(_postRow, "A 侧目标净宽（mm）");
+            _postWidthLabel = AddLabel(_postRow, "A 侧净宽（mm）");
             _postWidth = Number(0, 1, "移动立柱后 A 侧网片净宽");
             _postRow.Controls.Add(_postWidth);
-            _postWidth.ApplyButton = Button(_postRow, "移动立柱", MovePost);
+            _postWidth.ApplyButton = Button(_postRow, "应用净宽", MovePost);
             _postOtherWidth = AddLabel(_postRow, "");
-            _postWidth.ValueChanged += (s, e) => ShowOtherPostWidth();
+            _postWidth.TextChanged += (s, e) => ShowOtherPostWidth();
 
             _sideRow = Flow();
             AddLabel(_sideRow, "铰链位置");
@@ -243,7 +256,12 @@ namespace TxTools.FenceBuilder
             _offsetAxes = new BinaryChoice("精确位移坐标系", "世界 XY", "围栏 XY");
             moveActions.Controls.Add(_offsetAxes);
             _offsetNote = AddLabel(moveActions, "正值朝末端");
-            _offsetAxes.Changed += (s, e) => UpdateOffsetHint();
+            _offsetAxes.Changed += (s, e) =>
+            {
+                UpdateOffsetHint();
+                RefreshPlacementOffset();
+                InvalidateValuePreview();
+            };
             _offsetValueRow = Flow();
             _offsetXLabel = AddLabel(_offsetValueRow, "X（mm）");
             _offsetX = Number(-10000000, 1, "X 位移（mm）");
@@ -258,6 +276,8 @@ namespace TxTools.FenceBuilder
             Row(layout, _widthRow);
             Row(layout, _actions);
             Row(layout, _toolsBar);
+            Row(layout, heightAnchorRow);
+            Row(layout, heightRow);
             Row(layout, _postRow);
             Row(layout, _insertRow);
             Row(layout, _sideRow);
@@ -283,8 +303,10 @@ namespace TxTools.FenceBuilder
             AddLabel(_spacingRow, "间距（mm）");
             _gap = Number(0, 10, "世界轴方向的相邻网片间距");
             _spacingRow.Controls.Add(_gap);
-            _gap.ApplyButton = Button(_spacingRow, "设置间距", () => Arrange(_axis.SecondSelected ? FenceArrangementAxis.Y : FenceArrangementAxis.X,
-                (double)_gap.Value, _spacingBasis.SecondSelected ? FenceSpacingBasis.OutsideEdges : FenceSpacingBasis.Centers));
+            _gap.ApplyButton = Button(_spacingRow, "设置间距", () =>
+            {
+                if (_gap.TryRead(out decimal gap)) Arrange(SpacingAxis, (double)gap, SpacingBasis);
+            });
             Row(layout, _spacingRow);
 
             _doubleRow = Flow();
@@ -297,12 +319,23 @@ namespace TxTools.FenceBuilder
             _doubleWidth.ApplyButton = _convert;
             Row(layout, _doubleRow);
 
+            _heightTool = new EditTool(Button(_toolsBar, "高度", () => SelectTool(_heightTool)), heightAnchorRow, heightRow);
             _arrangeTool = new EditTool(Button(_toolsBar, "对齐与间距", () => SelectTool(_arrangeTool)),
                 _arrangeRow, spacingOptionsRow, _spacingRow);
             _doubleTool = new EditTool(Button(_toolsBar, "双开门", () => SelectTool(_doubleTool)), _doubleRow);
             _singleTool = new EditTool(Button(_toolsBar, "单开门", () => SelectTool(_singleTool)), _sideRow);
             _insertTool = new EditTool(Button(_toolsBar, "插入立柱", () => SelectTool(_insertTool)), _insertRow);
-            _tools = new[] { _arrangeTool, _doubleTool, _singleTool, _insertTool };
+            _tools = new[] { _heightTool, _arrangeTool, _doubleTool, _singleTool, _insertTool };
+            foreach (var input in new[] { _width, _height, _insertDistance, _postWidth, _offsetX, _offsetY, _gap, _doubleWidth })
+            {
+                input.TextChanged += (s, e) => { if (input.ContainsFocus) QueueValuePreview(input); };
+                input.Enter += (s, e) => QueueValuePreview(input);
+            }
+            _heightAnchor.Changed += (s, e) => QueueValuePreview(_height);
+            _axis.Changed += (s, e) => QueueValuePreview(_gap);
+            _spacingBasis.Changed += (s, e) => QueueValuePreview(_gap);
+            _red.CheckedChanged += (s, e) => QueueValuePreview(_doubleWidth);
+            _autoCorners.CheckedChanged += (s, e) => InvalidateValuePreview();
 
             _timer.Tick += (s, e) =>
             {
@@ -325,6 +358,7 @@ namespace TxTools.FenceBuilder
                     ReadExternalSceneChange();
                     if (_placement != null && _movementHighlightDirty) RefreshHighlights();
                 }
+                if (_valuePreviewDirty && !_editing) RefreshValuePreview();
             };
             RefreshActions();
         }
@@ -362,7 +396,7 @@ namespace TxTools.FenceBuilder
 
         internal bool EndMove()
         {
-            if (_placement == null) return false;
+            if (_placement == null) return ClearValuePreview();
             ReleasePicker();
             return true;
         }
@@ -372,6 +406,7 @@ namespace TxTools.FenceBuilder
             _viewerPick = null;
             _lastPlainClick = _doubleClickStart = null;
             StopPlacement();
+            ClearValuePreview();
             _pieces.LoseFocus();
             _pieces.ListenToPick = false;
         }
@@ -418,6 +453,7 @@ namespace TxTools.FenceBuilder
                 _timer.Stop();
                 _timer.Dispose();
                 StopPlacement();
+                ClearValuePreview();
                 ClearHighlights();
             }
             base.Dispose(disposing);
@@ -805,7 +841,8 @@ namespace TxTools.FenceBuilder
         private static IReadOnlyList<Pick> DoubleClickSelection(Pick clicked, IReadOnlyList<Pick> before, IReadOnlyList<Pick> current)
         {
             var selected = before ?? current;
-            return selected.Count > 1 && selected.Any(pick => pick.Key == clicked.Key) ? selected.ToArray() : new[] { clicked };
+            return clicked.Post == null && selected.Count > 1 && selected.Any(pick => pick.Key == clicked.Key)
+                ? selected.ToArray() : new[] { clicked };
         }
 
         private void OnViewerDoubleClick(object sender, TxGraphicViewer_MouseEventArgs e)
@@ -816,9 +853,9 @@ namespace TxTools.FenceBuilder
             {
                 var viewer = GraphicViewer(sender);
                 var item = viewer?.PickSingleObject(e.X, e.Y, MovePick)?.Object as ITxObject;
-                if (!FencePanelEdit.IsPanelCandidate(item)) return;
+                if (!FencePanelEdit.IsCandidate(item)) return;
                 var pick = ReadPick(item);
-                if (pick.Panel == null) return;
+                if (pick.Panel == null && pick.Post == null) return;
                 var firstClick = _doubleClickStart ?? _lastPlainClick;
                 var previous = MatchesDoubleClick(firstClick, viewer, new Point(e.X, e.Y)) ? firstClick.PreviousSelection : null;
                 var moveSelection = DoubleClickSelection(pick, previous, _selection);
@@ -849,7 +886,7 @@ namespace TxTools.FenceBuilder
                     catch (Exception ex) { ShowError(ex); }
                 }));
             }
-            catch (Exception ex) { _log?.Invoke("[围栏编辑] 无法从双击位置读取网片或门：" + ex.Message); }
+            catch (Exception ex) { _log?.Invoke("[围栏编辑] 无法从双击位置读取围栏部件：" + ex.Message); }
         }
 
         /// <summary>编辑页快捷键：Delete 删除所选，方向键沿围栏切向/法向微调，Shift 加大步长。</summary>
@@ -874,11 +911,16 @@ namespace TxTools.FenceBuilder
 
         private bool Nudge(Keys key, double step)
         {
-            var panels = _selection.Select(pick => pick.Panel).Where(panel => panel != null).ToList();
             bool across = key == Keys.Up || key == Keys.Down;
+            double distance = key == Keys.Left || key == Keys.Down ? -step : step;
+            if (SelectedPost != null)
+            {
+                ApplyOffset(across ? 0 : distance, across ? distance : 0, fenceAxes: false);
+                return true;
+            }
+            var panels = _selection.Select(pick => pick.Panel).Where(panel => panel != null).ToList();
             if (panels.Count != _selection.Count || (panels.Count == 1 && panels[0].Data.IsGate ? across : !CanMoveTogether(panels)))
                 return false;
-            double distance = key == Keys.Left || key == Keys.Down ? -step : step;
             ApplyOffset(across ? 0 : distance, across ? distance : 0, fenceAxes: true);
             return true;
         }
@@ -1012,6 +1054,7 @@ namespace TxTools.FenceBuilder
             if (!_selection.Select(pick => pick.Key).SequenceEqual(unique.Select(pick => pick.Key)))
             {
                 ResetOffsetInputs();
+                ClearValuePreview();
                 if (_selectedTool == _doubleTool) _selectedTool = null;
             }
             _selection.Clear();
@@ -1043,6 +1086,7 @@ namespace TxTools.FenceBuilder
         {
             var single = _selection.Count == 1 ? _selection[0] : null;
             var panel = single?.Panel;
+            var post = single?.Post;
             _selectionInModeling = CanEditSelection();
             bool edit = _active && !_editing && _selectionInModeling;
             bool free = edit && _placement == null;
@@ -1055,8 +1099,8 @@ namespace TxTools.FenceBuilder
             bool postPair = _selection.Count == 2 && _selection.All(pick => pick.Post != null) &&
                 _selection[0].Owner.Id == _selection[1].Owner.Id;
 
-            _move.Enabled = edit && (_placement != null || panel != null || moveTogether);
-            _move.Text = _placement != null ? "结束移动" : "移动所选";
+            _move.Enabled = edit && (_placement != null || post != null || panel != null || moveTogether);
+            _move.Text = _placement != null ? "结束移动" : post != null ? "移动立柱" : "移动所选";
             _autoCorners.Enabled = _active && _placement == null;
             _moveRow.Enabled = free && panel != null && !gate;
             _gate.Enabled = edit && panel != null && !gate;
@@ -1074,7 +1118,7 @@ namespace TxTools.FenceBuilder
             _delete.Visible = free && panels.Count > 0;
             _deleteUnusedPosts.Enabled = _active && _placement == null;
             _delete.Text = _selection.Count > 1 && panels.Count > 0 ? $"删除所选（{panels.Count}）" : gate ? "删除门" : "删除网片";
-            _offsetAxes.Enabled = _offsetValueRow.Enabled = edit && (_placement != null || panel != null || moveTogether);
+            _offsetAxes.Enabled = _offsetValueRow.Enabled = edit && (_placement != null || post != null || panel != null || moveTogether);
             UpdateOffsetHint();
             if (singleGate) _side.SecondSelected = panel.Data.HingeRight;
             _singleTool.Button.Text = singleGate ? "铰链位置" : "单开门";
@@ -1087,13 +1131,30 @@ namespace TxTools.FenceBuilder
             _markDouble.Checked = panel?.IsDoubleGate == true && panel.Data.MarkRed;
             if (edit && panel != null && !gate) ShowValue(_insertDistance, panel.GateWidth / 2);
             _postAdjustment = null;
-            if (free && single?.Post != null)
+            _postGround = null;
+            _postHeight = null;
+            if (edit && post != null)
             {
-                try { _postAdjustment = FencePlacement.ReadPostAdjustment(single.Post, _log); }
-                catch (Exception ex) { _log?.Invoke("[围栏编辑] 无法读取立柱两侧：" + ex.Message); }
+                try
+                {
+                    FencePanelEdit.TryPost(post, out _, out _postGround);
+                    _postHeight = FencePlacement.ReadPostHeight(post);
+                    if (free) _postAdjustment = FencePlacement.ReadPostAdjustment(post, _log);
+                }
+                catch (Exception ex) { _log?.Invoke("[围栏编辑] 无法读取立柱状态：" + ex.Message); }
+            }
+            _heightLabel.Text = _height.AccessibleName = post == null ? "网片高度（mm）" : "立柱高度（mm）";
+            if (edit && (_postHeight.HasValue || panel != null && !gate))
+            {
+                ShowValue(_height, _postHeight ?? panel.Data.Height);
+                _height.Text = _height.Value.ToString("F2", CultureInfo.CurrentCulture);
             }
             SetRow(_postRow, _postAdjustment != null);
-            if (_postAdjustment != null) ShowValue(_postWidth, _postAdjustment.A.GateWidth);
+            if (_postAdjustment != null)
+            {
+                _postWidthLabel.Text = $"A 侧净宽（{_postAdjustment.Coordinate} 较小，mm）";
+                ShowValue(_postWidth, _postAdjustment.A.GateWidth);
+            }
             ShowOtherPostWidth();
             _widthLabel.Text = gate ? (panel.IsDoubleGate ? "门净宽（mm）" : "门宽（mm）") : "网片宽度（mm）";
             _applyWidth.Text = multiple ? "统一改宽" : "应用宽度";
@@ -1110,22 +1171,24 @@ namespace TxTools.FenceBuilder
                 _width.Text = _width.Value.ToString("F2", CultureInfo.CurrentCulture);
             }
             RefreshWidthApply();
+            SetRow(_widthRow, panel != null || multiple);
             if (_selection.Count > 0 && !_selectionInModeling)
                 _status.Text = "已选围栏部件。请进入其所属资源的建模状态后编辑。";
             else if (panel != null)
             {
                 TxVector c = panel.Center;
                 string kind = panel.IsDoubleGate ? "双开门" : gate ? "单开门" : "网片";
-                _status.Text = $"{kind} · {minWidth:F2} × {panel.Data.Height:F0} mm" +
+                _status.Text = $"{kind} · {minWidth:F2} × {panel.Data.Height:F2} mm" +
                     (singleGate ? (panel.Data.HingeRight ? " · 末端铰链" : " · 首端铰链") : "") +
                     (gate ? (panel.Data.IsOpen ? " · 开门" : " · 关门") : "") +
                     $"\n底边中心 X {c.X:F2}   Y {c.Y:F2}   Z {c.Z:F2} mm";
             }
-            else if (single?.Post != null)
-                _status.Text = _postAdjustment == null
-                    ? $"已选立柱 {single.Post.Name}，可从柱中心续画。精确移动适用于连接两片同向普通网片的中间立柱。"
-                    : $"已选立柱 {single.Post.Name}\nA 侧（{_postAdjustment.Coordinate} 较小）{_postAdjustment.A.GateWidth:F2} mm" +
-                        $" · B 侧 {_postAdjustment.B.GateWidth:F2} mm";
+            else if (post != null)
+            {
+                _status.Text = $"立柱 · {post.Name}" + (_postHeight.HasValue ? $" · 高 {_postHeight.Value:F2} mm" : "");
+                if (_postGround != null)
+                    _status.Text += $"\n柱脚中心 X {_postGround.X:F2}   Y {_postGround.Y:F2}   Z {_postGround.Z:F2} mm";
+            }
             else if (_selection.Count == 0) _status.Text = _targetNeedsModeling
                 ? "点击上方【进入建模】，然后在视口点选要编辑的部件。"
                 : "点击【点选】，在当前工程拾取网片、门或立柱。";
@@ -1147,6 +1210,7 @@ namespace TxTools.FenceBuilder
                 tools.Add(_arrangeTool);
                 if (moveTogether) tools.Add(_doubleTool);
             }
+            if (panel != null && !gate || _postHeight.HasValue) tools.Add(_heightTool);
             if (panel != null && !panel.IsDoubleGate) tools.Add(_singleTool);
             if (panel != null && !gate) tools.Add(_insertTool);
             UpdateTools(tools, free);
@@ -1172,9 +1236,13 @@ namespace TxTools.FenceBuilder
 
         private void SelectTool(EditTool tool)
         {
+            ClearValuePreview();
             _selectedTool = ReferenceEquals(_selectedTool, tool) ? null : tool;
             ShowToolRows();
             if (_selectedTool == _doubleTool) RefreshDoublePlan();
+            if (_selectedTool == _doubleTool) QueueValuePreview(_doubleWidth);
+            else if (_selectedTool == _insertTool) QueueValuePreview(_insertDistance);
+            else if (_selectedTool == _arrangeTool) QueueValuePreview(_gap);
         }
 
         private void ShowToolRows()
@@ -1185,7 +1253,7 @@ namespace TxTools.FenceBuilder
                 if (tool.Button is FormUiKit.FlatColorButton button)
                     button.BorderColor = open ? FormUiKit.Theme.ClrAccent : FormUiKit.Theme.BtnBorder;
                 tool.Button.AccessibleDescription = open ? "已展开，按此收起" : "显示设置";
-                foreach (var row in tool.Rows) SetRow(row, open);
+                foreach (var row in tool.Rows) SetRow(row, open && (row != _heightAnchor.Parent || SelectedPost == null));
             }
         }
 
@@ -1226,7 +1294,7 @@ namespace TxTools.FenceBuilder
             {
                 var plan = new FenceDoubleGate(_selection.Select(pick => pick.Source), _log);
                 _convert.Enabled = _red.Enabled = _doubleWidth.Enabled = true;
-                if (_doubleSelection != selection || (double)_doubleWidth.Value > plan.MaxClearWidth)
+                if (_doubleSelection != selection)
                     ShowValue(_doubleWidth, plan.MaxClearWidth);
                 _doubleSelection = selection;
                 _status.Text = summary + $"\n可直接转为双开门 · 净宽上限 {plan.MaxClearWidth:F2} mm";
@@ -1242,27 +1310,37 @@ namespace TxTools.FenceBuilder
 
         private void StartPlacement(bool wholeRow)
         {
+            var post = SelectedPost;
             if (!_active || _closed || _editing || _placement != null || !CanEditSelection() ||
-                wholeRow && _selection.Count != 1 || _selection.Any(pick => pick.Panel == null)) return;
+                (wholeRow && (_selection.Count != 1 || post != null)) ||
+                (post == null && _selection.Any(pick => pick.Panel == null))) return;
             try
             {
                 EnsureDocument();
-                var panels = ReadPanels();
-                if (panels.Count > 1 && !CanMoveTogether(panels))
-                    throw new InvalidOperationException("请选择同一资源内的普通网片一起移动。");
-                var placement = new FencePlacement(_document, panels, wholeRow,
-                    message =>
-                    {
-                        _status.Text = (wholeRow ? "整排 · " : "") + message + "\n亮线移动 · 淡线联动";
-                        ClearHighlights();
-                        _movementHighlightDirty = true;
-                    }, NotifyEdited, _log);
+                void Status(string message)
+                {
+                    _status.Text = (wholeRow ? "整排 · " : "") + message +
+                        (post == null ? "\n亮线移动 · 淡线联动" : "\n淡线显示相连网片");
+                    ClearHighlights();
+                    _movementHighlightDirty = true;
+                }
+                FencePlacement placement;
+                if (post != null) placement = new FencePlacement(_document, post, Status, NotifyEdited, _log);
+                else
+                {
+                    var panels = ReadPanels();
+                    if (panels.Count > 1 && !CanMoveTogether(panels))
+                        throw new InvalidOperationException("请选择同一资源内的普通网片一起移动。");
+                    placement = new FencePlacement(_document, panels, wholeRow, Status, NotifyEdited, _log);
+                }
                 ClearHighlights();
+                ClearValuePreview();
                 _placement = placement;
+                placement.OffsetChanged += RefreshPlacementOffset;
                 ResetOffsetInputs();
                 PickFocus.SetSuspended(_pieces, true);
                 RefreshActions();
-                _placement.Show(_autoCorners.Checked ? _cornerStyle() : null, _trackReplacement);
+                _placement.Show(post == null && _autoCorners.Checked ? _cornerStyle() : null, _trackReplacement);
                 RefreshHighlights();
             }
             catch (Exception ex) { StopPlacement(); ActivatePicker(); ShowError(ex); }
@@ -1273,10 +1351,12 @@ namespace TxTools.FenceBuilder
             if (_placement == null) return;
             var placement = _placement;
             _placement = null;
+            placement.OffsetChanged -= RefreshPlacementOffset;
             try { placement.Dispose(); }
             catch (Exception ex) { _log?.Invoke("[围栏移动] 无法关闭操纵器：" + ex.Message); }
             if (_closed) return;
             ResetOffsetInputs();
+            ClearValuePreview();
             PickFocus.SetSuspended(_pieces, false);
             ReloadSelection();
         }
@@ -1315,6 +1395,12 @@ namespace TxTools.FenceBuilder
             {
                 changed = _placement?.SceneChanged() ?? _selection.Any(pick => !pick.Source.IsValid() ||
                     pick.Panel?.SceneBaselineChanged() == true);
+                if (!changed && _placement == null && _postHeight.HasValue && _postGround != null && SelectedPost is TxSolid post)
+                {
+                    changed = !FencePanelEdit.TryPost(post, out _, out TxVector ground) ||
+                        FencePanelEdit.Length(ground, _postGround) > 0.005 || Math.Abs(ground.Z - _postGround.Z) > 0.005 ||
+                        Math.Abs(FencePlacement.ReadPostHeight(post) - _postHeight.Value) > 0.005;
+                }
                 if (!changed && _postAdjustment != null)
                     changed = _postAdjustment.A.SceneBaselineChanged() || _postAdjustment.B.SceneBaselineChanged();
             }
@@ -1328,6 +1414,7 @@ namespace TxTools.FenceBuilder
 
         private void ReloadSceneBaseline()
         {
+            ClearValuePreview();
             if (_placement == null) ReloadSelection();
             else
             {
@@ -1351,6 +1438,7 @@ namespace TxTools.FenceBuilder
             _pickRevision++;
             _pendingPicks.Clear();
             ClearHighlights();
+            ClearValuePreview();
             Exception error = null;
             try
             {
@@ -1440,34 +1528,60 @@ namespace TxTools.FenceBuilder
         private void UpdateOffsetHint()
         {
             bool gate = OffsetGate;
-            _offsetAxes.Visible = _offsetYLabel.Visible = _offsetY.Visible = !gate;
-            _offsetNote.Visible = gate;
+            bool post = SelectedPost != null;
+            _offsetAxes.Visible = !gate && !post;
+            _offsetYLabel.Visible = _offsetY.Visible = !gate;
+            _offsetNote.Visible = gate || post;
+            _offsetNote.Text = post ? "世界 XY" : "正值朝末端";
             _offsetXLabel.Text = gate ? "沿围栏（mm）" : "X（mm）";
             _offsetX.AccessibleName = gate ? "沿围栏位移（mm）" : "X 位移（mm）";
-            _offsetAxes.AccessibleDescription = _offsetAxes.SecondSelected ? "正 X 朝末端，正 Y 朝左侧" : "相对当前位置的世界坐标位移";
+            string origin = _placement == null ? "相对当前位置" : "相对本次移动起点";
+            _offsetAxes.AccessibleDescription = _offsetAxes.SecondSelected
+                ? origin + "，正 X 朝末端，正 Y 朝左侧" : origin + "的世界坐标位移";
+            _offsetX.AccessibleDescription = _offsetY.AccessibleDescription = origin + "的位移（mm）";
+        }
+
+        private static void WriteOffset(EditNumber input, double value)
+        {
+            decimal displayed = (decimal)Math.Round(Math.Max((double)input.Minimum, Math.Min((double)input.Maximum, value)), 2);
+            input.Value = displayed;
+            string text = displayed.ToString("F2", CultureInfo.CurrentCulture);
+            if (input.Text != text) input.Text = text;
         }
 
         private void ResetOffsetInputs()
         {
-            _offsetX.Value = 0;
-            _offsetY.Value = 0;
-            _offsetX.Text = _offsetY.Text = 0m.ToString("F2", CultureInfo.CurrentCulture);
+            WriteOffset(_offsetX, 0);
+            WriteOffset(_offsetY, 0);
         }
 
-        private void SubmitOffset() =>
-            ApplyOffset((double)_offsetX.Value, OffsetGate ? 0 : (double)_offsetY.Value, _offsetAxes.SecondSelected, ResetOffsetInputs);
+        private void RefreshPlacementOffset()
+        {
+            if (_closed || _placement == null) return;
+            var offset = _placement.ReadOffset(_offsetAxes.SecondSelected);
+            WriteOffset(_offsetX, offset.X);
+            WriteOffset(_offsetY, offset.Y);
+            if (_previewInput == _offsetX || _previewInput == _offsetY) ClearValuePreview();
+            else InvalidateValuePreview();
+        }
+
+        private void SubmitOffset()
+        {
+            decimal y = 0;
+            if (!_offsetX.TryRead(out decimal x) || !OffsetGate && !_offsetY.TryRead(out y)) return;
+            ApplyOffset((double)x, (double)y, _offsetAxes.SecondSelected, ResetOffsetInputs);
+        }
 
         private void ApplyOffset(double x, double y, bool fenceAxes, Action applied = null)
         {
-            if (Math.Abs(x) < 0.005 && Math.Abs(y) < 0.005) return;
             var placement = _placement;
             if (placement != null)
             {
                 var input = _offsetY.ContainsFocus ? _offsetY : _offsetX;
                 try
                 {
-                    placement.Translate(x, y, fenceAxes);
-                    applied?.Invoke();
+                    placement.TranslateToOffset(x, y, fenceAxes);
+                    RefreshPlacementOffset();
                     if (ReferenceEquals(_placement, placement) && input.CanFocus)
                     {
                         input.Focus();
@@ -1476,16 +1590,27 @@ namespace TxTools.FenceBuilder
                 }
                 catch (Exception ex)
                 {
+                    ClearValuePreview();
                     if (placement.NeedsBaselineReload) ReloadSceneBaseline();
                     ShowError(ex);
                 }
                 return;
             }
+            if (Math.Abs(x) < 0.005 && Math.Abs(y) < 0.005) return;
 
+            var post = SelectedPost;
             bool gate = OffsetGate;
             double movedX = 0, movedY = 0;
-            Run(gate ? "精确移动门" : "精确移动围栏", () =>
+            Run(post != null ? "精确移动立柱" : gate ? "精确移动门" : "精确移动围栏", () =>
             {
+                if (post != null)
+                {
+                    var delta = FencePlacement.MovePostBy(_document, post, new TxVector(x, y, 0), _log);
+                    movedX = delta.X;
+                    movedY = delta.Y;
+                    NotifyEdited(null);
+                    return;
+                }
                 var panels = ReadPanels();
                 var first = panels[0];
                 var before = first.Center;
@@ -1530,11 +1655,33 @@ namespace TxTools.FenceBuilder
             });
         }
 
+        private void ApplyHeight()
+        {
+            if (_placement != null || _selection.Count != 1 || !_height.TryRead(out decimal target)) return;
+            double applied = 0;
+            if (SelectedPost is TxSolid post)
+            {
+                Run("调整立柱高度", () =>
+                {
+                    applied = FencePlacement.ResizePostHeight(post, (double)target, _log);
+                    NotifyEdited(null);
+                }, () => $"立柱高度 {applied:F2} mm");
+                return;
+            }
+            if (_selection[0].Panel?.Data.IsGate != false) return;
+            bool keepTop = !_heightAnchor.SecondSelected;
+            EditSingle("调整网片高度", panel => applied = FencePlacement.ResizePanelHeight(panel, (double)target, keepTop, _log),
+                () => $"{(keepTop ? "固定顶端" : "固定底端")}，网片高度 {applied:F2} mm");
+        }
+
         private void Align(FenceArrangementAxis direction)
         {
             _axis.SecondSelected = direction == FenceArrangementAxis.Y;
             Arrange(direction, null, FenceSpacingBasis.Centers);
         }
+
+        private FenceArrangementAxis SpacingAxis => _axis.SecondSelected ? FenceArrangementAxis.Y : FenceArrangementAxis.X;
+        private FenceSpacingBasis SpacingBasis => _spacingBasis.SecondSelected ? FenceSpacingBasis.OutsideEdges : FenceSpacingBasis.Centers;
 
         private void Arrange(FenceArrangementAxis direction, double? gap, FenceSpacingBasis basis)
         {
@@ -1556,7 +1703,8 @@ namespace TxTools.FenceBuilder
 
         private void ConvertDouble()
         {
-            double width = (double)_doubleWidth.Value;
+            if (!_doubleWidth.TryRead(out decimal target)) return;
+            double width = (double)target;
             bool red = _red.Checked;
             Run("转换双开门", () =>
             {
@@ -1576,7 +1724,8 @@ namespace TxTools.FenceBuilder
             if (targets.Count == 0) return;
             string description = DescribePanels(targets.Select(pick => pick.Panel).ToList());
             bool removeUnusedPosts = _deleteUnusedPosts.Checked;
-            string supports = removeUnusedPosts ? "确认失去全部连接的立柱和底板会一并删除。" : "立柱及底板将保留。";
+            string supports = removeUnusedPosts ? "失去全部连接的立柱和底板会一并删除。" :
+                targets.Count > 1 ? "失去全部连接的共用中间立柱和底板会一并删除。" : "两端立柱及底板将保留。";
             if ((_selection.Count > 1 || removeUnusedPosts) && MessageBox.Show(this,
                 $"将删除{description}。{supports}\n可在 PS 中按 Ctrl+Z 撤销本次删除。",
                 "删除所选围栏", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
@@ -1591,8 +1740,8 @@ namespace TxTools.FenceBuilder
 
         private void InsertPost()
         {
-            if (_selection.Count != 1 || _selection[0].Panel?.Data.IsGate != false) return;
-            double distance = (double)_insertDistance.Value;
+            if (_selection.Count != 1 || _selection[0].Panel?.Data.IsGate != false || !_insertDistance.TryRead(out decimal target)) return;
+            double distance = (double)target;
             Run("插入立柱并拆分网片", () =>
             {
                 var panel = FencePanelEdit.Resolve(_selection[0].Source);
@@ -1606,13 +1755,12 @@ namespace TxTools.FenceBuilder
         private void MovePost()
         {
             var post = _postAdjustment?.Post;
-            if (post == null) return;
-            double width = (double)_postWidth.Value;
+            if (post == null || !_postWidth.TryRead(out decimal target)) return;
             Run("移动立柱并调整两侧净宽", () =>
             {
                 var edit = FencePlacement.ReadPostAdjustment(post, _log);
                 if (edit == null) throw new InvalidOperationException("此立柱当前未连接两片同向普通网片，请重新拾取。");
-                FencePlacement.MovePostToWidth(_document, edit, width, _log);
+                FencePlacement.MovePostToWidth(_document, edit, (double)target, _log);
                 NotifyEdited(edit.A);
                 NotifyEdited(edit.B);
             });
@@ -1623,8 +1771,9 @@ namespace TxTools.FenceBuilder
             bool enabled = _postAdjustment != null;
             if (enabled)
             {
-                double other = _postAdjustment.A.GateWidth + _postAdjustment.B.GateWidth - (double)_postWidth.Value;
-                _postOtherWidth.Text = other > 0 ? $"B 侧将为 {other:F2} mm" : "B 侧宽度不足";
+                double other = _postWidth.TryRead(out decimal target)
+                    ? _postAdjustment.A.GateWidth + _postAdjustment.B.GateWidth - (double)target : double.NaN;
+                _postOtherWidth.Text = double.IsNaN(other) ? "" : other > 0 ? $"B 侧将为 {other:F2} mm" : "B 侧宽度不足";
             }
             _postOtherWidth.Visible = enabled;
         }
@@ -1639,6 +1788,134 @@ namespace TxTools.FenceBuilder
                 _beginFromPost(_selection[0].Post);
             }
             catch (Exception ex) { ShowError(ex); }
+        }
+
+        private void QueueValuePreview(EditNumber input)
+        {
+            if (!_active || _closed || _editing || !input.Visible || !input.Enabled) return;
+            _previewInput = input;
+            _valuePreviewDirty = true;
+        }
+
+        private void InvalidateValuePreview()
+        {
+            if (_previewInput != null) _valuePreviewDirty = true;
+        }
+
+        private bool ClearValuePreview()
+        {
+            bool pending = _previewInput != null;
+            _previewInput = null;
+            _valuePreviewDirty = false;
+            ResetPreviewError();
+            RemoveValuePreview();
+            return pending;
+        }
+
+        private void RemoveValuePreview()
+        {
+            if (_valuePreview != null)
+            {
+                try { if (_valuePreview.IsValid()) _valuePreview.Delete(); }
+                catch (Exception ex) { _log?.Invoke("[围栏预览] 无法清理：" + ex.Message); }
+                finally { _valuePreview = null; }
+            }
+        }
+
+        private void ResetPreviewError()
+        {
+            if (_previewError != null && _status.Text == _previewError) _status.Text = _statusBeforePreviewError;
+            _previewError = _statusBeforePreviewError = null;
+        }
+
+        private void RefreshValuePreview()
+        {
+            _valuePreviewDirty = false;
+            ResetPreviewError();
+            var input = _previewInput;
+            if (!_active || !CurrentDocument() || !_selectionInModeling ||
+                input?.Visible != true || !input.Enabled || !input.TryRead(out decimal value))
+            {
+                ClearValuePreview();
+                return;
+            }
+
+            try
+            {
+                if (_valuePreview?.IsValid() != true)
+                    _valuePreview = _document.PhysicalRoot.CreateManipulator(
+                        new TxManipulatorCreationData("围栏数值预览", new TxTransformation()));
+                _valuePreview.RemoveAllElements();
+                var preview = new FenceViewport.EditPreview(_valuePreview);
+                DrawValuePreview(input, (double)value, preview);
+                if (preview.HasElements) _valuePreview.Display();
+                else RemoveValuePreview();
+                TxApplication.ViewersManager.GraphicViewer?.Refresh();
+            }
+            catch (Exception ex)
+            {
+                ClearValuePreview();
+                if (ex is InvalidOperationException)
+                {
+                    _previewInput = input;
+                    _statusBeforePreviewError = _status.Text;
+                    _status.Text = _previewError = "预览：" + ex.Message;
+                }
+                else _log?.Invoke("[围栏预览] " + ex.Message);
+            }
+        }
+
+        private void DrawValuePreview(EditNumber input, double value, FenceViewport.EditPreview preview)
+        {
+            if (input == _offsetX || input == _offsetY)
+            {
+                decimal y = 0;
+                if (!_offsetX.TryRead(out decimal x) || !OffsetGate && !_offsetY.TryRead(out y)) return;
+                bool fenceAxes = _offsetAxes.SecondSelected;
+                if (_placement != null)
+                    _placement.PreviewOffset((double)x, (double)y, fenceAxes, preview);
+                else if (x != 0 || y != 0)
+                {
+                    if (SelectedPost is TxSolid post)
+                        FencePlacement.MovePostBy(_document, post, new TxVector((double)x, (double)y, 0), null, preview);
+                    else
+                    {
+                        var panels = ReadPanels();
+                        if (OffsetGate) FencePlacement.MoveGateAlongFence(_document, panels[0], (double)x, null, preview);
+                        else FencePlacement.MoveBy(_document, panels, FencePlacement.TranslationVector(panels[0], (double)x, (double)y, fenceAxes),
+                            null, _autoCorners.Checked ? _cornerStyle() : null, preview: preview);
+                    }
+                }
+                return;
+            }
+            if (_placement != null && input != _width) return;
+            if (input == _height && SelectedPost is TxSolid heightPost)
+            {
+                FencePlacement.ResizePostHeight(heightPost, value, null, preview);
+                return;
+            }
+            if (input == _postWidth)
+            {
+                if (_postAdjustment != null) FencePlacement.MovePostToWidth(_document, _postAdjustment, value, null, preview);
+                return;
+            }
+            if (input == _doubleWidth)
+            {
+                new FenceDoubleGate(_selection.Select(pick => pick.Source), null).Preview(value, _red.Checked, preview);
+                return;
+            }
+
+            var selected = ReadPanels();
+            if (input == _height)
+                FencePlacement.ResizePanelHeight(selected[0], value, !_heightAnchor.SecondSelected, null, preview);
+            else if (input == _width && selected.Count == 1 && selected[0].Data.IsGate)
+                FencePlacement.ResizeGate(_document, selected[0], value, null, preview);
+            else if (input == _width)
+                FencePlacement.SetPanelWidths(_document, selected, value, null, preview);
+            else if (input == _gap)
+                FencePlacement.ArrangePanels(_document, selected, SpacingAxis, value, SpacingBasis, null, preview);
+            else if (input == _insertDistance)
+                FencePlacement.InsertPost(selected[0], value, _cornerStyle(), null, null, preview);
         }
 
         private void ClearHighlights()
@@ -1674,14 +1951,13 @@ namespace TxTools.FenceBuilder
             {
                 try
                 {
-                    double? insert = _insertDistance.ContainsFocus && _insertRow.Visible ? (double?)_insertDistance.Value : null;
                     bool? hingeAtEnd = null;
                     if (_selection.Count == 1 && !pick.Panel.IsDoubleGate)
                     {
                         if (_side.ContainsFocus && _sideRow.Visible) hingeAtEnd = _side.SecondSelected;
                         else if (pick.Panel.Data.IsGate) hingeAtEnd = pick.Panel.Data.HingeRight;
                     }
-                    _highlights.Add(pick.Panel.Highlight(_document.PhysicalRoot, insert, hingeAtEnd));
+                    _highlights.Add(pick.Panel.Highlight(_document.PhysicalRoot, hingeAtEnd: hingeAtEnd));
                 }
                 catch (Exception ex) { _log?.Invoke("[围栏编辑] 选片轮廓不可用：" + ex.Message); }
             }

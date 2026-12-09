@@ -249,7 +249,7 @@ namespace TxTools.CatiaPartTree.Conversion
                     scene = new SourceMeshScene { name = name, sourceFile = source, sourceSha256 = digest, shapes = new[] { mesh } };
                 }
                 else if (objFile != null) scene = ObjScene(objFile, args[0], args[2]);
-                else if (meshFile == null) scene = SourceMeshScene.ReadPart(args[0]);
+                else if (meshFile == null) scene = ReadPartWithWarning(args[0]);
                 else
                 {
                     if (SourceDigest.Hash(args[0]) != args[2]) throw new IOException("所选 CATPart 自读取后已变化，请重新读取来源。");
@@ -260,7 +260,8 @@ namespace TxTools.CatiaPartTree.Conversion
                     string name = Path.GetFileNameWithoutExtension(args[0]);
                     try
                     {
-                        var mesh = NativeCadReader.Mesh(data, name, "source/1", args[0], args[2]);
+                        var mesh = NativeCadReader.Mesh(data, name, "source/1", args[0], args[2], out string warning);
+                        if (warning != null) Console.WriteLine("JT-WARNING " + warning);
                         mesh = NativeCadReader.RemoveCollapsedFlaps(mesh);
                         scene = new SourceMeshScene { name = name, sourceFile = args[0], sourceSha256 = args[2], shapes = new[] { mesh } };
                         Console.WriteLine("native-tessellation triangles=" + mesh.triangles.Length);
@@ -268,7 +269,7 @@ namespace TxTools.CatiaPartTree.Conversion
                     catch (Exception error) when (error is InvalidDataException || error is NotSupportedException)
                     {
                         Console.Error.WriteLine("重新细分网格暂不支持，已使用文档内嵌网格：" + error.Message);
-                        scene = SourceMeshScene.ReadPart(args[0]);
+                        scene = ReadPartWithWarning(args[0]);
                     }
                 }
                 long readMs = phase.ElapsedMilliseconds;
@@ -276,11 +277,18 @@ namespace TxTools.CatiaPartTree.Conversion
                 if (dumpMesh != null) { DumpMesh(scene, dumpMesh); return 0; }
                 if (targetKb > 0 && simplify == 0) simplify = TuneToSize(scene, args[1], targetKb);
                 phase.Restart();
-                if (simplify > 0) scene.shapes = SimplifyAll(scene.shapes, simplify);
-                else if (quality) scene.shapes = scene.shapes.Select(shape => MeshSimplify.Optimize(shape)).ToArray();
+                var original = scene.shapes;
+                if (simplify > 0) SetOutputMeshes(scene, SimplifyAll(original, simplify));
+                else if (quality) SetOutputMeshes(scene, original.Select(OptimizeForExport).ToArray());
                 long simplifyMs = phase.ElapsedMilliseconds;
                 phase.Restart();
-                Jt8Writer.Write(scene, args[1]);
+                try { Jt8Writer.Write(scene, args[1]); }
+                catch (InvalidDataException ex) when (quality && !original.SequenceEqual(scene.shapes))
+                {
+                    Console.WriteLine("JT-WARNING 减面结果无法写入 JT，已使用原始网格重试：" + ex.Message);
+                    SetOutputMeshes(scene, original);
+                    Jt8Writer.Write(scene, args[1]);
+                }
                 long writeMs = phase.ElapsedMilliseconds;
                 Console.WriteLine("timing ms[read=" + readMs + " simplify=" + simplifyMs + " write=" + writeMs + " total=" + (readMs + simplifyMs + writeMs) + "]");
                 Console.WriteLine("simplify-profile " + MeshSimplify.Profile());
@@ -297,8 +305,43 @@ namespace TxTools.CatiaPartTree.Conversion
             byte[] graph = NativeCadReader.CgrSceneGraph(data);
             if (graph.Length > 0 && graph[0] == 0x62)
                 return Cfv3MeshReader.ReadCompactCgr(graph, name, source, digest, out warning);
-            warning = null;
-            return NativeCadReader.MeshFromGraph(graph, name, "source/1", source, digest);
+            return NativeCadReader.MeshFromGraph(graph, name, "source/1", source, digest, out warning);
+        }
+
+        private static SourceMeshScene ReadPartWithWarning(string path)
+        {
+            var scene = SourceMeshScene.ReadPart(path, out string warning);
+            if (warning != null) Console.WriteLine("JT-WARNING " + Path.GetFileName(path) + "：" + warning);
+            return scene;
+        }
+
+        private static MeshShape OptimizeForExport(MeshShape source)
+        {
+            try
+            {
+                var optimized = MeshSimplify.Optimize(source);
+                if (optimized == null) throw new InvalidDataException("减面未生成网格。");
+                optimized.Validate();
+                return optimized;
+            }
+            catch (Exception error) when (error is InvalidDataException || error is NotSupportedException ||
+                                          error is InvalidOperationException || error is ArithmeticException)
+            {
+                Console.WriteLine("JT-WARNING " + source.name + "减面失败，已使用原始网格：" + error.Message);
+                return source;
+            }
+        }
+
+        private static void SetOutputMeshes(SourceMeshScene scene, MeshShape[] meshes)
+        {
+            if (scene.partShapes != null || scene.definitions != null)
+            {
+                var byId = meshes.ToDictionary(mesh => mesh.instanceId, StringComparer.Ordinal);
+                var groups = scene.definitions ?? scene.partShapes;
+                for (int i = 0; i < groups.Length; i++)
+                    groups[i] = groups[i].Select(mesh => byId[mesh.instanceId]).ToArray();
+            }
+            scene.shapes = meshes;
         }
 
         private static SourceMeshScene ReadAssembly(string manifest, string source, string digest, bool skipHidden)
@@ -339,6 +382,7 @@ namespace TxTools.CatiaPartTree.Conversion
             var shapes = new List<MeshShape>();
             string warningPrefix = step ? "STEP-WARNING " : threeDXml ? "3DXML-WARNING " : "JT-WARNING ";
             long removed = 0;
+            int skippedDefinition = -1;
             for (int recordIndex = 0; recordIndex < records.Length; recordIndex++)
             {
                 var record = records[recordIndex];
@@ -348,9 +392,8 @@ namespace TxTools.CatiaPartTree.Conversion
                     MeshShape[] meshes;
                     if (nativeProduct)
                     {
-                        meshes = SourceMeshScene.ReadPart(path).shapes;
-                        if (meshes.Length != 0 && meshes[0].sourceSha256 != record.Digest)
-                            throw new IOException("CATPart 文件与装配索引不一致：" + path);
+                        meshes = ReadNativeDefinition(record, out string nativeIssue);
+                        if (nativeIssue != null) skippedRepresentations.Add(path, (name, 0, nativeIssue));
                     }
                     else if (step)
                     {
@@ -392,6 +435,16 @@ namespace TxTools.CatiaPartTree.Conversion
                 }
                 if (skippedRepresentations.TryGetValue(path, out var skipped))
                     skippedRepresentations[path] = (skipped.Name, skipped.Count + 1, skipped.Reason);
+                else if (nativeProduct && definitions[definition][0].sourceSha256 != record.Digest)
+                {
+                    Console.WriteLine(warningPrefix + "已跳过 " + name + "（1 个实例）：CATPart 摘要与装配索引不一致。");
+                    if (skippedDefinition < 0)
+                    {
+                        skippedDefinition = definitions.Count;
+                        definitions.Add(Array.Empty<MeshShape>());
+                    }
+                    definition = skippedDefinition;
+                }
                 instances[recordIndex] = new AssemblyInstance { Definition = definition, Name = name, Frame = record.Frame };
             }
             if (SourceDigest.Hash(source) != digest) throw new IOException("装配源文件在转换期间发生变化。");
@@ -424,7 +477,10 @@ namespace TxTools.CatiaPartTree.Conversion
                 if (!definitions.TryGetValue(path, out var meshes))
                 {
                     if (nativeProduct)
-                        meshes = SourceMeshScene.ReadPart(path).shapes;
+                    {
+                        meshes = ReadNativeDefinition(record, out string nativeIssue);
+                        if (nativeIssue != null) skippedRepresentations.Add(path, (name, 0, nativeIssue));
+                    }
                     else if (step)
                     {
                         meshes = ReadStepDefinition(path, name, source, digest, out string stepIssue, out int skippedFaces);
@@ -458,7 +514,11 @@ namespace TxTools.CatiaPartTree.Conversion
                     continue;
                 }
                 if (nativeProduct && meshes[0].sourceSha256 != partDigest)
-                    throw new IOException("CATPart 文件与装配索引不一致：" + path);
+                {
+                    Console.WriteLine(warningPrefix + "已跳过 " + name + "（1 个实例）：CATPart 摘要与装配索引不一致。");
+                    partShapes.Add(Array.Empty<MeshShape>());
+                    continue;
+                }
                 var transform = new Frame12(record.Frame);
                 foreach (var mesh in meshes)
                 {
@@ -484,6 +544,25 @@ namespace TxTools.CatiaPartTree.Conversion
             if (removed != 0) Console.WriteLine(warningPrefix + "已清理 " + removed + " 个在装配坐标或 JT 精度下退化的三角面。");
             return new SourceMeshScene { name = Path.GetFileNameWithoutExtension(source), sourceFile = source,
                 sourceSha256 = digest, shapes = shapes.ToArray(), structure = structure.Root, partShapes = partShapes.ToArray() };
+        }
+
+        private static MeshShape[] ReadNativeDefinition(AssemblyPartRecord record, out string issue)
+        {
+            issue = null;
+            try
+            {
+                var scene = ReadPartWithWarning(record.GeometryPath);
+                if (scene.sourceSha256 != record.Digest)
+                    throw new IOException("CATPart 文件与装配索引不一致：" + record.GeometryPath);
+                return scene.shapes;
+            }
+            catch (Exception error) when (error is IOException || error is UnauthorizedAccessException ||
+                error is InvalidDataException || error is NotSupportedException || error is InvalidOperationException ||
+                error is OverflowException)
+            {
+                issue = error.Message.Replace('\r', ' ').Replace('\n', ' ');
+                return Array.Empty<MeshShape>();
+            }
         }
 
         private static MeshShape[] ReadStepDefinition(string path, string name, string source, string digest,
@@ -512,8 +591,7 @@ namespace TxTools.CatiaPartTree.Conversion
             string magic = Encoding.ASCII.GetString(header);
             if (magic == "V5_CFV2\0" || magic == "V5_CFV3\0")
                 return new[] { ReadCgr(File.ReadAllBytes(path), name, source, digest, out warning) };
-            warning = null;
-            return ThreeDRepMeshReader.Read(path, name, source, digest, skipHidden);
+            return ThreeDRepMeshReader.Read(path, name, source, digest, skipHidden, out warning);
         }
     }
 
@@ -531,7 +609,7 @@ namespace TxTools.CatiaPartTree.Conversion
             return value == "false" || value == "0";
         }
 
-        internal static MeshShape[] Read(string path, string name, string source, string digest, bool skipHidden)
+        internal static MeshShape[] Read(string path, string name, string source, string digest, bool skipHidden, out string warning)
         {
             XDocument document;
             using (var reader = XmlReader.Create(path, new XmlReaderSettings
@@ -540,6 +618,7 @@ namespace TxTools.CatiaPartTree.Conversion
             }))
                 document = XDocument.Load(reader);
             var result = new List<MeshShape>();
+            long skippedFaces = 0;
             var ns = document.Root.Name.Namespace;
             foreach (var representation in document.Descendants(ns + "Rep"))
             {
@@ -548,8 +627,8 @@ namespace TxTools.CatiaPartTree.Conversion
                 var buffer = representation.Element(ns + "VertexBuffer");
                 var points = Vectors((string)buffer?.Element(ns + "Positions"));
                 var normals = Vectors((string)buffer?.Element(ns + "Normals"));
-                if (points.Length == 0 || (normals.Length != 0 && normals.Length != points.Length))
-                    throw new InvalidDataException("3DXML 顶点缓冲区无效：" + name);
+                if (points.Length == 0) continue;
+                if (normals.Length != points.Length) normals = null;
                 var triangles = new List<int[]>();
                 var colors = new List<byte[]>();
                 var repColor = Color(representation) ?? DefaultColor;
@@ -559,8 +638,8 @@ namespace TxTools.CatiaPartTree.Conversion
                     var color = Color(face) ?? repColor;
                     int start = triangles.Count;
                     var indices = Indices((string)face.Attribute("triangles"));
-                    if (indices.Length % 3 != 0) throw new InvalidDataException("3DXML 三角形索引数无效。");
-                    for (int i = 0; i < indices.Length; i += 3)
+                    if (indices.Length % 3 != 0) skippedFaces++;
+                    for (int i = 0; i + 2 < indices.Length; i += 3)
                         triangles.Add(new[] { indices[i], indices[i + 1], indices[i + 2] });
                     AddStrips(triangles, (string)face.Attribute("strips"), false);
                     AddStrips(triangles, (string)face.Attribute("fans"), true);
@@ -571,14 +650,19 @@ namespace TxTools.CatiaPartTree.Conversion
                 {
                     name = name, instanceId = "rep/" + (result.Count + 1), sourceFile = source, sourceSha256 = digest,
                     vertices = points, triangles = triangles.ToArray(), rgb = colors.ToArray(),
-                    normals = normals.Length == 0 ? null : normals, nativeNormalBindings = normals.Length != 0
+                    normals = normals, nativeNormalBindings = normals != null && normals.All(value => value != null)
                 };
+                mesh = mesh.KeepUsableFaces(out int removed);
+                skippedFaces += removed;
+                if (mesh == null) continue;
                 mesh.Validate();
                 if (mesh.normals == null) mesh.Smooth();
+                else mesh.FillMissingNormals();
                 result.Add(mesh);
             }
             if (result.Count == 0) throw new NotSupportedException((skipHidden ? "3DXML 表示没有可导入的可见三角面：" :
                 "3DXML 表示没有可导入的三角面：") + name);
+            warning = skippedFaces == 0 ? null : "已跳过 " + skippedFaces + " 个不可用的三角面，保留其余面。";
             return result.ToArray();
         }
 
@@ -599,23 +683,23 @@ namespace TxTools.CatiaPartTree.Conversion
         }
 
         private static int[] Indices(string text) => (text ?? "").Split(Separators, StringSplitOptions.RemoveEmptyEntries)
-            .Select(value => int.Parse(value, NumberStyles.None, CultureInfo.InvariantCulture)).ToArray();
+            .Select(value => int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out int index) ? index : -1).ToArray();
 
         private static double[][] Vectors(string text)
         {
             var coordinates = (text ?? "").Split(Separators, StringSplitOptions.RemoveEmptyEntries);
-            if (coordinates.Length % 3 != 0) throw new InvalidDataException("3DXML 向量分量数无效。");
             var vectors = new double[coordinates.Length / 3][];
             for (int i = 0; i < vectors.Length; i++)
-                vectors[i] = new[] { Number(coordinates[3 * i]), Number(coordinates[3 * i + 1]), Number(coordinates[3 * i + 2]) };
+            {
+                var vector = new[] { Number(coordinates[3 * i]), Number(coordinates[3 * i + 1]), Number(coordinates[3 * i + 2]) };
+                if (MeshShape.IsFiniteVector(vector)) vectors[i] = vector;
+            }
             return vectors;
         }
 
         private static double Number(string text)
         {
-            double value = double.Parse(text, NumberStyles.Float, CultureInfo.InvariantCulture);
-            if (double.IsNaN(value) || double.IsInfinity(value)) throw new InvalidDataException("3DXML 数值无效。");
-            return value;
+            return double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out double value) ? value : double.NaN;
         }
 
         private static byte[] Color(XElement owner)
@@ -623,8 +707,9 @@ namespace TxTools.CatiaPartTree.Conversion
             var ns = owner.Name.Namespace;
             var color = owner.Element(ns + "SurfaceAttributes")?.Element(ns + "Color");
             if (color == null) return null;
-            return new[] { "red", "green", "blue" }.Select(channel =>
-                (byte)Math.Round(255 * Math.Max(0, Math.Min(1, Number((string)color.Attribute(channel)))))).ToArray();
+            var channels = new[] { "red", "green", "blue" }.Select(channel => Number((string)color.Attribute(channel))).ToArray();
+            return MeshShape.IsFiniteVector(channels) ? channels.Select(value =>
+                (byte)Math.Round(255 * Math.Max(0, Math.Min(1, value)))).ToArray() : null;
         }
     }
 }

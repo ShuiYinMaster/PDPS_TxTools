@@ -6,7 +6,7 @@ Create X-type weld-gun links, joints, poses and drive relationships through a Pr
 
 ## 命令
 
-- `.快速创建 / X枪运动学`
+- `X 枪运动学`
 
 ## 向导流程
 

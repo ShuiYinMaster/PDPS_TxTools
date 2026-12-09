@@ -8,9 +8,9 @@ namespace TxTools.WeldPointImporter
     {
         private static WeldPointImporterForm _form;
 
-        public override string Name => "焊点提取与创建";
+        public override string Name => "焊点导入";
         public override string Category => "TxTools";
-        public override string Description => "从 CATIA 或文件提取点位，预览和筛查重复点，在当前工程按世界坐标创建焊点。";
+        public override string Description => "从 CATIA 或文件提取点位，在当前工程按世界坐标创建焊点，或从 CATIA 直线与曲线创建连续特征。";
         public override string Bitmap => "image.Small.WeldPointImporter.bmp";
         public override string LargeBitmap => "image.WeldPointImporter.png";
 

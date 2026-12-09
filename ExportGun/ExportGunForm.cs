@@ -446,7 +446,7 @@ namespace TxTools.ExportGun
             // AutoScaleDimensions 在 None 下被忽略，保留无害。
             AutoScaleDimensions = new SizeF(96F, 96F);
             AutoScaleMode = AutoScaleMode.None;
-            Text = "导出插枪 / 点云到 CATIA";
+            Text = "插枪与焊点导出";
             Size = DesignSize;
             MinimumSize = new Size(760, 600);
             StartPosition = FormStartPosition.CenterScreen;

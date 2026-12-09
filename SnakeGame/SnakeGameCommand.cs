@@ -23,7 +23,7 @@ namespace TxTools.SnakeGame
 
         public override string Name
         {
-            get { return ".贪吃蛇小游戏"; }
+            get { return "贪吃蛇"; }
         }
 
         public override string Description

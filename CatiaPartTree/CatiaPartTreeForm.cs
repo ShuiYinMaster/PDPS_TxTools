@@ -34,6 +34,7 @@ namespace TxTools.CatiaPartTree
         private readonly CheckBox _hierarchyFolder = new CheckBox { Text = "按层级建文件夹", Checked = false, AutoSize = true, Anchor = AnchorStyles.Left };
         private readonly CheckBox _noReduction = new CheckBox { Text = "不减面", Checked = true, AutoSize = true, Anchor = AnchorStyles.Left };
         private readonly CheckBox _skipHidden = FormUiKit.MkCheckBox("跳过隐藏几何体（3DXML / STEP）", true);
+        private readonly CheckBox _useModelName = FormUiKit.MkCheckBox("使用模型默认实例名称", true);
         private readonly Label _rightLegend = WorkflowUi.Label("复合零件：新建容器；零件：导入实例");
         private readonly ToolTip _tips = new ToolTip { AutoPopDelay = 15000, ShowAlways = true };
         private ImageList _treeImages;
@@ -63,7 +64,7 @@ namespace TxTools.CatiaPartTree
 
         public CatiaPartTreeForm(SynchronizationContext context)
         {
-            FormUiKit.InitStandardForm(this, "零件树整理 · CATIA 转换与导入", _design, new Size(650, 680), sizable: true);
+            FormUiKit.InitStandardForm(this, "零件导入", _design, new Size(650, 680), sizable: true);
             SemiModal = false; FormBorderStyle = FormBorderStyle.Sizable;
             _document = TxApplication.ActiveDocument; _generation = SceneUndoScope.DocumentGeneration;
             _sourceKind.Items.AddRange(new object[] { "CATIA 当前文档", "PS 零件分支", "3DXML 文件", "CATProduct 文件", "STEP 文件" });
@@ -100,15 +101,17 @@ namespace TxTools.CatiaPartTree
             location.Controls.Add(WorkflowUi.Label("COJT 保存至"), 0, 0); location.Controls.Add(_modelFolder, 1, 0);
             _browseDestination = WorkflowUi.Button(location, "浏览…", BrowseDestination);
             location.SetCellPosition(_browseDestination, new TableLayoutPanelCellPosition(2, 0));
-            var saveOptions = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, WrapContents = false, Margin = Padding.Empty, Padding = new Padding(0, 3, 0, 0) };
+            var saveOptions = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, Margin = Padding.Empty, Padding = new Padding(0, 3, 0, 0) };
             saveOptions.Controls.Add(_documentFolder); saveOptions.Controls.Add(_hierarchyFolder); saveOptions.Controls.Add(_noReduction);
             saveOptions.Controls.Add(_skipHidden);
+            saveOptions.Controls.Add(_useModelName);
             location.Controls.Add(saveOptions, 0, 1); location.SetColumnSpan(saveOptions, 3);
             _modelLocation = location;
             _tips.SetToolTip(_modelFolder, "模型文件的基准保存文件夹，必须在当前 PS 系统库内。默认模糊匹配库内的 product 文件夹；勾选下方选项时再按 CATIA 文档名建立子文件夹。");
             _tips.SetToolTip(_documentFolder, "勾选后在保存文件夹下按来源文件名建立子文件夹；取消则 COJT 直接保存到所选文件夹。");
             _tips.SetToolTip(_hierarchyFolder, "勾选后按本次导入创建的复合零件层级建立子文件夹，COJT 放在所属复合零件的文件夹中；默认不勾选，全部平铺在保存文件夹下。");
             _tips.SetToolTip(_noReduction, "保留来源网格或 STEP 细分后的三角面。取消勾选可按几何与光照误差自动减面。");
+            _tips.SetToolTip(_useModelName, "默认由模型提供实例名称。手工修改过的目标名称仍会应用。取消勾选后统一使用预览名称。");
             var settings = WorkflowUi.Bar(); settings.Controls.Add(WorkflowUi.Label("整理")); settings.Controls.Add(_mode); _settings = settings;
             settings.Dock = DockStyle.None; settings.Margin = Padding.Empty; settings.Padding = Padding.Empty; origin.Controls.Add(settings);
             var leftTools = WorkflowUi.Bar();
@@ -629,7 +632,7 @@ namespace TxTools.CatiaPartTree
                         return;
                     }
                     _import.CreateTree();
-                    _import.Import(message => _issues.AppendText(Environment.NewLine + message));
+                    _import.Import(message => _issues.AppendText(Environment.NewLine + message), _useModelName.Checked);
                     _finished = true;
                     _status.Text = _import.Warnings.Count == 0 ? "转换格式并导入完成。" : "转换格式并导入完成，请查看日志中的待核对项。";
                     _issues.Text = _import.ImportSummary + Environment.NewLine + "模型保存在：" + _import.OutputDirectory;
@@ -670,6 +673,7 @@ namespace TxTools.CatiaPartTree
             _modelFolder.Enabled = _browseDestination.Enabled = _documentFolder.Enabled = _hierarchyFolder.Enabled = edit;
             _noReduction.Enabled = !_busy && !_finished;
             _skipHidden.Enabled = edit && IsCatia;
+            _useModelName.Enabled = !_busy && !_finished && IsCatia;
             _check.Enabled = !_busy && !_finished && _source != null;
             bool ready = !_busy && !_stale && !_finished;
             bool catiaReady = ready && IsCatia && _import != null &&

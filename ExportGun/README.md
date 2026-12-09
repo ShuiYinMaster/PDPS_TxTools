@@ -6,7 +6,7 @@ Export weld guns and weld-point clouds from Process Simulate to CATIA, with TCP 
 
 ## 命令
 
-- `.导插枪`
+- `插枪与焊点导出`
 
 ## 功能
 
@@ -18,7 +18,7 @@ Export weld guns and weld-point clouds from Process Simulate to CATIA, with TCP 
 
 ## 基本用法
 
-1. 启动 `.导插枪`。
+1. 启动 `插枪与焊点导出`。
 2. 在 PS 中选择目标 Component/Frame，确认参考坐标系。
 3. 按需启用 MFG 名称、自定义数模、TCP 导出和 TCP 原点选项。
 4. 设置 CATIA 产品/输出信息，执行导出并检查结果。
@@ -37,7 +37,7 @@ Export weld guns and weld-point clouds from Process Simulate to CATIA, with TCP 
 
 ## 界面与构建
 
-导插枪窗口接入 `PickAwareTxForm`，TCP 与参考坐标系下拉控件接入 `PickFocus`。拾取中按 Esc 保留已选值并退出，重新进入控件可继续拾取。CATIA 写出和坐标转换流程沿用现有实现。
+“插枪与焊点导出”窗口接入 `PickAwareTxForm`，TCP 与参考坐标系下拉控件接入 `PickFocus`。拾取中按 Esc 保留已选值并退出，重新进入控件可继续拾取。CATIA 写出和坐标转换流程沿用现有实现。
 
 本模块随 `TxTools.csproj` 构建。环境与注册方式见 [项目 README](../README.md)。
 

@@ -98,7 +98,7 @@ namespace TxTools.FenceBuilder
         }
 
         private static string Id(TxSolid part) => part?.Id;
-        private static bool Touches(Panel panel, TxSolid post) => Id(panel.StartPost) == post.Id || Id(panel.EndPost) == post.Id;
+        internal static bool Touches(Panel panel, TxSolid post) => Id(panel.StartPost) == post.Id || Id(panel.EndPost) == post.Id;
 
         private static FenceParameters ReadPanelStyle(FencePanelEdit panel, TxSolid sourcePost, TxSolid plate, double ground,
             FenceParameters defaults, Action<string> log)
@@ -137,9 +137,8 @@ namespace TxTools.FenceBuilder
         }
 
         /// <summary>相对所选网片法向的带符号横移量，正值在法向左侧。</summary>
-        private CornerPlan PlanCorner(Corner c)
+        private CornerPlan PlanCorner(Corner c, TxVector moved)
         {
-            TxVector moved = c.MovingPost.AbsoluteLocation.Translation;
             TxVector fixedPoint = c.FixedPost.AbsoluteLocation.Translation;
             TxVector node = FenceDoubleGate.Along(c.Origin, c.Axis, Dot(Subtract(moved, c.Origin), c.Axis));
             double transverse = FencePanelEdit.Length(node, moved);

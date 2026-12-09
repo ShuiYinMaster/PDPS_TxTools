@@ -241,7 +241,13 @@ bool WriteFace(std::ostream& output, const TopoDS_Face& face, const std::array<s
         TopLoc_Location location;
         const auto& mesh = BRep_Tool::Triangulation(face, location);
         if (mesh.IsNull() || mesh->NbNodes() < 3 || mesh->NbTriangles() == 0) return false;
-        BRepLib_ToolTriangulatedShape::ComputeNormals(face, mesh);
+        bool useNormals = false;
+        try
+        {
+            BRepLib_ToolTriangulatedShape::ComputeNormals(face, mesh);
+            useNormals = mesh->HasNormals();
+        }
+        catch (const Standard_Failure&) {} // The JT worker can derive normals from the triangles.
         const auto transform = location.Transformation();
         const bool reversed = face.Orientation() == TopAbs_REVERSED;
         const bool reverseWinding = reversed != transform.IsNegative();
@@ -271,16 +277,21 @@ bool WriteFace(std::ostream& output, const TopoDS_Face& face, const std::array<s
         {
             const auto& point = points[i - 1];
             Put(buffer, point.X()); Put(buffer, point.Y()); Put(buffer, point.Z());
-            if (mesh->HasNormals())
+            gp_Dir normal;
+            bool hasNormal = false;
+            if (useNormals)
             {
-                auto normal = mesh->Normal(i).Transformed(transform);
-                if (reversed) normal.Reverse();
-                Put(buffer, normal.X()); Put(buffer, normal.Y()); Put(buffer, normal.Z());
+                try
+                {
+                    normal = mesh->Normal(i).Transformed(transform);
+                    if (reversed) normal.Reverse();
+                    hasNormal = true;
+                }
+                catch (const Standard_Failure&) {}
             }
-            else
-            {
-                Put(buffer, 0.0); Put(buffer, 0.0); Put(buffer, 0.0);
-            }
+            Put(buffer, hasNormal ? normal.X() : 0.0);
+            Put(buffer, hasNormal ? normal.Y() : 0.0);
+            Put(buffer, hasNormal ? normal.Z() : 0.0);
         }
         for (const auto& triangle : triangles)
             for (auto index : triangle) Put(buffer, index);
@@ -332,14 +343,13 @@ MeshCoverage WriteMesh(const fs::path& file, const TDF_Label& definition, const 
 {
     const auto shape = VisibleGeometry(XCAFDoc_ShapeTool::GetShape(definition), definition, visibility);
     // Absolute positional deflection is in millimeters; angular deflection is radians.
-    bool wholeShapeMeshed = true;
     try
     {
         BRepMesh_IncrementalMesh mesher(shape, 0.05, false, 0.20, true);
     }
-    catch (const Standard_Failure&) { wholeShapeMeshed = false; }
-    catch (const std::exception&) { wholeShapeMeshed = false; }
-    catch (...) { wholeShapeMeshed = false; }
+    catch (const Standard_Failure&) {}
+    catch (const std::exception&) {}
+    catch (...) {}
     Quantity_Color base(0.75, 0.75, 0.75, Quantity_TOC_sRGB);
     if (!colors->GetColor(definition, XCAFDoc_ColorSurf, base))
         colors->GetColor(definition, XCAFDoc_ColorGen, base);
@@ -350,18 +360,23 @@ MeshCoverage WriteMesh(const fs::path& file, const TDF_Label& definition, const 
     for (TopExp_Explorer explorer(shape, TopAbs_FACE); explorer.More(); explorer.Next())
     {
         const auto& face = TopoDS::Face(explorer.Current());
-        if (!wholeShapeMeshed)
-        {
-            try { BRepMesh_IncrementalMesh mesher(face, 0.05, false, 0.20, true); }
-            catch (const Standard_Failure&) { ++coverage.missing; continue; }
-            catch (const std::exception&) { ++coverage.missing; continue; }
-            catch (...) { ++coverage.missing; continue; }
-        }
         auto color = base;
         if (!colors->GetColor(face, XCAFDoc_ColorSurf, color))
             colors->GetColor(face, XCAFDoc_ColorGen, color);
-        if (WriteFace(output, face, ToRgb(color))) ++coverage.written;
-        else ++coverage.missing;
+        const auto rgb = ToRgb(color);
+        if (!WriteFace(output, face, rgb))
+        {
+            try { BRepMesh_IncrementalMesh mesher(face, 0.05, false, 0.20, true); }
+            catch (const Standard_Failure&) {}
+            catch (const std::exception&) {}
+            catch (...) {}
+            if (!WriteFace(output, face, rgb))
+            {
+                ++coverage.missing;
+                continue;
+            }
+        }
+        ++coverage.written;
     }
     if (coverage.written == 0) throw std::runtime_error("The STEP part contains no drawable triangles.");
     Put(output, std::int32_t(0));
