@@ -223,6 +223,18 @@ namespace TxTools.FootingPlanExport
             return files[0];
         }
 
+        // Used only by failure diagnostics. Prefer the exact staged JT that
+        // was passed to the converter; otherwise inspect this run's cache.
+        internal string GetInspectionJtPath()
+        {
+            if (!string.IsNullOrEmpty(CojtPath) && Directory.Exists(CojtPath))
+            {
+                string jt = FindJtFile(CojtPath);
+                if (jt != null && File.Exists(jt)) return jt;
+            }
+            return FindJtFile(RunDirectory);
+        }
+
         internal void SaveDxf(string destination)
         {
             VerifyOwner();

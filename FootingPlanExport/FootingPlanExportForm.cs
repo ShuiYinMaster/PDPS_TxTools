@@ -1,5 +1,6 @@
 ﻿using System;
 using System.Drawing;
+using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Threading;
@@ -125,9 +126,59 @@ namespace TxTools.FootingPlanExport
             {
                 WriteError(error);
                 Text = "截面导出 — 导出失败";
-                MessageBox.Show(this, error.Message + (_cache == null ? "" : "\n缓存保留：" + _cache.RunDirectory), "截面导出", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                ShowExportFailure(error);
             }
             finally { _busy = false; _export.Enabled = true; _height.Enabled = !_ready; }
+        }
+
+        private void ShowExportFailure(Exception error)
+        {
+            string jt = _cache?.GetInspectionJtPath();
+            string location = jt ?? _cache?.RunDirectory;
+            using (var dialog = new Form
+            {
+                Text = "截面导出失败", Font = Font, StartPosition = FormStartPosition.CenterParent,
+                ClientSize = new Size(620, 300), MinimumSize = new Size(480, 240),
+                MinimizeBox = false, MaximizeBox = false, ShowInTaskbar = false,
+                AutoScaleMode = AutoScaleMode.Font
+            })
+            {
+                var layout = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(12), RowCount = 2, ColumnCount = 1 };
+                layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+                layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 44));
+                var details = new TextBox
+                {
+                    ReadOnly = true, Multiline = true, ScrollBars = ScrollBars.Vertical,
+                    Dock = DockStyle.Fill, WordWrap = true,
+                    Text = error.Message + (location == null ? "" :
+                        Environment.NewLine + Environment.NewLine + (jt == null ? "缓存目录：" : "缓存 JT：") + location)
+                };
+                var buttons = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.RightToLeft, Padding = new Padding(0, 8, 0, 0) };
+                var close = new Button { Text = "关闭", AutoSize = true, MinimumSize = new Size(80, 28), DialogResult = DialogResult.OK };
+                var open = new Button
+                {
+                    Text = jt == null ? "打开缓存文件夹" : "打开 JT 所在文件夹", AutoSize = true,
+                    MinimumSize = new Size(170, 28), Enabled = _cache != null && Directory.Exists(_cache.RunDirectory)
+                };
+                open.Click += (s, e) =>
+                {
+                    try
+                    {
+                        string currentJt = _cache.GetInspectionJtPath();
+                        string arguments;
+                        if (currentJt != null && File.Exists(currentJt)) arguments = "/select," + ConverterRunner.Quote(currentJt);
+                        else if (Directory.Exists(_cache.RunDirectory)) arguments = ConverterRunner.Quote(_cache.RunDirectory);
+                        else throw new IOException("缓存目录已被移动或删除。");
+                        Process.Start(new ProcessStartInfo("explorer.exe", arguments) { UseShellExecute = true });
+                    }
+                    catch (Exception openError)
+                    { MessageBox.Show(dialog, "无法打开缓存位置：" + openError.Message, "截面导出", MessageBoxButtons.OK, MessageBoxIcon.Error); }
+                };
+                buttons.Controls.Add(close); buttons.Controls.Add(open);
+                layout.Controls.Add(details, 0, 0); layout.Controls.Add(buttons, 0, 1);
+                dialog.Controls.Add(layout); dialog.AcceptButton = close; dialog.CancelButton = close;
+                dialog.ShowDialog(this);
+            }
         }
 
         private void WriteError(Exception error)

@@ -407,6 +407,12 @@ def arc_from_points(points, start, end, tolerance, density, min_angle_deg):
         return None
     angles = np.unwrap(np.arctan2(chunk[:, 1] - cy, chunk[:, 0] - cx))
     sweep = float(angles[-1] - angles[0])
+    # A DXF ARC/bulge segment must be strictly shorter than one turn. A
+    # chain winding >=360 degrees would lose whole turns when its endpoints
+    # are normalized modulo 360. Reject that candidate and retain/split the
+    # original chain instead of emitting a tiny arc or an invalid bulge.
+    if abs(sweep) >= 2 * math.pi - 1e-10:
+        return None
     if abs(sweep) < math.radians(min_angle_deg):
         return None
     steps = np.diff(angles)
@@ -608,7 +614,18 @@ def emissions(lines):
 
 
 def angle_inside(value, start, end):
-    return ((value - start) % 360) <= ((end - start) % 360) + 1e-7
+    """CCW containment with symmetric numerical tolerance at both endpoints.
+
+    atan2 from math and NumPy can differ by one ULP. A source start point
+    infinitesimally below start becomes almost 360 degrees after modulo;
+    treating only the end boundary as tolerant incorrectly rejects that point.
+    """
+    if not all(math.isfinite(float(a)) for a in (value, start, end)):
+        return False
+    epsilon = 1e-7
+    offset = (value - start) % 360
+    span = (end - start) % 360
+    return offset <= span + epsilon or 360 - offset <= epsilon
 
 
 def straight_deviation(source, a, b):
@@ -832,8 +849,8 @@ def convert(source, output, tolerance=0.001, progress=None, circles=True,
     inventory = analyze(source)
     progress(10, 'inventory')
     require(not inventory['toc']['overlapping_segments'] and not inventory['segments']['xz_failures'], 'Invalid JT container')
-    shapes = load_shapes(source, inventory, progress)
-    lines3, root = scene_lines(parse_lsg(source), shapes)
+    shape_data = load_shapes(source, inventory, progress)
+    lines3, root = scene_lines(parse_lsg(source), shape_data)
     progress(70, 'scene')
     bbox, bbox_error, bbox_tolerance = verify_source_bounds(lines3, root)
     lines2, plane = flatten(lines3, tolerance)
@@ -852,8 +869,8 @@ def convert(source, output, tolerance=0.001, progress=None, circles=True,
     stored_bbox = root.get('transformed_bbox')
     report = dict(input=str(source.resolve()), input_sha256=hashlib.sha256(raw).hexdigest(),
                   output=str(output.resolve()), profile='PS planar Polyline / JT 10.6 / unquantized XYZ', units='millimeters',
-                  shape_segments=len(shapes), instance_polylines=len(lines2),
-                  unique_local_vertices=sum(s[1]['unique_vertices'] for s in shapes.values()),
+                  shape_segments=len(shape_data), instance_polylines=len(lines2),
+                  unique_local_vertices=sum(s[1]['unique_vertices'] for s in shape_data.values()),
                   source_index_count=sum(len(l['points']) for l in lines3),
                   output_vertices=sum(len(l['xy']) for l in lines2 if l.get('circle') is None),
                   dxf_vertices=emitted_vertices(lines2),
@@ -873,7 +890,7 @@ def convert(source, output, tolerance=0.001, progress=None, circles=True,
                   source_length_mm=sum(length(l['points']) for l in lines3),
                   output_length_mm=sum(length(l['xy'], l['closed']) for l in lines2),
                   plane=plane, verification=verification,
-                  shapes=[s[1] for s in shapes.values()],
+                  shapes=[s[1] for s in shape_data.values()],
                   entities=[dict({k: l[k] for k in ('shape_id', 'primitive', 'layer', 'segment_id', 'scene_path', 'closed')},
                                  circle=l.get('circle'), parts=len(l.get('parts') or [])) for l in lines2],
                   limitations=['Stored JT hashes are recorded, not recomputed.',
