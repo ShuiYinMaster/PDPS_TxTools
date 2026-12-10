@@ -7,6 +7,9 @@
 #include <STEPCAFControl_Reader.hxx>
 #include <STEPConstruct_ExternRefs.hxx>
 #include <Standard_Failure.hxx>
+#include <StepBasic_Document.hxx>
+#include <StepBasic_ProductDefinitionWithAssociatedDocuments.hxx>
+#include <TCollection_HAsciiString.hxx>
 #include <TDF_Tool.hxx>
 #include <TDataStd_Name.hxx>
 #include <TDocStd_Document.hxx>
@@ -15,12 +18,15 @@
 #include <TopoDS_Compound.hxx>
 #include <TopoDS_Face.hxx>
 #include <TopTools_MapOfShape.hxx>
+#include <TransferBRep.hxx>
 #include <UnitsMethods_LengthUnit.hxx>
 #include <XCAFDoc_ColorTool.hxx>
 #include <XCAFDoc_DocumentTool.hxx>
 #include <XCAFDoc_GraphNode.hxx>
 #include <XCAFDoc_LayerTool.hxx>
 #include <XCAFDoc_ShapeTool.hxx>
+#include <XSControl_TransferReader.hxx>
+#include <XSControl_WorkSession.hxx>
 
 #include <algorithm>
 #include <array>
@@ -81,6 +87,25 @@ std::string Xml(const std::string& value)
     return escaped;
 }
 
+bool HasOnlyCatiaSourceDocuments(const Handle(StepBasic_ProductDefinitionWithAssociatedDocuments)& product)
+{
+    bool found = false;
+    for (int index = 1; index <= product->NbDocIds(); ++index)
+    {
+        const auto document = product->DocIdsValue(index);
+        if (document.IsNull() || document->Name().IsNull() || document->Name()->IsEmpty()) continue;
+        if (document->HasDescription() == Standard_False || document->Description().IsNull()) return false;
+        TCollection_AsciiString name = document->Name()->String();
+        TCollection_AsciiString description = document->Description()->String();
+        name.LowerCase();
+        description.LowerCase();
+        if (!(description == "catpart document" && name.EndsWith(".catpart")) &&
+            !(description == "catproduct document" && name.EndsWith(".catproduct"))) return false;
+        found = true;
+    }
+    return found;
+}
+
 Handle(TDocStd_Document) ReadDocument(const fs::path& path, bool readVisibility)
 {
     std::ifstream input(path, std::ios::binary);
@@ -92,19 +117,39 @@ Handle(TDocStd_Document) ReadDocument(const fs::path& path, bool readVisibility)
     if (reader.ReadStream("source.step", input) != IFSelect_RetDone)
         throw std::runtime_error("Invalid or unsupported STEP file.");
 
-    STEPConstruct_ExternRefs references(reader.Reader().WS());
+    const auto& session = reader.Reader().WS();
+    constexpr const char* externalLinkError = "External STEP links require a self-contained STEP export.";
+    std::vector<Handle(StepBasic_ProductDefinitionWithAssociatedDocuments)> linkedProducts;
+    STEPConstruct_ExternRefs references(session);
     references.LoadExternRefs();
     for (int index = 1; index <= references.NbExternRefs(); ++index)
     {
         const char* file = references.FileName(index);
-        if (file && *file)
-            throw std::runtime_error("External STEP links require a self-contained STEP export.");
+        if (!file || !*file) continue;
+        const auto product = Handle(StepBasic_ProductDefinitionWithAssociatedDocuments)::DownCast(references.ProdDef(index));
+        if (product.IsNull() || !references.DocFile(index).IsNull())
+            throw std::runtime_error(externalLinkError);
+
+        // AP203 uses the same entity for source document metadata and external
+        // geometry links. Detach it in memory so OCCT transfers only local data.
+        // Explicit CATIA provenance also occurs on datum-only products.
+        if (!HasOnlyCatiaSourceDocuments(product)) linkedProducts.push_back(product);
+        product->SetDocIds({});
     }
 
     Handle(TDocStd_Document) document = new TDocStd_Document("BinXCAF");
     XCAFDoc_DocumentTool::SetLengthUnit(document, 1.0, UnitsMethods_LengthUnit_Millimeter);
     XCAFDoc_ShapeTool::SetAutoNaming(false);
-    if (!reader.Transfer(document)) throw std::runtime_error("STEP shape transfer failed.");
+    const bool transferred = reader.Transfer(document);
+    const auto& process = session->TransferReader()->TransientProcess();
+    for (const auto& product : linkedProducts)
+    {
+        const auto shape = process.IsNull() ? TopoDS_Shape() : TransferBRep::ShapeResult(process, product);
+        if (!TopExp_Explorer(shape, TopAbs_FACE).More() && !TopExp_Explorer(shape, TopAbs_EDGE).More() &&
+            !TopExp_Explorer(shape, TopAbs_VERTEX).More())
+            throw std::runtime_error(externalLinkError);
+    }
+    if (!transferred) throw std::runtime_error("STEP shape transfer failed.");
     return document;
 }
 

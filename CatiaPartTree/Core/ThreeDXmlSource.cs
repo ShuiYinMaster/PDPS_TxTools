@@ -212,7 +212,10 @@ namespace TxTools.CatiaPartTree.Core
                 foreach (var e in repInstances.Values)
                 {
                     string parent = Link(e, "IsAggregatedBy"), target = Link(e, "IsInstanceOf");
-                    if (!references.ContainsKey(parent) || !representations.ContainsKey(target)) throw new InvalidDataException("3DXML 几何引用不存在：" + Id(e));
+                    if (!references.ContainsKey(parent) || !representations.TryGetValue(target, out var representation))
+                        throw new InvalidDataException("3DXML 几何引用不存在：" + Id(e));
+                    if (string.Equals((string)representation.Attribute("format"), "TECHREP", StringComparison.OrdinalIgnoreCase))
+                        continue;
                     geometry[parent].Add(e);
                 }
                 string rootId = Required((string)structure.Attribute("root"), "根引用 ID");

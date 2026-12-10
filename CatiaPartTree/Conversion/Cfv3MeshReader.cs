@@ -189,6 +189,11 @@ namespace TxTools.CatiaPartTree.Conversion
                 int start = _position;
                 byte tag = Byte();
                 if (tag == 0x95) return new SceneNode { Mesh = Leaf(start) };
+                if (_packed && (tag == 0x64 || tag == 0x73 || tag == 0x78 || tag == 0xa1))
+                {
+                    SkipNonMeshNode(start, tag);
+                    return new SceneNode();
+                }
                 var node = new SceneNode();
                 int restoreEnd = -1;
                 if (tag == 0xa3)
@@ -214,12 +219,14 @@ namespace TxTools.CatiaPartTree.Conversion
                         Skip(34);
                     }
                     else Skip(start + 41 - _position);
-                    int header = Count();
-                    if (_packed && (header == 0x00010103 || header == 0x01010103))
-                        ReadSceneMaterial(header == 0x01010103);
-                    else if (header != 0x0103)
-                        throw new NotSupportedException("CFV3 A3 场景头变体未适配（offset=" + start +
-                            ", value=" + header + "）");
+                    if (!TryReadPackedSceneMaterial())
+                    {
+                        int header = Count();
+                        // The short header layout stores its flags in four raw bytes.
+                        if (header != 0x0103 && !(_packed && header == 0 && UInt32() == 0x0100))
+                            throw new NotSupportedException("CFV3 A3 场景头变体未适配（offset=" + start +
+                                ", value=" + header + "）");
+                    }
                 }
                 else if (tag == 0x62)
                 {
@@ -229,14 +236,7 @@ namespace TxTools.CatiaPartTree.Conversion
                         Skip(34);
                     }
                     else Skip(35);
-                    Need(5);
-                    uint header = _packed && _data[_position] == 0xff ? BitConverter.ToUInt32(_data, _position + 1) : 0;
-                    if (header == 0x00010103 || header == 0x01010103)
-                    {
-                        Skip(5);
-                        ReadSceneMaterial(header == 0x01010103);
-                    }
-                    else
+                    if (!TryReadPackedSceneMaterial())
                     {
                         Skip(4);
                         byte matrixFlag = Byte();
@@ -286,6 +286,45 @@ namespace TxTools.CatiaPartTree.Conversion
                 return node;
             }
 
+            private void SkipNonMeshNode(int start, byte tag)
+            {
+                // Analytic points and curves are length-delimited byte records and
+                // do not use the shared mesh bit stream. A1 wraps a group of primitives.
+                bool group = tag == 0xa1;
+                if (Byte() != 0xff)
+                    throw new NotSupportedException("CFV3 点线节点长度标记未适配（offset=" + start + "）");
+                int size = unchecked((int)UInt32());
+                // Point and curve variants 64/78 store the negated span including the tag.
+                long end = tag == 0x64 || tag == 0x78 ? (long)start - size : (long)start + 2 + size;
+                if (end <= _position || end > _end)
+                    throw new InvalidDataException("CFV3 点线节点长度超出父场景（offset=" + start + "）");
+                if (group)
+                {
+                    // The nested primitive envelope must end with its outer group.
+                    int payload = _position;
+                    if (end - payload <= 5 || Byte() != 0xff ||
+                        payload + 1L - unchecked((int)UInt32()) != end)
+                        throw new NotSupportedException("CFV3 点线组结构未适配（offset=" + start + "）");
+                }
+                _position = (int)end;
+            }
+
+            private bool TryReadPackedSceneMaterial()
+            {
+                if (!_packed || _end - _position < 5) return false;
+                byte prefix = _data[_position];
+                uint flags = BitConverter.ToUInt32(_data, _position + 1);
+                bool hasAppearanceSlot;
+                if (prefix == 0xff && (flags == 0x00010103 || flags == 0x01010103))
+                    hasAppearanceSlot = flags == 0x01010103;
+                else if (prefix == 0 && flags == 0x01010100)
+                    hasAppearanceSlot = true;
+                else return false;
+                Skip(5);
+                ReadSceneMaterial(hasAppearanceSlot);
+                return true;
+            }
+
             private void ReadSceneMaterial(bool hasAppearanceSlot)
             {
                 // Scene appearance precedes the children. JT currently stores face RGB,
@@ -293,8 +332,20 @@ namespace TxTools.CatiaPartTree.Conversion
                 if (hasAppearanceSlot) Count();
                 if (Byte() != 1) throw new NotSupportedException("CFV3 场景材质头未适配");
                 Skip(15 * sizeof(float));
-                if (Byte() != 1 || Byte() != 1)
+                byte mapFlag = Byte(), imageFlag = Byte();
+                if (mapFlag == 0 && imageFlag == 0)
+                {
+                    if (Byte() != 1 || Byte() != 1 || Byte() != 5 || Byte() != 0 || Byte() > 1 || Byte() > 1)
+                        throw new NotSupportedException("CFV3 无环境贴图材质参数未适配");
+                }
+                else if (mapFlag == 1 && imageFlag == 1) ReadEnvironmentMap();
+                else
                     throw new NotSupportedException("CFV3 场景环境贴图标志未适配");
+                Skip(19 * sizeof(float) + 3);
+            }
+
+            private void ReadEnvironmentMap()
+            {
                 Count(); // Environment map reference.
                 Need(1);
                 if (_data[_position] == 0xff)
@@ -309,9 +360,8 @@ namespace TxTools.CatiaPartTree.Conversion
                     Skip(bytes);
                     Skip(Count()); // Environment image name.
                 }
-                if (Byte() != 0 || Byte() != 0 || Byte() != 1 || Byte() != 5 || Byte() != 3 || Byte() != 1 || Byte() != 1)
+                if (Byte() != 0 || Byte() != 0 || Byte() != 1 || Byte() != 5 || Byte() != 3 || Byte() > 1 || Byte() > 1)
                     throw new NotSupportedException("CFV3 场景环境贴图参数未适配");
-                Skip(19 * sizeof(float) + 3);
             }
 
             private MeshShape Leaf(int start)
@@ -366,11 +416,19 @@ namespace TxTools.CatiaPartTree.Conversion
                 Need(43);
                 Skip(35);
                 if (Byte() != 0xff || Byte() != 0xff) throw new NotSupportedException("CFV3 网格叶标志未适配");
-                byte variant = Byte();
-                if ((variant != 0 && variant != 2) || Byte() != 0 || Byte() != 1)
+                byte variant = Byte(), reserved = Byte(), hasVertices = Byte();
+                if ((variant != 0 && variant != 2) || reserved != 0)
                     throw new NotSupportedException("CFV3 网格叶类型未适配：" + variant);
+                if (_packed && variant == 2 && hasVertices == 0)
+                {
+                    ReadUnindexedLineLeaf();
+                    indexWidth = 0;
+                    _emptyLeafCount++;
+                    return null;
+                }
+                if (hasVertices != 1) throw new NotSupportedException("CFV3 网格叶顶点标志未适配：" + hasVertices);
                 int nv = Count(), nn = Count();
-                if (nv < 3 || nv > (_end - _position) * 4L || nn > (_end - _position) * 2L)
+                if (nv == 0 || nv > (_end - _position) * 4L || nn > (_end - _position) * 2L)
                     throw new InvalidDataException("CFV3 顶点或法向数量无效");
                 if (Byte() != 0 || Byte() != 0 || Byte() != 0) throw new NotSupportedException("CFV3 顶点前缀未适配");
                 int raw = _packed ? Bits(1) : Byte();
@@ -429,7 +487,7 @@ namespace TxTools.CatiaPartTree.Conversion
                     var color = defaultColor;
                     if (paletteReadable)
                     {
-                        try { color = ReadFaceColor(); }
+                        try { color = ReadFaceColor() ?? defaultColor; }
                         catch (Exception error) when (IsLeafFormatError(error))
                         {
                             paletteReadable = false;
@@ -477,8 +535,8 @@ namespace TxTools.CatiaPartTree.Conversion
             {
                 if (Byte() != 1) throw new NotSupportedException("CFV3 图元标志未适配");
                 byte flags = Byte();
-                // 0x40 is an empty face domain with an index count of zero and a style record.
-                if (flags < 0x40 || flags > 0x4f)
+                // Packed triangle lists can omit bit 6. An empty 0x40 domain still has a style record.
+                if ((flags < 0x40 || flags > 0x4f) && (!_packed || flags != 1))
                     throw new NotSupportedException("CFV3 图元类型未适配：" + flags.ToString("X2"));
                 int singles = (flags & 1) == 0 ? 0 : Count();
                 int strips = (flags & 2) == 0 ? 0 : Count();
@@ -537,13 +595,19 @@ namespace TxTools.CatiaPartTree.Conversion
             {
                 int styleStart = _position;
                 byte style = Byte();
-                if ((style != 0x20 && style != 0x30 && style != 0xa0 && style != 0xb0) ||
-                    Byte() != 4 || Byte() != 4 || Byte() != 255)
-                    throw new NotSupportedException("CFV3 面颜色布局未适配：" + style.ToString("X2") +
-                        "（offset=" + styleStart + "）");
-                Byte(); // JT output stores RGB independently of source opacity.
-                byte b = Byte(), g = Byte(), r = Byte();
-                return new[] { r, g, b };
+                if ((style == 0x20 || style == 0x30 || style == 0xa0 || style == 0xb0) && Byte() == 4 && Byte() == 4)
+                {
+                    byte binding = Byte();
+                    if (binding == 0xff)
+                    {
+                        Byte(); // JT output stores RGB independently of source opacity.
+                        byte b = Byte(), g = Byte(), r = Byte();
+                        return new[] { r, g, b };
+                    }
+                    if (binding == 0xfd && UInt32() == 0xff) return null; // No explicit face color.
+                }
+                throw new NotSupportedException("CFV3 面颜色布局未适配：" + style.ToString("X2") +
+                    "（offset=" + styleStart + "）");
             }
 
             private void ReadLineDomains(int indexWidth)
@@ -554,40 +618,70 @@ namespace TxTools.CatiaPartTree.Conversion
                 {
                     if (Byte() != 1) throw new NotSupportedException("CFV3 轮廓线组标志未适配");
                     Byte(); // Line domain attribute.
-                    int lines = Count();
-                    for (int i = 0; i < lines; i++)
-                    {
-                        byte kind = Byte();
-                        if (kind == 3)
-                        {
-                            int points = Count();
-                            if (Byte() != 1) throw new NotSupportedException("CFV3 轮廓线坐标布局未适配（offset=" + (_position - 1) + "）");
-                            Skip(checked(points * 3 * sizeof(float)));
-                            continue;
-                        }
-                        if (kind == 5)
-                        {
-                            // A point primitive stores XYZ directly and consumes no packed indices.
-                            if (Byte() != 8 || Byte() != 1)
-                                throw new NotSupportedException("CFV3 点记录布局未适配（offset=" + (_position - 1) + "）");
-                            Skip(3 * sizeof(float));
-                            continue;
-                        }
-                        if (kind != 2) throw new NotSupportedException("CFV3 轮廓线类型未适配：" + kind +
-                            "（offset=" + (_position - 1) + "）");
-                        int count = Count();
-                        if ((long)count * indexWidth > (_end - _position) * 8L + _bitsLeft)
-                            throw new InvalidDataException("CFV3 轮廓线索引数据截断");
-                        for (int j = 0; j < count; j++) Bits(indexWidth);
-                    }
+                    ReadLinePrimitives(Count(), indexWidth);
                     int styleStart = _position;
                     byte styleTag = Byte(), style = Byte(), attributes = Byte();
                     // These line styles share the same five-byte payload.
-                    bool supported = ((style == 0x24 || style == 0x94) && attributes == 4) ||
-                        (style == 0x74 && attributes == 0x0b) || (style == 0x14 && attributes == 0x10);
+                    bool supported = ((style == 0x14 || style == 0x24 || style == 0x94) && attributes == 4) ||
+                        (style == 0x74 && (attributes == 7 || attributes == 0x0b)) ||
+                        (style == 0x14 && attributes == 0x10) || (style == 0x24 && attributes == 8);
                     if (styleTag != 0x10 || !supported)
                         throw new NotSupportedException("CFV3 轮廓线样式未适配（offset=" + styleStart + "）");
                     Skip(5); // Line style payload.
+                }
+            }
+
+            private void ReadUnindexedLineLeaf()
+            {
+                // With no vertex buffer, the point and polyline domains carry raw
+                // coordinates. Their styles do not touch the mesh index stream.
+                Skip(sizeof(float));
+                if (Count() != 0) throw new NotSupportedException("CFV3 独立点线附加数据未适配");
+                int domains = Count();
+                Need(domains);
+                for (int i = 0; i < domains; i++)
+                {
+                    byte kind = Byte();
+                    if (kind != 1 && kind != 2) throw new NotSupportedException("CFV3 独立点线组未适配：" + kind);
+                    Byte(); // Domain attribute.
+                    int primitives = Count();
+                    ReadLinePrimitives(primitives, 0);
+                    int styles = kind == 1 ? 1 : primitives;
+                    for (int j = 0; j < styles; j++)
+                    {
+                        if (Byte() != 0) throw new NotSupportedException("CFV3 独立点线样式未适配");
+                        Skip(7);
+                    }
+                }
+                if (_position != _end) throw new NotSupportedException("CFV3 独立点线记录未完整解码");
+            }
+
+            private void ReadLinePrimitives(int primitives, int indexWidth)
+            {
+                Need(primitives);
+                for (int i = 0; i < primitives; i++)
+                {
+                    byte kind = Byte();
+                    if (kind == 3)
+                    {
+                        int points = Count();
+                        if (Byte() != 1) throw new NotSupportedException("CFV3 轮廓线坐标布局未适配（offset=" + (_position - 1) + "）");
+                        Skip(checked(points * 3 * sizeof(float)));
+                        continue;
+                    }
+                    if (kind == 5)
+                    {
+                        if (Byte() != 8 || Byte() != 1)
+                            throw new NotSupportedException("CFV3 点记录布局未适配（offset=" + (_position - 1) + "）");
+                        Skip(3 * sizeof(float));
+                        continue;
+                    }
+                    if (kind != 2 || indexWidth == 0) throw new NotSupportedException("CFV3 轮廓线类型未适配：" + kind +
+                        "（offset=" + (_position - 1) + "）");
+                    int count = Count();
+                    if ((long)count * indexWidth > (_end - _position) * 8L + _bitsLeft)
+                        throw new InvalidDataException("CFV3 轮廓线索引数据截断");
+                    for (int j = 0; j < count; j++) Bits(indexWidth);
                 }
             }
 
