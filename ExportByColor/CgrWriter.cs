@@ -117,7 +117,7 @@ namespace TxTools.ExportByColor
             if(features && !preserveSourceWinding) WeldFeatureVertices(ref vertices,ref faces,cancellation);
             if(preserveSourceWinding)
             {
-                if(progress!=null) progress("[CGR] source winding retained; no synthetic reverse faces; triangles="+faces.Count);
+                if(progress!=null) progress("[CGR] 保留传入绕序；编码三角面="+faces.Count);
             }
             else PrepareSurfaces(ref vertices,ref faces,progress,backend!=CgrBackend.Legacy,cancellation:cancellation);
             if(features)

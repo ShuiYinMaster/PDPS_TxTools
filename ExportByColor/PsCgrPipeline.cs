@@ -29,6 +29,7 @@ namespace TxTools.ExportByColor
             cancellation.ThrowIfCancellationRequested();
             if (groups == null) throw new ArgumentNullException("groups");
             backend = CgrWriter.ResolveBackend(backend);
+            bool lineFace = backend == CgrBackend.LineFace || backend == CgrBackend.LineFacePlanar;
             if (reconstructCylinders && backend != CgrBackend.LineFace)
                 throw new ArgumentException("PS cylinder reconstruction requires continuous line/face CGR", "backend");
             var vertices = new List<float[]>();
@@ -45,7 +46,7 @@ namespace TxTools.ExportByColor
             {
                 if (group == null) throw new ArgumentException("Null triangle group", "groups");
                 int surface;
-                bool joinSurface = group.Surface > 0 && (reconstructCylinders || group.NativeWinding);
+                bool joinSurface = group.Surface > 0 && (lineFace || group.NativeWinding);
                 if (!joinSurface || !surfaces.TryGetValue(group.Surface, out surface))
                 {
                     surface = checked(++nextSurface);
@@ -86,13 +87,17 @@ namespace TxTools.ExportByColor
             if (!reconstructCylinders)
             {
                 if (legacyOpacity) log?.Invoke("[PS] 旧版 CGR 编码支持 RGB，半透明材质已写为不透明");
-                bool preserveWinding = nativeWinding && backend != CgrBackend.Legacy;
-                if (preserveWinding && sdkSurfaces.Count > 0)
+                bool preserveWinding = lineFace || (nativeWinding && backend != CgrBackend.Legacy);
+                if (lineFace)
                 {
-                    // Preserve the SDK fallback's orientation treatment in a mixed export.
+                    CgrWriter.PreparePsCgrOutput(ref vertices, ref faces, log, cancellation, orientOpenShells: true);
+                }
+                else if (preserveWinding && sdkSurfaces.Count > 0)
+                {
+                    // Preserve the SDK fallback's orientation treatment in a mixed Compact export.
                     var sdkFaces = faces.FindAll(face => sdkSurfaces.Contains(face.Surface));
                     faces.RemoveAll(face => sdkSurfaces.Contains(face.Surface));
-                    CgrWriter.PreparePsSdkOutput(ref vertices, ref sdkFaces, log, cancellation);
+                    CgrWriter.PreparePsCgrOutput(ref vertices, ref sdkFaces, log, cancellation);
                     faces.AddRange(sdkFaces);
                 }
                 CgrWriter.BuildFile(vertices, faces, output, backend, CgrWriter.MaxFacesPerChunk, log,
@@ -115,11 +120,15 @@ namespace TxTools.ExportByColor
             result.Cylinders = replacement.Cylinders.Count;
             foreach (var cylinder in replacement.Cylinders.Values)
                 if (cylinder.ExternalCylinder) result.OuterCylinders++; else result.InnerCylinders++;
+            stage("校正导出网格朝向");
+            // Backfaces belong to the written mesh. Derive them after fitting, with the
+            // accepted analytic wall winding held fixed.
+            CgrWriter.PreparePsCgrOutput(ref replacement.Vertices, ref replacement.Faces, log, cancellation,
+                orientOpenShells: true, cylinders: replacement.Cylinders);
             stage("线面压缩与 CGR 写入：" + result.Cylinders + " 个已接受圆柱");
-            // Prepared PS winding is retained. Synthetic reverse-side triangles
-            // would corrupt the wall fit and duplicate analytic face records.
             if (result.Cylinders == 0)
-                CgrWriter.BuildFile(vertices, faces, output, CgrBackend.LineFace, 20000, log, true, cancellation);
+                CgrWriter.BuildFile(replacement.Vertices, replacement.Faces, output, CgrBackend.LineFace,
+                    CgrWriter.MaxFacesPerChunk, log, true, cancellation);
             else
                 CgrWriter.BuildFileWithCylinders(replacement.Vertices, replacement.Faces, output, replacement.Cylinders, log, cancellation);
             File.WriteAllLines(output + ".cylinders.log", replacement.Diagnostics);
