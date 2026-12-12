@@ -112,7 +112,10 @@ namespace TxTools.ResourceImporter
                         entry.Item.SkippedHidden = true;
                         entry.Item.Error = error.Message;
                     }
-                    catch (Exception error) { entry.Item.Error = error.GetBaseException().Message; }
+                    catch (Exception error)
+                    {
+                        entry.Item.Error = error is PathTooLongException ? error.Message : error.GetBaseException().Message;
+                    }
                     finally { lock (progressGate) conversionProgress.Report(++completed); }
                 });
                 cancel.ThrowIfCancellationRequested();
@@ -157,12 +160,13 @@ namespace TxTools.ResourceImporter
             foreach (var item in items)
             {
                 cancel.ThrowIfCancellationRequested();
+                string path = item.Folder;
                 try
                 {
                     if (item.SceneWriteAttempted || item.Prototype == null || item.Folder == null)
                         throw new InvalidOperationException("请为每个待导入文件指定原型和 COJT 目录。");
                     CheckFolder(item.Folder, item.CreateFolder);
-                    string path = CatiaLibraryDestination.Package(item.Folder, item.File, reserved);
+                    path = CatiaLibraryDestination.Package(item.Folder, item.File, reserved);
                     bool compatibility = LibraryInsertion.NeedsCompatibility(path);
                     if (!supportIssues.TryGetValue(compatibility, out string issue))
                     {
@@ -172,7 +176,12 @@ namespace TxTools.ResourceImporter
                     if (issue != null) throw new IOException(issue);
                     entries.Add(new BatchEntry(item, path));
                 }
-                catch (Exception error) { item.Error = error.GetBaseException().Message; }
+                catch (Exception error)
+                {
+                    item.Error = ResourceImportDiagnostics.IsPathLengthError(error)
+                        ? ResourceImportDiagnostics.Describe("规划 COJT 路径", error, ("目标路径", path))
+                        : error.GetBaseException().Message;
+                }
             }
             return entries;
         }
@@ -184,16 +193,24 @@ namespace TxTools.ResourceImporter
             foreach (var entry in converted)
             {
                 EnsureDocument();
+                string operation = "检查 COJT 目录", path = entry.Item.Folder;
                 try
                 {
                     CheckFolder(entry.Item.Folder, entry.Item.CreateFolder);
+                    operation = "保存 COJT 原型";
+                    path = Path.Combine(entry.StagedPackage, "TuneData.xml");
                     entry.PrototypeId = SavePrototype(entry.Item, entry.StagedPackage);
+                    operation = "发布 COJT";
+                    path = entry.Destination;
                     if (entry.Item.CreateFolder) Directory.CreateDirectory(entry.Item.Folder);
                     Directory.Move(entry.StagedPackage, entry.Destination);
                     entry.Item.Package = entry.Destination;
                     ready.Add(entry);
                 }
-                catch (Exception error) { entry.Item.Error = error.GetBaseException().Message; }
+                catch (Exception error)
+                {
+                    entry.Item.Error = ResourceImportDiagnostics.Describe(operation, error, ("相关路径", path));
+                }
             }
             if (ready.Count == 0) return;
 
@@ -225,20 +242,29 @@ namespace TxTools.ResourceImporter
                 {
                     undo.EnsureDocument();
                     var entry = ready[i];
+                    var result = loaded[i];
+                    string operation = result.Error != null || result.Instance == null ? "PS 插入 COJT" : "校验场景库引用";
                     try
                     {
-                        ComponentIO.VerifyLoadedCojt(loaded[i], entry.Destination, Library);
-                        var instance = loaded[i].Instance;
+                        ComponentIO.VerifyLoadedCojt(result, entry.Destination, Library);
+                        var instance = result.Instance;
                         if (!useModelName)
+                        {
+                            operation = "设置场景实例名称";
                             instance.Name = Path.GetFileNameWithoutExtension(entry.Item.File);
+                        }
+                        operation = "校验 COJT 原型";
                         VerifyPrototype(entry, instance);
-                        if (entry.Item.Error == null && target != null && SceneAccess.Parent(loaded[i].Instance)?.Id != target.Id)
+                        operation = "校验场景归位";
+                        if (entry.Item.Error == null && target != null && SceneAccess.Parent(instance)?.Id != target.Id)
                             throw new IOException("导入实例的父级与所选复合资源不一致。");
                         entry.Item.Imported = entry.Item.Error == null;
                     }
                     catch (Exception error)
                     {
-                        string detail = error.GetBaseException().Message;
+                        var failure = result.Error == null ? error : new IOException(error.Message, result.Error);
+                        string detail = ResourceImportDiagnostics.Describe(operation, failure, ("COJT 路径", entry.Destination),
+                            ("包内 JT 路径", ResourceConversion.PackageJtPath(entry.Destination)));
                         entry.Item.Error = entry.Item.Error == null ? detail : entry.Item.Error + Environment.NewLine + detail;
                     }
                 }

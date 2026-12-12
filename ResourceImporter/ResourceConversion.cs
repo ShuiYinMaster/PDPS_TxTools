@@ -35,11 +35,11 @@ namespace TxTools.ResourceImporter
             CancellationToken cancel, bool skipHidden = false, bool flattenRoot = false)
         {
             cancel.ThrowIfCancellationRequested();
-            source = Path.GetFullPath(source);
-            finalPackage = Path.GetFullPath(finalPackage);
             string workspace = null, stage = null;
+            string operation = "转换资源", path = source;
             try
             {
+                source = Path.GetFullPath(source);
                 string converted = source;
                 var warnings = Array.Empty<string>();
                 if (!Path.GetExtension(source).Equals(".jt", StringComparison.OrdinalIgnoreCase))
@@ -51,20 +51,30 @@ namespace TxTools.ResourceImporter
                 cancel.ThrowIfCancellationRequested();
 
                 // Stage on the target volume without materializing a planned folder.
+                operation = "生成 COJT";
+                path = finalPackage;
+                finalPackage = Path.GetFullPath(finalPackage);
                 string parent = Path.GetDirectoryName(finalPackage);
                 while (!Directory.Exists(parent))
                     parent = Path.GetDirectoryName(parent) ?? throw new DirectoryNotFoundException("找不到可访问的系统库目录。");
                 string reservation = Path.Combine(parent, CojtFolderTree.StagePrefix + Path.GetRandomFileName());
+                path = reservation;
                 CatiaLibraryDestination.CreatePackage(reservation);
                 stage = reservation;
                 string package = Path.Combine(stage, Path.GetFileName(finalPackage));
+                path = package;
                 Directory.CreateDirectory(package);
-                string jt = Path.Combine(package, Path.GetFileNameWithoutExtension(finalPackage) + ".jt");
+                string jt = PackageJtPath(package);
+                path = jt;
                 using (var input = File.OpenRead(converted))
                     CopyJt(input, jt, cancel);
                 cancel.ThrowIfCancellationRequested();
                 stage = null; // The caller owns the staging directory after success.
                 return (package, warnings);
+            }
+            catch (Exception error) when (ResourceImportDiagnostics.IsPathLengthError(error))
+            {
+                throw new PathTooLongException(ResourceImportDiagnostics.Describe(operation, error, ("相关路径", path)), error);
             }
             finally
             {
@@ -72,6 +82,8 @@ namespace TxTools.ResourceImporter
                 DeleteWorkDirectory(workspace);
             }
         }
+
+        internal static string PackageJtPath(string package) => Path.Combine(package, Path.GetFileNameWithoutExtension(package) + ".jt");
 
         internal static void DeleteWorkDirectory(string directory)
         {

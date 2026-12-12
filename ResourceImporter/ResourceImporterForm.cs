@@ -696,8 +696,8 @@ namespace TxTools.ResourceImporter
                 item.Error == null ? "" : " · 失败";
             row.SubItems[1].Text = (item.Prototype?.Label ?? "请选择原型") + result;
             row.ToolTipText = item.File + "\nCOJT：" + (item.Package ?? item.Folder ?? "待指定") +
-                (item.Error == null ? "" : "\n" + item.Error) +
-                (item.Warnings.Length == 0 ? "" : "\n" + string.Join("\n", item.Warnings));
+                (item.Error == null ? "" : "\n\n导入结果\n" + item.Error) +
+                (item.Warnings.Length == 0 ? "" : "\n\n转换提示\n" + string.Join("\n", item.Warnings));
             if (_placements.TryGetValue(item, out var placement))
             {
                 placement.Text = (item.Package == null ? item.Name : Path.GetFileName(item.Package)) + result;
