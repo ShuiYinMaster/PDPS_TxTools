@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
+using System.Threading;
 
 namespace TxTools.FootingPlanExport
 {
@@ -22,6 +23,8 @@ namespace TxTools.FootingPlanExport
         internal string SectionCojtPath => Path.Combine(RunDirectory, "Contour_" + RunId + ".cojt");
         internal static CacheSession CreateTemporary() => new CacheSession(Path.GetTempPath());
         internal string DxfPath => Path.Combine(RunDirectory, "FootingPlan.dxf");
+        /// <summary>平面性判定容差（mm），按本次场景坐标尺度算出，传给转换器。</summary>
+        internal double PlaneToleranceMm = 0.001;
         internal string CojtPath { get; private set; }
         internal string SavedPath { get; private set; }
         internal bool SceneDetached { get; set; }
@@ -54,6 +57,44 @@ namespace TxTools.FootingPlanExport
             CojtPath = full;
         }
 
+        // 截面 JT 直接写在本目录，避免先写临时位置再复制。
+        internal string BeginStaging()
+        {
+            VerifyOwner();
+            CheckContained(PlannedCojtPath, RunDirectory);
+            if (!Directory.Exists(PlannedCojtPath)) Directory.CreateDirectory(PlannedCojtPath);
+            CheckNoLinks(PlannedCojtPath, Root);
+            return Path.Combine(PlannedCojtPath, "FootingPlan.jt");
+        }
+
+        internal bool TryCompleteStaging(out string jt)
+        {
+            jt = null;
+            try
+            {
+                string file = Path.Combine(PlannedCojtPath, "FootingPlan.jt");
+                if (!File.Exists(file)) return false;
+                using (var input = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.Read))
+                    if (!HasJtHeader(input)) return false;
+                SetCojtPath(PlannedCojtPath);
+                jt = FindJt();
+                return true;
+            }
+            catch (IOException) { return false; }
+            catch (UnauthorizedAccessException) { return false; }
+        }
+
+        // 只在本次运行目录内清理自己创建的空/半成品缓存目录。
+        internal void DiscardStaging()
+        {
+            VerifyOwner();
+            CojtPath = null;
+            if (!Directory.Exists(PlannedCojtPath)) return;
+            CheckNoLinks(PlannedCojtPath, RunDirectory);
+            foreach (string file in Directory.GetFiles(PlannedCojtPath)) CheckNoLinks(file, RunDirectory);
+            Directory.Delete(PlannedCojtPath, true);
+        }
+
         // A visualization-only .cojt staging directory, not a library resource.
         // The JT bytes are serialized by PS's native contour component itself.
         internal string StageLocalJt(string source)
@@ -66,8 +107,7 @@ namespace TxTools.FootingPlanExport
             string target = Path.Combine(PlannedCojtPath, "FootingPlan.jt");
             using (var input = new FileStream(source, FileMode.Open, FileAccess.Read, FileShare.Read))
             {
-                var header = new byte[80];
-                if (input.Read(header, 0, 80) != 80 || !Encoding.ASCII.GetString(header).StartsWith("Version ", StringComparison.Ordinal))
+                if (!HasJtHeader(input))
                     throw new IOException("SDK 本地保存结果不是有效的 JT 文件。");
                 input.Position = 0;
                 using (var output = new FileStream(target, FileMode.CreateNew, FileAccess.Write, FileShare.None)) input.CopyTo(output);
@@ -86,108 +126,46 @@ namespace TxTools.FootingPlanExport
             return StageLocalJt(jt);
         }
 
-        // 另存为对话框的目录读不到时的兜底：按本次唯一的 cojt 名在有限的常见
-        // 根目录里做深度受限的搜索。名称带 GUID，命中即本次产物。
-        internal static string FindCojtByName(string fileName)
-        {
-            if (string.IsNullOrEmpty(fileName)) return null;
-            var roots = new List<Tuple<string, int>>();
-            AddRoot(roots, Path.GetTempPath(), 3);
-            AddRoot(roots, Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), 3);
-            AddRoot(roots, Environment.GetFolderPath(Environment.SpecialFolder.CommonDocuments), 2);
-            try
-            {
-                foreach (var drive in DriveInfo.GetDrives())
-                    if (drive.DriveType == DriveType.Fixed || drive.DriveType == DriveType.Removable)
-                        AddRoot(roots, drive.RootDirectory.FullName, 2);
-            }
-            catch (IOException) { }
-            int budget = 30000;
-            foreach (var root in roots)
-            {
-                string hit = Probe(root.Item1, fileName, 0, root.Item2, ref budget);
-                if (hit != null) return hit;
-            }
-            return null;
-        }
-
-        private static void AddRoot(List<Tuple<string, int>> roots, string path, int depth)
-        {
-            if (string.IsNullOrEmpty(path) || !Directory.Exists(path)) return;
-            roots.Add(Tuple.Create(path.TrimEnd('\\', '/'), depth));
-        }
-
-        private static string Probe(string directory, string fileName, int level, int maxDepth, ref int budget)
-        {
-            if (budget-- <= 0) return null;
-            try
-            {
-                string candidate = Path.Combine(directory, fileName);
-                if (Directory.Exists(candidate)) return candidate;
-                if (level >= maxDepth) return null;
-                foreach (var child in Directory.EnumerateDirectories(directory))
-                {
-                    string hit = Probe(child, fileName, level + 1, maxDepth, ref budget);
-                    if (hit != null) return hit;
-                }
-            }
-            catch (UnauthorizedAccessException) { }
-            catch (IOException) { }
-            return null;
-        }
-
-        // PS 直接另存出来的 cojt 目录层级不固定，递归取最浅层的 JT。
+        // Prefer readable JT at the shallowest directory level. A file that
+        // PS has opened for writing stays ineligible until the writer is closed.
         internal static string FindJtFile(string directory)
         {
-            try
+            if (string.IsNullOrWhiteSpace(directory) || !Directory.Exists(directory)) return null;
+            var pending = new Queue<string>();
+            pending.Enqueue(directory);
+            while (pending.Count != 0)
             {
-                if (!Directory.Exists(directory)) return null;
-                string best = null;
-                int bestDepth = int.MaxValue;
-                foreach (var file in Directory.GetFiles(directory, "*.jt", SearchOption.AllDirectories))
+                var current = pending.Dequeue();
+                try
                 {
-                    int depth = file.Length - directory.Length;
-                    if (depth < bestDepth) { best = file; bestDepth = depth; }
+                    if ((File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0) continue;
+                    foreach (var file in Directory.GetFiles(current, "*.jt").OrderBy(path => path, StringComparer.OrdinalIgnoreCase))
+                        if (IsReadableJt(file)) return file;
+                    foreach (var child in Directory.GetDirectories(current)) pending.Enqueue(child);
                 }
-                return best;
-            }
-            catch (IOException) { return null; }
-            catch (UnauthorizedAccessException) { return null; }
-        }
-
-        // PS 的另存为不会采用我们指定的文件名和目录，实际产物可能是缓存根下
-        // 一个以 GUID 命名的 cojt。因此在命令执行前后对缓存根做快照，只认本次
-        // 新出现的那一个，避免依赖文件名或对话框读目录。
-        internal HashSet<string> SnapshotCojts()
-        {
-            var result = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            try
-            {
-                foreach (var directory in Directory.GetDirectories(CacheRoot, "*.cojt", SearchOption.TopDirectoryOnly))
-                    result.Add(directory);
-            }
-            catch (IOException) { }
-            catch (UnauthorizedAccessException) { }
-            try
-            {
-                foreach (var directory in Directory.GetDirectories(RunDirectory, "*.cojt", SearchOption.TopDirectoryOnly))
-                    result.Add(directory);
-            }
-            catch (IOException) { }
-            catch (UnauthorizedAccessException) { }
-            return result;
-        }
-
-        internal string FindNewCojt(HashSet<string> before)
-        {
-            foreach (var directory in SnapshotCojts())
-            {
-                if (before != null && before.Contains(directory)) continue;
-                if (string.Equals(directory, PlannedCojtPath, StringComparison.OrdinalIgnoreCase)) continue;
-                if (!IsCojtReady(directory)) continue;
-                return directory;
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
             }
             return null;
+        }
+
+        internal static bool IsReadableJt(string path)
+        {
+            try
+            {
+                if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0) return false;
+                using (var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+                    return HasJtHeader(input);
+            }
+            catch (IOException) { return false; }
+            catch (UnauthorizedAccessException) { return false; }
+        }
+
+        private static bool HasJtHeader(Stream input)
+        {
+            var header = new byte[80];
+            return input.Read(header, 0, header.Length) == header.Length &&
+                Encoding.ASCII.GetString(header).StartsWith("Version ", StringComparison.Ordinal);
         }
 
         // 原生命令写 cojt 是先建目录后写文件，必须等到顶层 JT 真正落盘。
@@ -211,6 +189,47 @@ namespace TxTools.FootingPlanExport
         }
 
         internal static bool IsCojtReady(string directory) => FindJtFile(directory) != null;
+
+        internal void Trace(string step)
+        {
+            try
+            {
+                File.AppendAllText(Path.Combine(RunDirectory, "export-progress.log"),
+                    DateTimeOffset.Now.ToString("O") + " " + step + Environment.NewLine, Encoding.UTF8);
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
+
+        internal static string FindExactCojt(string fileName, IEnumerable<string> roots, CancellationToken token)
+        {
+            var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var pending = new Queue<(string Path, int Depth)>();
+            foreach (string root in roots)
+                if (!string.IsNullOrWhiteSpace(root)) pending.Enqueue((root, 0));
+            int remaining = 8192;
+            while (pending.Count != 0 && remaining-- > 0)
+            {
+                token.ThrowIfCancellationRequested();
+                var current = pending.Dequeue();
+                if (!visited.Add(current.Path)) continue;
+                try
+                {
+                    if ((File.GetAttributes(current.Path) & FileAttributes.ReparsePoint) != 0) continue;
+                    string candidate = Path.Combine(current.Path, fileName);
+                    if (IsCojtReady(candidate)) return candidate;
+                    if (current.Depth >= 3) continue;
+                    foreach (string child in Directory.EnumerateDirectories(current.Path))
+                    {
+                        if (pending.Count >= remaining) break;
+                        pending.Enqueue((child, current.Depth + 1));
+                    }
+                }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+            }
+            return null;
+        }
 
         internal string FindJt()
         {

@@ -1,5 +1,6 @@
 ﻿using System;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Reflection;
 using System.Text;
@@ -12,13 +13,37 @@ namespace TxTools.FootingPlanExport
     {
         internal static string Executable => Path.Combine(Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location), "FootingPlanExport", "converter", "JtToDxf.exe");
 
-        internal static Task RunAsync(string jt, string dxf, CancellationToken token, IProgress<int> progress)
-            => RunExecutableAsync(Executable, jt, dxf, token, progress);
+        // 部署核对用：日志里记下转换器的修改时间与大小，避免“只换了 DLL 没换转换器”这类问题。
+        internal static string Signature
+        {
+            get
+            {
+                try
+                {
+                    var file = new FileInfo(Executable);
+                    return file.Exists
+                        ? file.LastWriteTime.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture) + " / " + file.Length + " B"
+                        : "缺失";
+                }
+                catch (Exception) { return "不可读"; }
+            }
+        }
 
-        internal static async Task RunExecutableAsync(string executable, string jt, string dxf, CancellationToken token, IProgress<int> progress)
+        internal static Task RunAsync(string jt, string dxf, CancellationToken token,
+                                      IProgress<(int Percent, string Stage, string Count)> progress,
+                                      double planeToleranceMm = 0)
+            => RunExecutableAsync(Executable, jt, dxf, token, null, progress, planeToleranceMm);
+
+        internal static async Task RunExecutableAsync(string executable, string jt, string dxf, CancellationToken token,
+            IProgress<int> progress, IProgress<(int Percent, string Stage, string Count)> details = null,
+            double planeToleranceMm = 0)
         {
             if (!File.Exists(executable)) throw new FileNotFoundException("缺少 JT→DXF 转换器，请完整安装插件包。", executable);
-            var start = new ProcessStartInfo(executable, Quote(jt) + " " + Quote(dxf) + " --progress")
+            // JT 顶点是 float32，平面性判定必须随坐标尺度放宽；显式传参后旧版转换器也不会误判。
+            string arguments = Quote(jt) + " " + Quote(dxf) + " --progress";
+            if (planeToleranceMm > 0 && !double.IsNaN(planeToleranceMm) && !double.IsInfinity(planeToleranceMm))
+                arguments += " --plane-tolerance " + planeToleranceMm.ToString("0.######", CultureInfo.InvariantCulture);
+            var start = new ProcessStartInfo(executable, arguments)
             {
                 UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true,
                 StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8,
@@ -34,12 +59,17 @@ namespace TxTools.FootingPlanExport
                     string line;
                     while ((line = await process.StandardOutput.ReadLineAsync().ConfigureAwait(false)) != null)
                     {
-                        if (line.StartsWith("::progress::", StringComparison.Ordinal))
-                        {
-                            int end = line.IndexOf('|');
-                            int value;
-                            if (end > 12 && int.TryParse(line.Substring(12, end - 12), out value)) progress.Report(Math.Max(0, Math.Min(100, value)));
-                        }
+                        const string prefix = "::progress::";
+                        if (!line.StartsWith(prefix, StringComparison.Ordinal)) continue;
+                        var fields = line.Substring(prefix.Length).Split('|');
+                        if (fields.Length < 2 || !int.TryParse(fields[0], out int percent) || percent < 0 || percent > 100)
+                            continue;
+                        string count = null;
+                        if (fields.Length == 4 && int.TryParse(fields[2], out int completed) &&
+                            int.TryParse(fields[3], out int total) && completed >= 0 && completed <= total)
+                            count = completed + "/" + total;
+                        progress?.Report(percent);
+                        details?.Report((percent, fields[1], count));
                     }
                     await Task.Run(() => process.WaitForExit()).ConfigureAwait(false);
                     var errors = await stderr.ConfigureAwait(false);

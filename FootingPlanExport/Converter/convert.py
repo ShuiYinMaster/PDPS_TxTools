@@ -15,6 +15,7 @@ from pathlib import Path
 import struct
 import sys
 import tempfile
+import time
 
 import ezdxf
 import numpy as np
@@ -109,15 +110,32 @@ def decode_polyline(body):
                       stored_hashes=dict(topology=topology_hash, mapping=map_hash, coordinates=coordinate_hash))
 
 
+def track_items(items, total, progress, stage, start, end):
+    """Report completed items after each unit of work, with bounded update frequency."""
+    if progress is None:
+        yield from items
+        return
+    progress(start, f'{stage}|0|{total}')
+    last_percent = start
+    last_time = time.monotonic()
+    for completed, item in enumerate(items, 1):
+        yield item
+        percent = start + (end - start) * completed // total
+        now = time.monotonic()
+        if percent > last_percent or now - last_time >= 0.5 or completed == total:
+            progress(percent, f'{stage}|{completed}|{total}')
+            last_percent, last_time = percent, now
+
+
 def load_shapes(path, inventory, progress=None):
     raw = path.read_bytes()
     result = {}
-    total = sum(e['type'] == 7 for e in inventory['segments']['entries'])
-    for entry in inventory['segments']['entries']:
+    entries = inventory['segments']['entries']
+    for entry in entries:
         if entry['type'] not in {1, 4, 7, 31}:
             raise ValueError(f'Unsupported segment type {entry["type"]}; conversion aborted')
-        if entry['type'] != 7:
-            continue
+    shapes = [entry for entry in entries if entry['type'] == 7]
+    for entry in track_items(shapes, len(shapes), progress, 'decode', 10, 22):
         segment = raw[entry['offset'] + 24:entry['offset'] + entry['bytes']]
         element, end = parse_element(segment, 0)
         require(element['type_id'] == POLYLINE, 'Non-polyline geometry is unsupported')
@@ -129,8 +147,6 @@ def load_shapes(path, inventory, progress=None):
             raise ValueError(f'Shape segment {entry["ordinal"]}: {error}') from error
         report.update(segment_id=entry['id'], ordinal=entry['ordinal'])
         result[entry['id']] = (lines, report)
-        if progress:
-            progress(15 + int(45 * len(result) / max(1, total)), 'decode')
     require(result, 'No polyline geometry found')
     return result
 
@@ -193,12 +209,29 @@ def scene_lines(lsg, shapes):
     return lines, roots[0]
 
 
+def float32_slack(points):
+    """Two ULPs of the largest coordinate: JT positions are stored as float32.
+
+    A plane cut through a 20 m scene inherits about 0.002 mm of height jitter
+    even though the source geometry is exactly planar, so a fixed 0.001 mm gate
+    rejects valid files. The allowance only grows with the scene scale, which
+    keeps genuinely mixed planes detectable.
+    """
+    scale = float(np.max(np.abs(points)))
+    if not math.isfinite(scale):
+        raise ValueError('Invalid coordinate magnitude')
+    if scale > 1e30:
+        return math.inf
+    return 2.0 * abs(float(np.spacing(np.float32(scale))))
+
+
 def flatten(lines, tolerance):
     require(math.isfinite(tolerance) and tolerance > 0, 'Plane tolerance must be positive and finite')
     points = np.asarray([p for line in lines for p in line['points']], dtype=float)
     require(len(points) >= 2 and np.isfinite(points).all(), 'Invalid/empty world coordinates')
+    limit = max(tolerance, float32_slack(points))
     # Keep absolute XY coordinates whenever the source is already parallel to XY.
-    if np.ptp(points[:, 2]) <= tolerance:
+    if np.ptp(points[:, 2]) <= limit:
         origin = np.array([0., 0., (points[:, 2].min() + points[:, 2].max()) / 2])
         u, v, normal = np.eye(3)
     else:
@@ -213,7 +246,7 @@ def flatten(lines, tolerance):
         u /= np.linalg.norm(u)
         v = np.cross(normal, u)
     residual = float(np.max(abs((points - origin) @ normal)))
-    require(residual <= tolerance, f'Nonplanar geometry: {residual:.9g} mm exceeds {tolerance} mm')
+    require(residual <= limit, f'Nonplanar geometry: {residual:.9g} mm exceeds {limit:.9g} mm')
     output = []
     for line in lines:
         points3 = np.asarray(line['points'])
@@ -222,7 +255,8 @@ def flatten(lines, tolerance):
         closed = np.array_equal(points3[0], points3[-1])
         output.append(dict(line, xy=points2[:-1].tolist() if closed else points2.tolist(), closed=closed))
     return output, dict(origin=origin.tolist(), u=u.tolist(), v=v.tolist(), normal=normal.tolist(),
-                        max_residual_mm=residual, tolerance_mm=tolerance)
+                        max_residual_mm=residual, tolerance_mm=limit,
+                        requested_tolerance_mm=tolerance, float32_slack_mm=limit - tolerance)
 
 
 def length(points, closed=False):
@@ -271,7 +305,7 @@ def fit_circle(xy):
 
 
 def detect_circles(lines, tolerance, min_points, snap_tolerance=0.2, snap_relative=0.0002,
-                   relative=0.01):
+                   relative=0.01, progress=None):
     """Mark closed polylines that form a complete circle as circle entities.
 
     A loop qualifies only when every vertex lies within `tolerance` of the fitted
@@ -293,7 +327,7 @@ def detect_circles(lines, tolerance, min_points, snap_tolerance=0.2, snap_relati
     require(math.isfinite(snap_relative) and snap_relative >= 0, 'Snap ratio must not be negative')
     require(math.isfinite(relative) and relative >= 0, 'Circle relative tolerance must not be negative')
     detected = 0
-    for line in lines:
+    for line in track_items(lines, len(lines), progress, 'circles', 27, 33):
         if not line['closed'] or len(line['xy']) < min_points:
             continue
         fitted = fit_circle(line['xy'])
@@ -547,13 +581,13 @@ def simplified_loop(xy, tolerance):
     return [[float(p[0]), float(p[1])] for p in reduced]
 
 
-def parameterize_lines(lines, tolerance, min_points, min_angle_deg):
+def parameterize_lines(lines, tolerance, min_points, min_angle_deg, progress=None):
     """Simplify closed rings and split open polylines into line/arc parts."""
     require(math.isfinite(tolerance) and tolerance > 0, 'Shape tolerance must be positive and finite')
     require(math.isfinite(min_angle_deg) and min_angle_deg > 0, 'Minimum arc angle must be positive')
     require(isinstance(min_points, int) and min_points >= 4, 'Arc minimum point count must be at least 4')
     count = 0
-    for line in lines:
+    for line in track_items(lines, len(lines), progress, 'fit', 33, 86):
         if line.get('circle') is not None:
             continue
         points = np.asarray(line['xy'], dtype=float)
@@ -686,7 +720,9 @@ def ring_distance(source, xy, closed):
     return float(best.max())
 
 
-def write_and_verify(lines, plane, output, circle_tolerance=0.1, shape_tolerance=0.1):
+def write_and_verify(lines, plane, output, circle_tolerance=0.1, shape_tolerance=0.1, progress=None):
+    if progress:
+        progress(86, 'prepare')
     doc = ezdxf.new('R2010', setup=True)
     doc.units = 4
     doc.header['$MEASUREMENT'] = 1
@@ -697,7 +733,7 @@ def write_and_verify(lines, plane, output, circle_tolerance=0.1, shape_tolerance
             rgb = [round(max(0, min(1, x)) * 255) for x in line['rgba'][:3]]
             doc.layers.new(line['layer'], dxfattribs={'color': 7, 'true_color': ezdxf.colors.rgb2int(rgb)})
     items = emissions(lines)
-    for line, part in items:
+    for line, part in track_items(items, len(items), progress, 'entities', 87, 93):
         attrs = {'layer': line['layer']}
         kind = part['kind']
         if kind == 'circle':
@@ -721,15 +757,22 @@ def write_and_verify(lines, plane, output, circle_tolerance=0.1, shape_tolerance
     # Validate a temporary file before replacing the requested output.
     with tempfile.TemporaryDirectory(dir=output.parent) as tmp:
         candidate = Path(tmp) / 'candidate.dxf'
+        if progress:
+            progress(93, 'write')
         doc.saveas(candidate)
+        if progress:
+            progress(94, 'readback')
         check = ezdxf.readfile(candidate)
+        if progress:
+            progress(95, 'audit')
         audit = check.audit()
         require(not audit.errors and not audit.fixes, 'DXF structural audit failed or required repairs')
         entities = list(check.modelspace())
         require(check.units == 4 and len(entities) == len(items), 'DXF unit/entity count mismatch')
         max_xy, max_world, max_circle, max_line, max_arc, max_simplify = 0., 0., 0., 0., 0., 0.
         origin, u, v = (np.asarray(plane[k]) for k in ('origin', 'u', 'v'))
-        for (source, part), entity in zip(items, entities):
+        pairs = zip(items, entities)
+        for (source, part), entity in track_items(pairs, len(items), progress, 'verify', 96, 98):
             require(entity.dxf.layer == source['layer'], 'DXF layer mismatch')
             kind = part['kind']
             if kind == 'circle':
@@ -846,23 +889,25 @@ def convert(source, output, tolerance=0.001, progress=None, circles=True,
     require(source.resolve() != output.resolve() and output.suffix.lower() == '.dxf', 'Output must be a distinct .dxf file')
     raw = source.read_bytes()
     require(raw[:80].startswith(b'Version 10.6 JT') and len(raw) > 109 and raw[80] == 0, 'This version supports little-endian JT 10.6 only')
+    progress(4, 'inventory')
     inventory = analyze(source)
-    progress(10, 'inventory')
     require(not inventory['toc']['overlapping_segments'] and not inventory['segments']['xz_failures'], 'Invalid JT container')
     shape_data = load_shapes(source, inventory, progress)
+    progress(22, 'scene')
     lines3, root = scene_lines(parse_lsg(source), shape_data)
-    progress(70, 'scene')
+    progress(25, 'plane')
     bbox, bbox_error, bbox_tolerance = verify_source_bounds(lines3, root)
     lines2, plane = flatten(lines3, tolerance)
-    progress(80, 'plane')
     circle_enabled = bool(circles)
     circles = (detect_circles(lines2, circle_tolerance, circle_min_points, snap_tolerance,
-                              snap_relative, circle_relative)
+                              snap_relative, circle_relative, progress)
                if circle_enabled else 0)
     shape_enabled = bool(shapes)
-    parts = parameterize_lines(lines2, shape_tolerance, circle_min_points, arc_min_angle) if shape_enabled else 0
-    verification = write_and_verify(lines2, plane, output, circle_tolerance, shape_tolerance if shape_enabled else circle_tolerance)
-    progress(95, 'verify')
+    parts = (parameterize_lines(lines2, shape_tolerance, circle_min_points, arc_min_angle, progress)
+             if shape_enabled else 0)
+    verification = write_and_verify(lines2, plane, output, circle_tolerance,
+                                    shape_tolerance if shape_enabled else circle_tolerance, progress)
+    progress(99, 'report')
     verification.update(root_index_count_matches=True, root_bounds_within_float32_tolerance=True,
                         root_bbox_tolerance_mm=bbox_tolerance)
     xy = np.asarray([p for line in lines2 for p in line['xy']])

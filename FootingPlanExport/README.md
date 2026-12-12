@@ -2,29 +2,36 @@
 
 TxTools 主程序集中的 PS 2402 按钮：`TxTools.FootingPlanExport.FootingPlanExportCommand`。
 
-界面仅包含 Z 距离输入、导出按钮和进度条。距离单位 mm，以全局 Z=0 为基准，正值向上、负值向下，默认值 +3；截平面平行于全局 XY。无需选择设备，也不读取当前选择集。自动收集场景中的可见顶层组件，嵌套组件通过祖先只处理一次。
+界面只包含 Z 距离输入、导出按钮、一条细进度条和进度条下方的阶段文字。距离单位 mm，以全局 Z=0 为基准，正值向上、负值向下，默认值 +3；截平面平行于全局 XY。无需选择设备，也不读取当前选择集。窗口只保留关闭按钮、不显示图标，避免窄窗口在 PS 皮肤和高 DPI 下把右上角按钮挤出客户区。
 
-创建截平面之前先读取场景可见包围盒，Z 距离落在包围盒之外时直接报错并给出实际范围，不再进入原生命令。
+Z 距离落在场景可见包围盒之外时直接报错并给出实际范围，不进入场景写入。
 
-点击导出后创建并激活临时截平面，关闭原来激活的截平面，把临时截平面放入当前选择集（结束后恢复原选择），调用图形视图的 ShowContours / UpdateContours 和 `TxApplication.RefreshDisplay()`，然后执行原生菜单 “Save Section Contour as Component” 对应的准确命令 `DnSectionCommands.CUiSecSaveContourAsComponentCmd`。
+截面轮廓从图形视图里取，不再执行原生命令、不弹窗：
 
-原生命令的 enabler 依赖图形视图已经生成并发布的截面轮廓，而同步 SDK 调用链不会让 PS 走完一次自身的刷新周期，因此不能只查询一次 enabler。实现上先按 Clip 开、Clip 关两种显示状态分别刷新轮廓，再泵消息并轮询 enabler（首次 3 s、第二次 1.5 s），就绪后才执行命令。轮询期间响应取消。
+1. 创建并激活临时截平面（`PhysicalRoot.CreateSection`），关闭原有激活截平面，打开 `ShowContours`，按 Clip 开、Clip 关两种状态各刷新一次（`UpdateContours` + `RefreshDisplay`）。
+2. 轮询 `TxGraphicSectioningUtilsEx.GetPrimaryComponent(图形视图, 截平面)`，取到的就是 `DnSectionCommands.CUiSecSaveContourAsComponentCmd` 内部使用的那一个截面组件（`TxGraphicViewer` 本身是 `TxViewerControl` 并实现 `ITxGraphicSectioning`，走的是 `TxGraphicSectioningUtilsImpl.GetPrimaryComponent(viewerId, sectionImpl)`）。轮询条件换成组件本身，不再依赖原生命令的 enabler。
+3. 用 `EngineeringInternalExtension.TxDocumentEx.SaveCollectionToJtAssembly` 把该组件写成 JT：`TxRose.saveCollectionToJtAssembly` → `appApproxCollectionExportToJT`，与 PS 自身“导出到 Vis”以及截面保存对话框背后用的是同一个近似几何导出，只是目标路径由插件给出，JT 10.6 单文件、不含精确 B-rep。
+4. 内部导出不可用时（缺少 `EngineeringInternalExtension.dll`）回退到公共 SDK：`ITxStorable.StorageObject` → `TxLocalStorage.SaveComponent()`，由 `appLocalComponentSave` 返回 JT 全路径；组件在库中时改读 `TxLibraryStorage.FullPath`。
 
-enabler 始终未启用时，错误信息给出该高度的场景可见 Z 范围、穿过该高度的组件数量以及对应处置建议，便于区分“高度处没有零件”和“轮廓未生成”两种情况。
+不执行 `DnSectionCommands.CUiSecSaveContourAsComponentCmd`：它最后一步是 `ComponentOperations.CopyComponentToLibrary`（原生交互命令），必然弹出 “Save Component As”，只能用后台线程监视窗口并代填路径。这里直接取组件，整条链路无窗口、无人工确认。
 
-该命令是交互式的半模态命令：它不在场景里留下组件，而是弹出 “Save Component As” 另存为对话框，由用户挑选 `.cojt` 路径。该对话框会校验文件名，带路径分隔符的名字会被 PS 拒绝（`The following characters are illegal for use in filenames`），因此只能填写纯文件名。导出必须全自动，所以 `SaveComponentDialog` 在命令运行期间由一个后台线程监视本进程内的另存为窗口：按“文件名编辑框默认以 `.cojt` 结尾”定位文件名，写入本次唯一的 `Contour_<GUID>.cojt`，先用 `CDM_GETFOLDERPATH` 读回对话框当前文件夹（失败时退回“文本是绝对路径的组合框”），再点击确认，并等对话框真正关闭后才认定保存成功。命令同步阻塞和异步弹出两种情况都能处理，两者都按“cojt 落盘”而不是按组件差集判定成功。
+`TxPhysicalRoot.CreateSectionCut`（`apiSectionComponentCreateSectionCutAsLocalComponent`）在 2402 实测直接抛 `SEHException`，PS 自身命令也不使用它，已弃用。
 
-命令返回后最多等待 12 s 让 cojt 落盘。PS 的另存为不保证采用插件写入的文件名与目录：实测产物会以它自己的 GUID 命名、落在“上次保存目录”（可能正是缓存根 `TxToolsCache/FootingPlanExport`），因此成功判定不依赖文件名，而是在命令前后对缓存根和本次运行目录做 cojt 快照，只认本次新出现的那个；找不到时再依次退回对话框确认路径、本次运行目录、按唯一文件名在常见根目录的受限搜索。确定 cojt 后递归取最浅层的 JT（cojt 内部层级不固定），复制到 `FootingPlan_<GUID>.cojt/FootingPlan.jt` 再交给转换器。产物落在缓存目录以外时，JT 抽取完成后立即删除这次生成的临时 cojt 目录；落在缓存目录内则随缓存一起清理。cojt 未出现时，若场景中出现了一个新的顶层组件，则退回 `TxLocalStorage.SaveComponent()` 取 JT（兼容在场景里生成组件的版本）；两种情况都不成立时报错，并打印目标文件名、对话框目录、是否已点保存、确认路径等诊断。这个临时 COJT 目录只用于承载可视化 JT 的中转，不生成正式 PS 资源库元数据；不调用 SaveToLibrary 或 EndModeling，也不改变当前工程库路径。最后恢复原截平面、轮廓显示状态和选择集，并只清理本次创建的对象。
+写出的 JT 先校验文件头，再复制到 `FootingPlan_<GUID>.cojt/FootingPlan.jt` 交给转换器。临时截平面在 `SceneUndoScope` 内创建并在结束时删除，原有截平面与图形视图选项恢复；截面组件属于图形视图，不由插件删除。删除失败会把缓存标记为不可信并阻止下一次导出。运行日志位于缓存目录的 `export-progress.log`，逐个记录分支结果与失败原因。
 
-场景对象与导出文件的名称一律使用纯 ASCII（`FootingPlane_<GUID>`、`FootingPlan_<GUID>`、`Contour_<GUID>.cojt`、`FootingPlan.dxf`、`FootingPlan_Z+3.dxf`），避免原生截面命令与 JT 存储在中文名称下走 Unicode→ANSI 转换后退化为问号。
+场景对象与缓存文件的名称使用纯 ASCII（`FootingPlane_<GUID>`、`FootingPlan_<GUID>.cojt`、`FootingPlan.dxf`），避免 JT 存储在中文名称下走 Unicode→ANSI 转换后退化为问号。交给用户的 DXF 使用默认名 `<文档名>_<yyyyMMdd>_<序号>.dxf`：文档名取当前研究名，取不到时用工程文件名，再退回 `FootingPlan`；非法文件名字符替换为下划线；序号按目标目录中已有的同名前缀文件递增（两位起），不会覆盖上一次导出。
 
 转换时显示进度；完成后自动弹出标准 DXF 保存对话框。成功保存、校验并确认临时场景引用已移除后，清理本次 COJT 缓存，并显示最终 DXF 路径。取消保存时保留转换结果，再点同一导出按钮可重新选择保存位置。错误详情写入缓存中的 error.log；保存阶段错误优先显示，清理错误追加显示。
 
 SDK 调用只在 PS UI 线程执行，使用主项目 SceneUndoScope 管理临时场景变更；独立转换器异步执行。关闭正在工作的窗体会请求取消，当前 SDK 调用结束后响应。
 
-主项目通过 tools/Build.ps1 编译。转换器源码在 Converter，运行依赖在同级 TxTools.Local/dependencies/footing-plan-export/converter。重建转换器使用本模块 BuildConverter.ps1。主项目构建目标将完整运行目录复制到输出的 FootingPlanExport/converter，部署时须与 TxTools.dll 一同更新。需要 PS 已连接且启用原生 Save Section Contour as Component 命令；不可用时明确报错。
+主项目通过 tools/Build.ps1 编译。转换器源码在 Converter，运行依赖在同级 TxTools.Local/dependencies/footing-plan-export/converter。重建转换器使用本模块 BuildConverter.ps1。主项目构建目标将完整运行目录复制到输出的 FootingPlanExport/converter，部署时须与 TxTools.dll 一同更新。运行需要 PS 已连接；近似 JT 导出依赖 PS 自带的 `EngineeringInternalExtension.dll`（引用指向 `ProcessSimulateDllDir`，不复制到输出目录，运行时使用 PS 已加载的那一份），缺失时自动回退到 `TxLocalStorage.SaveComponent()`。
 
 JT 转换支持小端 JT 10.6、非量化 XYZ Polyline、毫米单位及单 LOD，其他表示明确报错。输出 DXF 为毫米制 1:1，回读核对顶点、数量、单位与开闭状态。
+
+平面性校验在 `--plane-tolerance` 之上叠加两个 float32 ULP：JT 顶点按 float32 存储，20 m 尺度的工程即使几何严格共面，高度也会有约 0.002 mm 的抖动，固定 0.001 mm 会把有效文件判成“非共面”。容差只随坐标量级增长，混合平面仍然会被拒绝；判定为共面且平行于 XY 时保留绝对 XY 坐标，不做旋转。
+
+插件按本次场景可见包围盒算出 `0.01 mm` 与 `2.5×float32 相对精度` 中的较大值，显式传给转换器，因此即使目标机器上的 `JtToDxf.exe` 没有同步更新也不会误判。`export-progress.log` 会记录转换器的修改时间、大小与本次平面容差，便于核对部署版本。
 
 闭合多段线如果整体构成一个完整圆，转换器输出 CIRCLE 实体。判定同时满足四个条件：顶点数不少于 `--circle-min-points`（默认 16）；所有顶点到拟合圆的径向偏差不超过 `--circle-tolerance`（默认 0.1 mm）；顶点确实绕圆心一周（无 ≥180° 的角度缺口）；弦长不超过 `2r·sin(π/点数)·1.25` —— 最后一条用来否决六边形、八边形、方形这类「顶点同样落在圆上」的真实多边形。拟合用 Kåsa 代数最小二乘加径向距离 Gauss-Newton 精修。`--no-circles` 关闭该行为。回读阶段对每个 CIRCLE 重新计算原始顶点到圆心距，偏差超过该圆自己的容差即判失败。
 
