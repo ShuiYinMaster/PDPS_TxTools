@@ -448,7 +448,7 @@ namespace TxTools.FenceBuilder
             BreakDrawing();
             if (_drawingDocument == null) BindDrawingDocument();
             _drawingZ = point.Z;
-            _drawingPath = new FencePath { StartPost = post };
+            _drawingPath = new FencePath { StartPost = post, StartPostId = post.Id };
             AddDrawingNode(_drawingPath, point, post);
             _drawingPaths.Add(_drawingPath);
             _sourceTabs.SelectedTab = _drawingPage;
@@ -871,7 +871,9 @@ namespace TxTools.FenceBuilder
                 bool drawDraft = anchorsValid && !editingSavedPath;
                 FenceViewport.Draw(_drawingPreview, drawDraft ? (IReadOnlyList<BaseSegmentChain>)chains : Array.Empty<BaseSegmentChain>(),
                     layout, parameters, drawDraft ? (IEnumerable<TxVector>)startPoints : Array.Empty<TxVector>(), anchorsValid ? invalid : null,
-                    _existingBaseline, change?.Removed, editingSavedPath, ground);
+                    _existingBaseline, change?.Removed, editingSavedPath, ground,
+                    _drawingPaths.Where(path => path.StartPost != null && path.Nodes.Count > 0 && path.StartPost.IsValid())
+                        .Select(path => path.Nodes[0].Point()));
                 (_drawingViewer ?? TxApplication.ViewersManager.GraphicViewer)?.Refresh();
                 string counts = layout == null ? "仅预览中心线" : $"{layout.Posts.Count} 根立柱 · {layout.Panels.Count} 片网片";
                 if (!widthValid) counts = "标称网片太窄，请增大宽度或减小外框截面";
@@ -907,14 +909,39 @@ namespace TxTools.FenceBuilder
                 UpdateDrawingControls("所选围栏已从当前工程移除，请重新拾取。");
                 return;
             }
+            string saved = FenceDesign.ReadSource(_drawingTarget);
+            if (saved != _originalDrawing?.Source && !_drawingActive && !HasDrawingChanges())
+            {
+                var latest = saved == null ? null : FenceDesign.Load(_drawingTarget);
+                _drawingPaths.Clear();
+                _drawingPath = null;
+                _drawingParametersChanged = false;
+                BindDrawingTarget(_drawingTarget, latest, _appendDrawing);
+                _existingBaseline = null;
+            }
             var solids = FencePanelEdit.Owned<TxSolid>(_drawingTarget);
             if (_existingBaseline?.IsCurrent(solids) == true) return;
             _existingBaseline = new FenceSceneBaseline(_drawingTarget, solids, Log);
+            RefreshContinuationPosts();
             if (_originalDrawing == null && _drawingPaths.Count == 0 && _existingBaseline.Posts.Count > 0)
                 _drawingZ = _existingBaseline.Posts[0].Value.Z;
             if (_targetInModeling && !_appendDrawing && _originalDrawing != null && !HasDrawingChanges() &&
                 !FencePathUpdate.MatchesOriginal(_existingBaseline, _originalDrawing)) StartSceneContinuation();
             _drawingDirty = true;
+        }
+
+        private void RefreshContinuationPosts()
+        {
+            if (!_appendDrawing) return;
+            foreach (var path in _drawingPaths.Where(item => item.Nodes.Count > 0 && item.StartPostId != null))
+            {
+                var live = _existingBaseline.Posts.FirstOrDefault(item => item.Key.Id == path.StartPostId);
+                if (live.Key == null || Math.Abs(live.Value.Z - _drawingZ) > 0.01) continue;
+                path.StartPost = live.Key;
+                var first = path.Nodes[0];
+                path.Nodes[0] = new FencePathNode(first.Id, live.Value);
+                path.PickedPosts[first.Id] = live.Key;
+            }
         }
 
         private void StartSceneContinuation()
@@ -931,8 +958,12 @@ namespace TxTools.FenceBuilder
                     ? $"已选「{_drawingTarget.Name}」。请点击【进入建模】或在 PS 中进入建模后编辑。"
                     : $"已选「{_drawingTarget.Name}」。当前无法进入建模，请在 PS 中检查资源状态。";
             if (_drawingActive)
+            {
+                if (_drawingPath?.StartPost?.IsValid() == true)
+                    return $"从立柱「{_drawingPath.StartPost.Name}」续画。左键选取下一点，Esc 断开另起。";
                 return _drawingPath == null ? "在 PS 三维视口任意位置左键选取新起点。"
                     : "继续左键选点，Esc 断开另起，双击或点击完成本次绘制。";
+            }
             if (_drawingTarget != null)
             {
                 if (_appendDrawing && !HasDrawingChanges()) return "已读取现场立柱和网片。可从立柱续画或新增路径。";

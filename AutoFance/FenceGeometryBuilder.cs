@@ -494,7 +494,7 @@ namespace TxTools.FenceBuilder
 
         internal static void BuildPanelGeometry(TxComponent comp, TxVector leftEdge, TxVector dirAlong, TxVector normal,
             double panelW, FenceParameters p, BuildResult result, Action<string> log, bool orientBoxes, string prefix = "Fence",
-            Action<TxSolid> registered = null)
+            Action<TxSolid> registered = null, bool buildMesh = true)
         {
             double frameDim = Math.Max(p.MeshFrameWidth, p.MeshFrameThickness);
             double meshBotZ = leftEdge.Z;
@@ -563,7 +563,7 @@ namespace TxTools.FenceBuilder
             //    几何中心(沿 dirAlong): leftEdge + frame + innerW/2 = panelW/2
             //    几何中心(沿世界 Z): meshBotZ + frame + innerH/2
             //    PS 自选 X/Y 时,二者都在 dirAlong-Z 平面里,都是大尺寸,X/Y 谁朝哪边视觉上一致
-            if (innerW > 1.0 && innerH > 1.0)
+            if (buildMesh && innerW > 1.0 && innerH > 1.0)
             {
                 TxVector nrm = normal;
                 // 中央点 (在网片几何中央)

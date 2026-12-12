@@ -31,7 +31,7 @@ namespace TxTools.FenceBuilder
         {
             if (!FenceDesign.IsFinite(width) || width <= 0) throw new InvalidOperationException("请输入大于零的网片宽度。");
             var placements = ForSelection(document, selected, log);
-            var batches = placements.Select(placement => placement.Prepare(placement.PlanWidths(width))).ToList();
+            var batches = placements.Select(placement => placement.Prepare(placement.PlanWidths(width, preview))).ToList();
             if (preview == null) ApplyBatch(batches);
             else DrawBatches(preview, batches);
         }
@@ -84,16 +84,17 @@ namespace TxTools.FenceBuilder
             }
             if (!edgeSpacing)
             {
-                var intervals = segments.Select((item, i) => (Min: item.Min + offsets[i], Max: item.Max + offsets[i]))
+                var intervals = segments.Select((item, i) => (Min: item.Min + offsets[i], Max: item.Max + offsets[i], Edit: item.Panel.Edit))
                     .OrderBy(item => item.Min).ToList();
-                double rightmost = intervals[0].Max;
+                var rightmost = intervals[0];
                 foreach (var interval in intervals.Skip(1))
                 {
-                    if (interval.Min < rightmost - GateSettingTolerance)
-                        throw new InvalidOperationException(gap.HasValue
-                            ? "该中心距会使围栏或底板重叠。请增大中心距，或使用外缘净距。"
-                            : "只对齐会使围栏或底板重叠，请设置间距。");
-                    rightmost = Math.Max(rightmost, interval.Max);
+                    if (interval.Min < rightmost.Max - GateSettingTolerance)
+                        throw new Constraint(gap.HasValue
+                            ? $"该中心距会使围栏或底板重叠，受{DescribeWidthPanel(interval.Edit)}限制。可增大中心距或选用外缘净距。"
+                            : $"对齐后围栏或底板重叠，受{DescribeWidthPanel(interval.Edit)}限制。请设置间距。",
+                            rightmost.Edit.Center, interval.Edit.Center);
+                    if (interval.Max > rightmost.Max) rightmost = interval;
                 }
             }
 
@@ -108,6 +109,8 @@ namespace TxTools.FenceBuilder
                 group.Key.Prepare(group.Select(item => item.Target).ToList())).ToList();
             if (preview != null)
             {
+                preview.Marker(first.Center, FenceViewport.EditPreview.Fixed);
+                preview.Note = "黄色标记为固定基准网片";
                 DrawBatches(preview, batches);
                 return Array.Empty<double>();
             }
@@ -142,7 +145,8 @@ namespace TxTools.FenceBuilder
             if (panel.StartPost == null || panel.EndPost == null || panel.StartPost.Id == panel.EndPost.Id ||
                 _panels.Any(other => other != panel && new[] { other.StartPost?.Id, other.EndPost?.Id }
                     .Any(id => id == panel.StartPost.Id || id == panel.EndPost.Id)))
-                throw new InvalidOperationException("间距与对齐适用于两端支撑独立的网片。共用立柱的网片可以批量改宽。");
+                throw new Constraint($"{DescribeWidthPanel(panel.Edit)} 缺少独立的两端立柱或存在共用柱。请选择可独立排布的网片。",
+                    panel.Edit.Hinge, panel.Edit.Latch);
 
             foreach (var post in new[] { panel.StartPost, panel.EndPost })
             {
@@ -155,12 +159,15 @@ namespace TxTools.FenceBuilder
             }
         }
 
-        private List<Target> PlanWidths(double width)
+        private List<Target> PlanWidths(double width, FenceViewport.EditPreview preview)
         {
             // 沿共柱关系传递网片宽度变化；有转角接入时以该立柱为固定点。
             var edges = _selected.Select((panel, i) =>
             {
                 TxVector a = panel.Edit.Hinge, b = panel.Edit.Latch;
+                double minimum = MinimumSpan(panel.Edit);
+                if (width < minimum)
+                    throw new Constraint($"{DescribeWidthPanel(panel.Edit)} 的净宽至少为 {minimum:F2} mm。", a, b);
                 return (Panel: panel, A: a, B: b, From: panel.StartPost?.Id ?? "\u0000A" + i,
                     To: panel.EndPost?.Id ?? "\u0000B" + i, Change: Scaled(Direction(a, b), width - FencePanelEdit.Length(a, b)));
             }).ToList();
@@ -179,9 +186,30 @@ namespace TxTools.FenceBuilder
                 TxVector axis = Direction(edge.A, edge.B);
                 foreach (var side in outside)
                 {
-                    if (Math.Abs(Dot(axis, Direction(side.Edit.Hinge, side.Edit.Latch))) >= 0.99999) continue;
+                    if (!side.Edit.Data.IsGate && Math.Abs(Dot(axis, Direction(side.Edit.Hinge, side.Edit.Latch))) >= 0.99999) continue;
                     if (Id(side.StartPost) == edge.From || Id(side.EndPost) == edge.From) fixedCorners.Add(edge.From);
                     if (Id(side.StartPost) == edge.To || Id(side.EndPost) == edge.To) fixedCorners.Add(edge.To);
+                }
+            }
+            if (preview != null && fixedCorners.Count > 0)
+            {
+                foreach (var post in _movingPosts.Where(part => fixedCorners.Contains(part.Id)))
+                    preview.Marker(post.AbsoluteLocation.Translation, FenceViewport.EditPreview.Fixed);
+                preview.Note = "黄色标记为共用的固定端";
+                if (edges.Count == 1)
+                {
+                    var edge = edges[0];
+                    double current = edge.Panel.Edit.GateWidth;
+                    bool startFixed = fixedCorners.Contains(edge.From), endFixed = fixedCorners.Contains(edge.To);
+                    if (startFixed && endFixed) preview.Note += $" · 可用净宽 {current:F2} mm";
+                    else
+                    {
+                        TxSolid free = startFixed ? edge.Panel.EndPost : edge.Panel.StartPost;
+                        TxVector inward = startFixed ? Direction(edge.B, edge.A) : Direction(edge.A, edge.B);
+                        double min = Math.Max(MinimumSpan(edge.Panel.Edit), current - TravelLimit(outside, free, inward).Distance);
+                        double max = current + TravelLimit(outside, free, Scaled(inward, -1)).Distance;
+                        preview.Note += double.IsPositiveInfinity(max) ? $" · 最小净宽 {min:F2} mm" : $" · 净宽范围 {min:F2}–{max:F2} mm";
+                    }
                 }
             }
 
@@ -208,7 +236,7 @@ namespace TxTools.FenceBuilder
                         if (shifts.TryGetValue(other, out var existing))
                         {
                             if (!Near(existing, shift, GateSettingTolerance))
-                                throw new InvalidOperationException($"所选网片形成闭环，{DescribeWidthPanel(edge.Panel.Edit)} 处的共用立柱无法同时满足目标宽度。请分段调整。");
+                                throw new Constraint($"所选网片形成闭环，{DescribeWidthPanel(edge.Panel.Edit)} 的共用立柱无法满足目标宽度。请分段调整。", edge.A, edge.B);
                         }
                         else { shifts.Add(other, shift); queue.Enqueue(other); }
                     }
@@ -221,8 +249,10 @@ namespace TxTools.FenceBuilder
                 if (conflict.Key != null)
                 {
                     var edge = edges[component.First(i => edges[i].From == conflict.Key || edges[i].To == conflict.Key)];
-                    var fixedEnd = edge.From == conflict.Key ? edge.A : edge.B;
-                    throw new InvalidOperationException($"{DescribeWidthPanel(edge.Panel.Edit)} 的拐角固定端（X {fixedEnd.X:F0}，Y {fixedEnd.Y:F0}）限制了目标宽度。可将相邻网片一起选中调整。");
+                    var points = _movingPosts.Where(post => cornerShifts.Any(pair => pair.Key == post.Id))
+                        .Select(post => post.AbsoluteLocation.Translation).ToArray();
+                    string scope = component.Count == 1 ? $"当前可用净宽 {edge.Panel.Edit.GateWidth:F2} mm。" : "请分段调整或把相邻网片一并选中。";
+                    throw new Constraint($"{DescribeWidthPanel(edge.Panel.Edit)} 的共用固定端限制了此次改宽。{scope}", points);
                 }
                 foreach (int i in component)
                 {
@@ -286,7 +316,7 @@ namespace TxTools.FenceBuilder
                     var world = new TxTransformation { Translation = shift };
                     batch.Changes.AddRange(panel.Edit.Solids.Select(part => Rigid(part, world)));
                 }
-                else AddAdjusted(batch.Changes, panel.Edit, a, b, fit.Start, fit.End);
+                else PlanAdjustment(batch.Changes, panel.Edit, a, b, fit.Start, fit.End);
                 batch.Endpoints.Add((panel.Edit, fit.Start, fit.End, a, b));
             }
             return batch;
@@ -294,7 +324,11 @@ namespace TxTools.FenceBuilder
 
         private static void DrawBatches(FenceViewport.EditPreview preview, IEnumerable<Batch> batches)
         {
-            foreach (var batch in batches) DrawChanges(preview, batch.Changes, batch.Placement._accepted);
+            foreach (var batch in batches)
+            {
+                DrawSupports(preview, batch.Changes, batch.Placement._accepted);
+                foreach (var item in batch.Endpoints) item.Edit.DrawPreview(preview, item.Start, item.End, item.Edit.Data.Height);
+            }
         }
 
         private static void ApplyBatch(List<Batch> batches, Action verify = null)
@@ -309,6 +343,8 @@ namespace TxTools.FenceBuilder
                     FencePanelEdit.SetEditingScope(batch.Placement._selected[0].Edit.Owner);
                     started.Add(batch);
                     ApplyChanges(batch.Changes, GateSettingTolerance);
+                    foreach (var item in batch.Endpoints)
+                        VerifyPanelEndpoints(item.Edit, item.Start, item.End);
                     foreach (var item in batch.Endpoints)
                     {
                         batch.Written++;

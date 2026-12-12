@@ -246,6 +246,28 @@ namespace TxTools.FenceBuilder
         private static IEnumerable<TxSolid> PartsToRemove(CornerPlan plan) =>
             plan.Corner.Bridge.Edit.Solids.Concat(CornerParts(plan.Corner));
 
+        private void CheckCornerRemoval(List<CornerPlan> removing)
+        {
+            if (removing.Count == 0) return;
+            var solids = FencePanelEdit.Owned<TxSolid>(_owner);
+            var posts = ReadPosts(solids);
+            var panels = FencePanelEdit.InResource(_owner, _log);
+            var unresolved = FencePanelEdit.UnresolvedPanelParts(solids, panels);
+            var topology = ReadTopology(panels, posts);
+            foreach (var plan in removing)
+            {
+                var corner = plan.Corner;
+                var fold = posts.FirstOrDefault(item => item.Key.Id == corner.Post.Id);
+                string bridgeId = corner.Bridge.Edit.Solids[0].Id, neighbourId = corner.Neighbour.Edit.Solids[0].Id;
+                if (fold.Key == null || MayTouchUnresolved(unresolved, fold.Value) ||
+                    topology.Any(panel => MayTouch(panel, fold) &&
+                        !panel.Edit.Solids.Any(part => part.Id == bridgeId || part.Id == neighbourId)))
+                    throw new Constraint("折点立柱已连接其他围栏，须保留立柱和接片。", corner.Origin);
+                if (PartsToRemove(plan).Any(part => !part.CanBeDeleted))
+                    throw new Constraint("折点的接片、立柱或底板已锁定，无法自动收回。", corner.Origin);
+            }
+        }
+
         private void RemoveCornerGroups(Corner corner)
         {
             FencePanelEdit.RemoveEmptyGroup(corner.Bridge.Edit.Group, _log);

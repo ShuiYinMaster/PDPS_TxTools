@@ -294,9 +294,11 @@ namespace TxTools.FenceBuilder
             return solid;
         }
 
+        internal static double MinimumClearWidth(double frameSize) => 2 * (2 * frameSize + 2 + HingeGap) + MeetingGap;
+
         internal static void CheckWidth(double clearWidth, double frameSize)
         {
-            double minimum = 2 * (2 * frameSize + 2 + HingeGap) + MeetingGap;
+            double minimum = MinimumClearWidth(frameSize);
             if (!FenceDesign.IsFinite(clearWidth) || clearWidth < minimum - 1e-6)
                 throw new InvalidOperationException($"门净宽至少需要 {minimum:F2} mm，才能容纳两片门扇及间隙。");
         }

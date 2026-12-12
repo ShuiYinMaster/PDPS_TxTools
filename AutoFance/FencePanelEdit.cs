@@ -872,7 +872,8 @@ namespace TxTools.FenceBuilder
             AppearanceHelper.TrySetColor(solid, Color.DimGray, log);
         }
 
-        internal static int DeleteSelection(IReadOnlyList<FencePanelEdit> panels, Action<string> log, Action changed, bool removeEndPosts = false)
+        internal static int DeleteSelection(IReadOnlyList<FencePanelEdit> panels, Action<string> log, Action changed,
+            bool removeEndPosts = false, TxSolid requiredPost = null)
         {
             var resources = panels.GroupBy(panel => panel.Owner.Id).ToList();
             foreach (var resource in resources) RequireModeling(resource.First().Owner);
@@ -891,6 +892,8 @@ namespace TxTools.FenceBuilder
                         throw new InvalidOperationException("所选围栏包含重叠的部件记录，请重新拾取网片或门。");
                 }
                 var supportParts = UnusedSupports(resource.ToList(), owner, removeEndPosts, log);
+                if (requiredPost != null && !supportParts.Any(part => part.Id == requiredPost.Id))
+                    throw new InvalidOperationException("无法确认中间柱在合并后失去全部连接，已保留原网片。");
                 shared.Add(owner.Id, supportParts);
                 foreach (TxSolid solid in supportParts)
                 {
@@ -980,12 +983,37 @@ namespace TxTools.FenceBuilder
             catch (Exception ex) { log?.Invoke("[围栏编辑] 无法清理空组：" + ex.Message); }
         }
 
-        internal TxManipulator Highlight(TxPhysicalRoot root, bool? hingeAtEnd = null, bool linked = false)
+        internal void DrawPreview(FenceViewport.EditPreview preview, TxVector start, TxVector end, double height)
+        {
+            if (IsDoubleGate)
+            {
+                var span = new FenceDoubleGate.Span(start, end, Data.JambWidth);
+                double frame = Data.JambWidth;
+                var jamb = Solids.First(part => HasRole(part, FenceDoubleGate.LeftJamb));
+                double ground = jamb.AbsoluteLocation.Translation.Z;
+                double jambHeight = start.Z + height - frame - ground;
+                preview.Box(new TxVector(start.X, start.Y, ground), span.Axis, frame, frame, jambHeight);
+                preview.Box(FenceDoubleGate.Along(new TxVector(end.X, end.Y, ground), span.Axis, -frame),
+                    span.Axis, frame, frame, jambHeight);
+                preview.Box(new TxVector(start.X, start.Y, start.Z + height - frame), span.Axis, span.Width, frame, frame);
+                double leafHeight = height - frame - FenceDoubleGate.HingeGap;
+                preview.Face(span.LeftHinge, FenceDoubleGate.Along(span.LeftHinge, span.LeafAxis(false, Data.IsOpen), span.LeafWidth), leafHeight);
+                preview.Face(span.RightHinge, FenceDoubleGate.Along(span.RightHinge, span.LeafAxis(true, Data.IsOpen), span.LeafWidth), leafHeight);
+                return;
+            }
+            if (Data.IsOpen && Data.HingeRight) start = QuarterTurn(end, -1).Transform(start);
+            else if (Data.IsOpen) end = QuarterTurn(start, 1).Transform(end);
+            preview.Face(start, end, height);
+        }
+
+        internal TxManipulator Highlight(TxPhysicalRoot root, bool? hingeAtEnd = null, bool linked = false, bool anchor = false)
         {
             TxVector a = Hinge, b = Latch;
             var preview = root.CreateManipulator(new TxManipulatorCreationData("围栏选片", new TxTransformation()));
             try
             {
+                if (anchor)
+                    new FenceViewport.EditPreview(preview).Marker(Center, FenceViewport.EditPreview.Fixed, 30);
                 if (hingeAtEnd.HasValue)
                 {
                     TxVector hinge = hingeAtEnd.Value ? b : a;

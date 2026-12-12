@@ -10,30 +10,32 @@ namespace TxTools.FenceBuilder
         {
             private readonly TxManipulator _preview;
             private static readonly TxColor Target = new TxColor(220, 88, 240);
+            internal static readonly TxColor Added = new TxColor(65, 221, 147);
+            internal static readonly TxColor Removed = new TxColor(250, 101, 67);
+            internal static readonly TxColor Fixed = new TxColor(246, 171, 46);
             internal bool HasElements { get; private set; }
+            internal string Note { get; set; }
 
             internal EditPreview(TxManipulator preview) { _preview = preview; }
 
-            internal void Part(TxSolid part, TxTransformation before, TxTransformation after, TxVector scale)
+            internal void Support(TxTransformation before, TxTransformation after, TxVector low, TxVector high, TxVector scale)
             {
-                var objects = new TxObjectList();
-                objects.Add(part);
-                var axes = new TxTransformation(before) { Translation = new TxVector() };
-                var bounds = new TxBoundingBoxCalculator(objects) { Orientation = axes }.CalculateBoundingBox();
-                if (bounds == null || bounds.IsEmpty)
-                    throw new InvalidOperationException("无法读取预览部件尺寸：" + part.Name);
-                var pivot = axes.Inverse.Transform(before.Translation);
-                TxVector Local(TxVector point) => new TxVector((point.X - pivot.X) * (scale?.X ?? 1),
-                    (point.Y - pivot.Y) * (scale?.Y ?? 1), (point.Z - pivot.Z) * (scale?.Z ?? 1));
-                Outline(after, Local(bounds.Lower), Local(bounds.Higher), Target);
+                // 柱身和底板按世界包围盒绘制。数值编辑只平移或沿世界 Z 缩放支撑。
+                var inverse = before.Inverse;
+                AddOutline(low, high, Target, point =>
+                {
+                    var local = inverse.Transform(point);
+                    var scaled = scale == null ? local : new TxVector(local.X * scale.X, local.Y * scale.Y, local.Z * scale.Z);
+                    return after.Transform(scaled);
+                });
             }
 
-            private void Outline(TxTransformation pose, TxVector low, TxVector high, TxColor color)
+            private void AddOutline(TxVector low, TxVector high, TxColor color, Func<TxVector, TxVector> transform)
             {
                 HasElements = true;
                 var corners = new TxVector[8];
                 for (int i = 0; i < corners.Length; i++)
-                    corners[i] = pose.Transform(new TxVector((i & 1) == 0 ? low.X : high.X,
+                    corners[i] = transform(new TxVector((i & 1) == 0 ? low.X : high.X,
                         (i & 2) == 0 ? low.Y : high.Y, (i & 4) == 0 ? low.Z : high.Z));
                 var identity = new TxTransformation();
                 for (int i = 0; i < corners.Length; i++)
@@ -43,10 +45,31 @@ namespace TxTools.FenceBuilder
                             { Color = color, Pickable = false, AlwaysOnTop = true });
             }
 
+            internal void Marker(TxVector point, TxColor color, double radius = 20)
+            {
+                _preview.AddElement(new TxManipulatorSphereElementData(new TxTransformation { Translation = point }, radius)
+                { Color = color, Pickable = false, AlwaysOnTop = true });
+                HasElements = true;
+            }
+
+            internal void Face(TxVector start, TxVector end, double height, TxColor color = null)
+            {
+                if (FencePanelEdit.Length(start, end) <= 0 || height <= 0) return;
+                var topStart = new TxVector(start.X, start.Y, start.Z + height);
+                var topEnd = new TxVector(end.X, end.Y, end.Z + height);
+                var edges = new[] { start, end, topEnd, topStart, start };
+                var identity = new TxTransformation();
+                for (int i = 1; i < edges.Length; i++)
+                    _preview.AddElement(new TxManipulatorLineElementData(identity, edges[i - 1], edges[i])
+                    { Color = color ?? Target, Pickable = false, AlwaysOnTop = true });
+                HasElements = true;
+            }
+
             internal void Box(TxVector start, TxVector axis, double width, double depth, double height, TxColor color = null)
             {
                 if (width <= 0 || depth <= 0 || height <= 0) return;
-                Outline(At(start, axis.X, axis.Y), new TxVector(0, -depth / 2, 0), new TxVector(width, depth / 2, height), color ?? Target);
+                var pose = At(start, axis.X, axis.Y);
+                AddOutline(new TxVector(0, -depth / 2, 0), new TxVector(width, depth / 2, height), color ?? Target, pose.Transform);
             }
 
             internal void Panel(TxVector start, TxVector end, FenceParameters style, TxColor color = null)
@@ -61,21 +84,21 @@ namespace TxTools.FenceBuilder
                     style.MeshThickness, style.MeshHeight - 2 * frame, color);
             }
 
-            internal void Post(TxVector ground, TxVector axis, FenceParameters style)
+            internal void Post(TxVector ground, TxVector axis, FenceParameters style, TxColor color = null)
             {
                 double plate = style.BaseplateMode == BaseplateMode.WithBaseplate ? style.BaseplateThickness : 0;
                 double height = style.MeshHeight + style.GroundClearance + style.PostTopMargin;
                 var edge = FenceDoubleGate.Along(new TxVector(ground.X, ground.Y, ground.Z + plate), axis, -style.PostWidth / 2);
-                Box(edge, axis, style.PostWidth, style.PostThickness, height - plate);
+                Box(edge, axis, style.PostWidth, style.PostThickness, height - plate, color);
                 if (plate > 0)
-                    Box(FenceDoubleGate.Along(ground, axis, -style.BaseplateLength / 2), axis, style.BaseplateLength, style.BaseplateWidth, plate);
+                    Box(FenceDoubleGate.Along(ground, axis, -style.BaseplateLength / 2), axis, style.BaseplateLength, style.BaseplateWidth, plate, color);
             }
         }
 
         internal static void Draw(TxManipulator preview, IReadOnlyList<BaseSegmentChain> chains, FenceLayout layout,
             FenceParameters parameters, IEnumerable<TxVector> firstNodes, BaseSegment invalidSegment,
             FenceSceneBaseline existing = null, IReadOnlyList<TxSolid> removed = null, bool showAddedLinks = false,
-            double ground = 0)
+            double ground = 0, IEnumerable<TxVector> continuationPosts = null)
         {
             preview.RemoveAllElements();
             var identity = new TxTransformation();
@@ -113,6 +136,13 @@ namespace TxTools.FenceBuilder
             if (invalidSegment != null) DrawLine(invalidSegment.Start, invalidSegment.End, invalidColor);
             foreach (TxVector firstNode in firstNodes)
                 DrawNode(firstNode, pathColor, 15);
+            if (continuationPosts != null)
+                foreach (var point in continuationPosts)
+                {
+                    var mark = new TxVector(point.X, point.Y, point.Z + 80);
+                    DrawLine(point, mark, EditPreview.Fixed, true);
+                    DrawNode(mark, EditPreview.Fixed, 22);
+                }
             if (layout != null) DrawLayout(preview, layout, parameters, showAddedLinks);
             preview.Display();
         }
