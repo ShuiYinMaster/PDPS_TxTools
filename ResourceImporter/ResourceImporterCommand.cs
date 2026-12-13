@@ -6,6 +6,15 @@ namespace TxTools.ResourceImporter
 {
     public sealed class ResourceImporterCommand : TxButtonCommand
     {
+        public ResourceImporterCommand()
+        {
+            // PS 构建 ribbon 时会创建命令实例，此时主窗口往往还没建好：
+            // Ensure 拿不到 HWND 会自动排一个后台重试，跟到窗口就绪为止，
+            // 用户不必先点一次按钮才能往窗口里拖文件。
+            ResourceImporterDrop.NoteCommandCreated();
+            ResourceImporterDrop.Ensure();
+        }
+
         public override string Bitmap => "image.Small.ResourceImporter.bmp";
         public override string LargeBitmap => "image.ResourceImporter.png";
         public override string Name => "资源导入";
@@ -17,6 +26,7 @@ namespace TxTools.ResourceImporter
         {
             try
             {
+                ResourceImporterDrop.Ensure();
                 new ResourceImporterForm(new ResourceImportSession()).Show();
             }
             catch (Exception error)

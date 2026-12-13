@@ -671,6 +671,7 @@
     <Compile Include="SRC\TreeWorkflow.cs" />
     <Compile Include="SRC\TreeWorkflowUi.cs" />
     <Compile Include="SRC\FileDropInput.cs" />
+    <Compile Include="SRC\WindowFileDropBridge.cs" />
     <Compile Include="WeldSpotGrouper\Core\SequencePlan.cs" />
     <Compile Include="WeldSpotGrouper\Core\GroupModels.cs" />
     <Compile Include="WeldSpotGrouper\Ps\GroupWriter.cs" />
@@ -731,6 +732,7 @@
     <Compile Include="ResourceImporter\ResourceImportSession.cs" />
     <Compile Include="ResourceImporter\ResourceImportDiagnostics.cs" />
     <Compile Include="ResourceImporter\ResourceImporterCommand.cs" />
+    <Compile Include="ResourceImporter\ResourceImporterDrop.cs" />
     <Compile Include="ResourceImporter\ResourceImporterPreferences.cs" />
     <Compile Include="ResourceImporter\CojtFolderTree.cs" />
     <Compile Include="ResourceImporter\CojtFolderEdits.cs" />

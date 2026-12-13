@@ -76,10 +76,13 @@ namespace TxTools.ResourceImporter
         private CancellationTokenSource _active;
         private ResourceImportItem[] _dragItems;
         private bool _scaled, _applyingBatch;
+        // 从主窗口拖进来时带的初始文件：窗体建好、原型与图片都加载完之后才铺进列表。
+        private readonly IEnumerable<string> _initialFiles;
 
-        internal ResourceImporterForm(ResourceImportSession session)
+        internal ResourceImporterForm(ResourceImportSession session, IEnumerable<string> initialFiles = null)
         {
             _session = session;
+            _initialFiles = initialFiles;
             FormUiKit.InitStandardForm(this, "资源导入", Design, new Size(700, 460));
             _add = FormUiKit.MkFuncButton("添加文件…", FormUiKit.Theme.BtnSecondary);
             _prototype = FormUiKit.MkFuncButton("批量设原型 ▾", FormUiKit.Theme.BtnSecondary);
@@ -342,6 +345,24 @@ namespace TxTools.ResourceImporter
             _folders.Nodes.Add(root);
             root.Expand();
             SizeColumns();
+            // 拖进来的文件在原型、图标、目录树都就绪之后再加，行上的原型单元格才能正常刷新。
+            if (_initialFiles != null) AddFiles(_initialFiles);
+        }
+
+        /// <summary>
+        /// 导入窗体已经开着时，接住新的拖放批次：直接追加到现有列表，
+        /// 不另开窗口，原型与目录沿用用户当前的选择。
+        /// </summary>
+        internal void AcceptDropped(IEnumerable<string> paths)
+        {
+            if (paths == null) return;
+            if (_active != null)
+            {
+                SetStatus("导入进行中，暂不接受拖放文件，请稍后再拖。");
+                return;
+            }
+            if (!AddFiles(paths)) return;
+            _files.EnsureVisible(Math.Max(0, _files.Items.Count - 1));
         }
 
         private void LoadPrototypeImages()
