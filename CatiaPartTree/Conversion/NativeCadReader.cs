@@ -255,6 +255,7 @@ namespace TxTools.CatiaPartTree.Conversion
             var env=new Cursor(graph,1,graph.Length);int envelope=env.Count();if(envelope+2!=graph.Length)throw new InvalidDataException("Incomplete native A3 cache");
             var vs=new List<double[]>();var ts=new List<int[]>();var colors=new List<byte[]>();var normals=new List<double[]>();double[][] leafNormals=null;byte[] signature={255,255,2,0,1};int search=0,leaves=0;
             int skippedFaces=0, unsupportedNormals=0, skippedLeaves=0, partialLeaves=0;
+            var leafEnds = new List<int>();
             string firstIssue=null;
             var defaultColor=new byte[]{192,192,192};
             while(true)
@@ -274,6 +275,7 @@ namespace TxTools.CatiaPartTree.Conversion
                 }
                 int end=(int)endLong;
                 search=end;
+                int firstTriangle = ts.Count;
                 try
                 {
                     var cur=new Cursor(graph,start+5,end);int nv=cur.Count(),secondary=cur.Count();
@@ -413,6 +415,7 @@ namespace TxTools.CatiaPartTree.Conversion
                     skippedLeaves++;
                     if(firstIssue==null)firstIssue=error.Message;
                 }
+                if (ts.Count > firstTriangle) leafEnds.Add(ts.Count);
             }
             if(leaves==0)throw new NotSupportedException("未从该零件的 CATIA 可视化缓存读到可转换的三角面"+
                 (firstIssue==null?"":"。首个问题："+firstIssue));
@@ -424,6 +427,7 @@ namespace TxTools.CatiaPartTree.Conversion
             for(int i=0;i<used.Length;i++)remap[used[i]]=i;
             var mesh=new MeshShape{name=name,instanceId=instance,sourceFile=source,sourceSha256=hash,vertices=used.Select(i=>vs[i]).ToArray(),triangles=ts.Select(t=>t.Select(i=>remap[i]).ToArray()).ToArray(),rgb=colors.ToArray(),
                 normals=used.Any(i=>normals[i]!=null)?used.Select(i=>normals[i]).ToArray():null,nativeNormalBindings=used.All(i=>normals[i]!=null)};
+            mesh.leafEnds = leafEnds;
             mesh.Validate();
             if(mesh.normals==null)mesh.Smooth();   // 缓存缺法向时才退回几何近似
             else mesh.FillMissingNormals();

@@ -122,6 +122,7 @@ namespace TxTools.CatiaPartTree.Conversion
                 var normals = new List<double[]>();
                 var triangles = new List<int[]>();
                 var colors = new List<byte[]>();
+                var leafEnds = new List<int>();
                 void Append(SceneNode node, Frame12 parent, int depth)
                 {
                     if (depth > 100 || ++_expanded > 100000)
@@ -140,6 +141,7 @@ namespace TxTools.CatiaPartTree.Conversion
                         normals.AddRange(mesh.normals);
                         foreach (var t in mesh.triangles) triangles.Add(new[] { first + t[0], first + t[1], first + t[2] });
                         colors.AddRange(mesh.rgb);
+                        leafEnds.Add(triangles.Count);
                     }
                     foreach (var child in node.Children) Append(child, frame, depth + 1);
                 }
@@ -158,7 +160,7 @@ namespace TxTools.CatiaPartTree.Conversion
                 if (_skippedInvalidFaces != 0) notices.Add("已跳过 " + _skippedInvalidFaces + " 个索引越界或坐标无效的三角面。");
                 if (_fallbackNormals != 0) notices.Add(_fallbackNormals + " 个网格块的顶点法向未识别，已从有效面重算法向。");
                 warning = notices.Count == 0 ? null : string.Join(" ", notices);
-                var result = new MeshShape { name = name, instanceId = "source/1", sourceFile = source, sourceSha256 = hash,
+                var result = new MeshShape { name = name, instanceId = "source/1", sourceFile = source, sourceSha256 = hash, leafEnds = leafEnds,
                     vertices = vertices.ToArray(), triangles = triangles.ToArray(), rgb = colors.ToArray(), normals = normals.ToArray(),
                     nativeNormalBindings = normals.All(value => value != null) };
                 result.Validate();

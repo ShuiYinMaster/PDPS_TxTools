@@ -37,6 +37,44 @@ namespace TxTools.CatiaPartTree.Conversion
         public byte[][] rgb;
         public double[][] normals;
         public bool nativeNormalBindings;
+        // Exclusive triangle offsets from decoded cache leaves, before simplification.
+        internal List<int> leafEnds;
+        internal MeshShape[] SplitLeaves()
+        {
+            if (leafEnds == null || leafEnds.Count < 2) return new[] { this };
+            var result = new MeshShape[leafEnds.Count];
+            int start = 0;
+            for (int i = 0; i < result.Length; i++)
+            {
+                int count = leafEnds[i] - start;
+                var indices = new Dictionary<int, int>();
+                var points = new List<double[]>();
+                var directions = normals == null ? null : new List<double[]>();
+                int Local(int index)
+                {
+                    if (indices.TryGetValue(index, out int local)) return local;
+                    local = points.Count;
+                    indices.Add(index, local);
+                    points.Add(vertices[index]);
+                    directions?.Add(normals[index]);
+                    return local;
+                }
+                var faces = new int[count][];
+                for (int j = 0; j < count; j++)
+                {
+                    var t = triangles[start + j];
+                    faces[j] = new[] { Local(t[0]), Local(t[1]), Local(t[2]) };
+                }
+                var colors = new byte[count][];
+                Array.Copy(rgb, start, colors, 0, count);
+                // Mesh_N is a disposable wrapper name in the JT product-tree reader.
+                result[i] = new MeshShape { name = "Geometry_" + (i + 1).ToString("D4"), instanceId = instanceId + "/" + (i + 1),
+                    sourceFile = sourceFile, sourceSha256 = sourceSha256, vertices = points.ToArray(), triangles = faces,
+                    rgb = colors, normals = directions?.ToArray(), nativeNormalBindings = nativeNormalBindings };
+                start += count;
+            }
+            return result;
+        }
         // Geometry fallback for leaves that contain no usable native normals.
         // NativeCadReader resolves domain/vertex bindings before reaching this path.
         // Averaging is clustered by angle around each welded position: a flat face never
@@ -387,6 +425,57 @@ namespace TxTools.CatiaPartTree.Conversion
                 if(partShapes[i]!=null&&partShapes[i].Length!=0&&!used[i])
                     throw new InvalidDataException("Assembly hierarchy omits a geometry record");
         }
+        // Keep the original occurrence as a container. Each child uses its
+        // placement, while repeated occurrences share the same body definitions.
+        internal static void ExpandBodies(SourceMeshScene scene)
+        {
+            var groups = scene.definitions ?? scene.partShapes;
+            if (scene.structure == null || !groups.Any(group => group.Length > 1)) return;
+            var offsets = new int[groups.Length];
+            var split = new List<MeshShape[]>();
+            for (int i = 0; i < groups.Length; i++)
+            {
+                offsets[i] = split.Count;
+                if (groups[i].Length <= 1) split.Add(groups[i]);
+                else foreach (var mesh in groups[i]) split.Add(new[] { mesh });
+            }
+            var placements = new List<AssemblyInstance>();
+            void Visit(AssemblyStructureNode node)
+            {
+                if (!node.IsPart)
+                {
+                    foreach (var child in node.Children) Visit(child);
+                    return;
+                }
+                var placement = scene.instances?[node.PartIndex];
+                int index = placement?.Definition ?? node.PartIndex;
+                var bodies = groups[index];
+                int Place(int definition, string name)
+                {
+                    if (placement == null) return definition;
+                    placements.Add(new AssemblyInstance { Definition = definition, Name = name, Frame = placement.Frame });
+                    return placements.Count - 1;
+                }
+                if (bodies.Length <= 1)
+                {
+                    node.PartIndex = Place(offsets[index], placement?.Name ?? node.Name);
+                    return;
+                }
+                node.IsPart = false;
+                node.PartIndex = -1;
+                for (int i = 0; i < bodies.Length; i++)
+                    node.Add(new AssemblyStructureNode { IsPart = true, Name = bodies[i].name,
+                        PartIndex = Place(offsets[index] + i, bodies[i].name) });
+            }
+            Visit(scene.structure);
+            if (scene.instances == null) scene.partShapes = split.ToArray();
+            else
+            {
+                scene.definitions = split.ToArray();
+                scene.instances = placements.ToArray();
+            }
+        }
+
         public static SourceMeshScene ReadPart(string path)
         {
             return ReadPart(path,out _);
@@ -402,7 +491,7 @@ namespace TxTools.CatiaPartTree.Conversion
             string name=NativeCadReader.ProductName(data)??fileName;
             var mesh=NativeCadReader.Mesh(NativeCadReader.EmbeddedCgr(data),name,"source/1",path,hash,out warning);
             // Geometry and digest come from the same immutable byte snapshot.
-            return new SourceMeshScene{name=name,fileName=fileName,sourceFile=path,sourceSha256=hash,shapes=new[]{mesh}};
+            return new SourceMeshScene{name=name,fileName=fileName,sourceFile=path,sourceSha256=hash,shapes=mesh.SplitLeaves()};
         }
     }
 }

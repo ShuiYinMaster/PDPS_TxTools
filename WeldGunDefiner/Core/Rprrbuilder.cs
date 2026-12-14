@@ -12,14 +12,14 @@ namespace TxTools.WeldGunDefiner.Core
     /// 真实结构（从工程数据 sample-part 确认）：
     ///
     /// 主链（曲柄滑块，活塞行程→动臂转角）：
-    ///   fixed_link  --fixed_Input_j1[Rev,公式]-->  input_link
+    ///   base_link  --fixed_Input_j1[Rev,公式]-->  input_link
     ///   input_link  --input_j1[Pri,公式]-->        coupler_link
     ///   coupler_link--coup_output_j1[Rev,公式]-->  output_link
     ///   output_link --output_j1[Rev,公式]-->       dummy_link
     ///
     /// 旁支（焊钳开口→活塞行程，用户输入轴）：
-    ///   fixed_link  --j1[Pri,主动,Low=-开口,High=+磨量]--> lnk1（空）
-    ///   fixed_link  --j2[Pri,公式磨量补偿]-->              lnk2（空）
+    ///   base_link  --j1[Pri,主动,Low=-开口,High=+磨量]--> lnk1（空）
+    ///   base_link  --j2[Pri,公式磨量补偿]-->              lnk2（空）
     ///
     /// 驱动链：
     ///   用户拖 j1（焊钳开口量）
@@ -85,10 +85,15 @@ namespace TxTools.WeldGunDefiner.Core
                     if (!_device.IsOpenForKinematicsModeling)
                         throw new InvalidOperationException("设备未进入运动学建模状态");
                     ValidateBuildInputs();
+                    var remaining = PsSdkHelper.UnassignedLinkBodies(_device, _p.FixedLinkBodies,
+                        _p.InputLinkBodies, _p.CouplerLinkBodies, _p.OutputLinkBodies, _p.Lnk2Bodies);
+                    var stationary = new List<ITxObject>(_p.FixedLinkBodies ?? new List<ITxObject>());
+                    stationary.AddRange(remaining);
+                    AddLog($"[base_link] 自动归入未选几何 {remaining.Count} 件");
                     RebuildExistingMechanism();
 
                     // ── 创建 7 个 Link ──
-                    var fixedLink = CreateLink("fixed_link", _p.FixedLinkBodies);
+                    var fixedLink = CreateLink("base_link", stationary);
                     var inputLink = CreateLink("input_link", _p.InputLinkBodies);
                     var couplerLink = CreateLink("coupler_link", _p.CouplerLinkBodies);
                     var outputLink = CreateLink("output_link", _p.OutputLinkBodies);
@@ -123,7 +128,7 @@ namespace TxTools.WeldGunDefiner.Core
                     AddLog($"活塞方向(投影) = ({pistonDirProj.X:F4}, {pistonDirProj.Y:F4}, {pistonDirProj.Z:F4})  [input_j1轴]");
 
                     // ── 主链 4 个 Joint（用投影后的共面点，世界坐标）──
-                    // fixed_Input_j1：Revolute，fixed_link→input_link，轴过A
+                    // fixed_Input_j1：Revolute，base_link→input_link，轴过A
                     // 注意：fixed_Input_j1 和 coup_output_j1 轴方向取 -N（与output_j1相反）
                     // 使这两个公式驱动轴的转动正方向与几何期望一致
                     Vec3 negN = new Vec3(-_p.N.X, -_p.N.Y, -_p.N.Z);
@@ -154,7 +159,7 @@ namespace TxTools.WeldGunDefiner.Core
                     if (OutputJl == null) { error = "创建 output_j1 失败"; return false; }
 
                     // ── 旁支 2 个 Joint ──
-                    // j1：Prismatic 主动，fixed_link→lnk1，Low=-开口 High=+磨量
+                    // j1：Prismatic 主动，base_link→lnk1，Low=-开口 High=+磨量
                     // 轴方向 = 静电极→动电极
                     Vec3 gunAxis = (_p.WorldMovingTip - _p.WorldStaticTip).Normalized();
                     if (gunAxis.Length < 0.5) gunAxis = _p.PistonDir;
@@ -164,7 +169,7 @@ namespace TxTools.WeldGunDefiner.Core
                         f.J1_Low, f.J1_High, fixedLink, lnk1);
                     if (J1 == null) { error = "创建 j1 失败"; return false; }
 
-                    // j2:Prismatic 磨量补偿，fixed_link→lnk2
+                    // j2:Prismatic 磨量补偿，base_link→lnk2
                     J2 = CreateJointInternal("j2", "Prismatic",
                         _p.WorldStaticTip.ToTxVector(),
                         (_p.WorldStaticTip + gunAxis).ToTxVector(),
@@ -507,7 +512,7 @@ namespace TxTools.WeldGunDefiner.Core
                 double.IsInfinity(_p.PistonStroke) || double.IsInfinity(_p.OpenGap) || double.IsInfinity(_p.WearAllowance))
                 throw new InvalidOperationException("行程/开口必须为有限正数，磨量必须为有限非负数");
             var roles = new[] { _p.FixedLinkBodies, _p.InputLinkBodies, _p.CouplerLinkBodies, _p.OutputLinkBodies, _p.Lnk2Bodies };
-            var roleNames = new[] { "fixed_link", "input_link", "coupler_link", "output_link", "lnk2" };
+            var roleNames = new[] { "base_link", "input_link", "coupler_link", "output_link", "lnk2" };
             var selected = new List<KeyValuePair<ITxObject, string>>();
             for (int index = 0; index < roles.Length; index++)
                 if (roles[index] != null)
@@ -677,7 +682,7 @@ namespace TxTools.WeldGunDefiner.Core
                         if (b != null && !existingBodies.Exists(item => item.Equals(b)))
                         {
                             AddLog("[Link " + name + "] 绑定 " + b.Name + ", ID=" + b.Id + ", CLR=" + ((object)b).GetType().FullName);
-                            link.AddObject(b);
+                            PsSdkHelper.BindLinkBody(link, b);
                         }
                 var actual = ReadLinkBodies(link);
                 if (bodies != null)

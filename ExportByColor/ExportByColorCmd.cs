@@ -21,7 +21,9 @@ namespace TxTools.ExportByColor
                 // Created here on PS's command/UI thread. A plain context would
                 // dispatch Post to the pool and violate the PS SDK boundary.
                 SynchronizationContext psCtx = SynchronizationContext.Current;
-                if (psCtx == null || psCtx.GetType().GetMethod("Post", new[] { typeof(SendOrPostCallback), typeof(object) }).DeclaringType == typeof(SynchronizationContext))
+                var signature = new[] { typeof(SendOrPostCallback), typeof(object) };
+                if (psCtx == null || psCtx.GetType().GetMethod("Post", signature).DeclaringType == typeof(SynchronizationContext)
+                    || psCtx.GetType().GetMethod("Send", signature).DeclaringType == typeof(SynchronizationContext))
                     psCtx = new System.Windows.Forms.WindowsFormsSynchronizationContext();
                 if (ExportByColorForm.Instance == null || ExportByColorForm.Instance.IsDisposed)
                 {

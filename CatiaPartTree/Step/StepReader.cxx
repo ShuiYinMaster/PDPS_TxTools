@@ -17,6 +17,7 @@
 #include <TopoDS.hxx>
 #include <TopoDS_Compound.hxx>
 #include <TopoDS_Face.hxx>
+#include <TopoDS_Iterator.hxx>
 #include <TopTools_MapOfShape.hxx>
 #include <TransferBRep.hxx>
 #include <UnitsMethods_LengthUnit.hxx>
@@ -355,12 +356,12 @@ struct MeshCoverage
     int missing = 0;
 };
 
-TopoDS_Shape VisibleGeometry(const TopoDS_Shape& shape, const TDF_Label& definition, const Visibility& visibility)
+TopoDS_Shape VisibleGeometry(const TopoDS_Shape& shape, const TDF_Label& definition, const Visibility& visibility,
+                             TopTools_MapOfShape& hiddenFaces)
 {
     const auto localShape = shape.Located(TopLoc_Location());
     if (!visibility.Enabled()) return localShape;
 
-    TopTools_MapOfShape hiddenFaces;
     TDF_LabelSequence labels;
     XCAFDoc_ShapeTool::GetSubShapes(definition, labels);
     const auto toLocal = shape.Location().Inverted();
@@ -386,7 +387,9 @@ TopoDS_Shape VisibleGeometry(const TopoDS_Shape& shape, const TDF_Label& definit
 MeshCoverage WriteMesh(const fs::path& file, const TDF_Label& definition, const Handle(XCAFDoc_ColorTool)& colors,
                        const Visibility& visibility)
 {
-    const auto shape = VisibleGeometry(XCAFDoc_ShapeTool::GetShape(definition), definition, visibility);
+    const auto original = XCAFDoc_ShapeTool::GetShape(definition);
+    TopTools_MapOfShape hiddenFaces;
+    const auto shape = VisibleGeometry(original, definition, visibility, hiddenFaces);
     // Absolute positional deflection is in millimeters; angular deflection is radians.
     try
     {
@@ -400,29 +403,46 @@ MeshCoverage WriteMesh(const fs::path& file, const TDF_Label& definition, const 
         colors->GetColor(definition, XCAFDoc_ColorGen, base);
     std::ofstream output(file, std::ios::binary);
     output.exceptions(std::ios::badbit | std::ios::failbit);
-    output.write("TXSTPM01", 8);
+    output.write("TXSTPM02", 8);
     MeshCoverage coverage;
-    for (TopExp_Explorer explorer(shape, TopAbs_FACE); explorer.More(); explorer.Next())
+    // Filtering can flatten the meshing compound. Walk the original topology
+    // with accumulated locations and orientations, keeping inner shells in their solid.
+    int ordinal = 0;
+    auto writeBody = [&](const auto& visit, const TopoDS_Shape& body) -> void
     {
-        const auto& face = TopoDS::Face(explorer.Current());
-        auto color = base;
-        if (!colors->GetColor(face, XCAFDoc_ColorSurf, color))
-            colors->GetColor(face, XCAFDoc_ColorGen, color);
-        const auto rgb = ToRgb(color);
-        if (!WriteFace(output, face, rgb))
+        const auto type = body.ShapeType();
+        if (type == TopAbs_COMPOUND || type == TopAbs_COMPSOLID)
         {
-            try { BRepMesh_IncrementalMesh mesher(face, 0.05, false, 0.20, true); }
-            catch (const Standard_Failure&) {}
-            catch (const std::exception&) {}
-            catch (...) {}
+            for (TopoDS_Iterator it(body); it.More(); it.Next()) visit(visit, it.Value());
+            return;
+        }
+        if (type != TopAbs_SOLID && type != TopAbs_SHELL && type != TopAbs_FACE) return;
+        Put(output, std::int32_t(type == TopAbs_SOLID ? -1 : type == TopAbs_SHELL ? -2 : -3));
+        Put(output, std::int32_t(++ordinal));
+        for (TopExp_Explorer explorer(body, TopAbs_FACE); explorer.More(); explorer.Next())
+        {
+            const auto& face = TopoDS::Face(explorer.Current());
+            if (hiddenFaces.Contains(face)) continue;
+            auto color = base;
+            if (!colors->GetColor(face, XCAFDoc_ColorSurf, color))
+                colors->GetColor(face, XCAFDoc_ColorGen, color);
+            const auto rgb = ToRgb(color);
             if (!WriteFace(output, face, rgb))
             {
-                ++coverage.missing;
-                continue;
+                try { BRepMesh_IncrementalMesh mesher(face, 0.05, false, 0.20, true); }
+                catch (const Standard_Failure&) {}
+                catch (const std::exception&) {}
+                catch (...) {}
+                if (!WriteFace(output, face, rgb))
+                {
+                    ++coverage.missing;
+                    continue;
+                }
             }
+            ++coverage.written;
         }
-        ++coverage.written;
-    }
+    };
+    writeBody(writeBody, original.Located(TopLoc_Location()));
     if (coverage.written == 0) throw std::runtime_error("The STEP part contains no drawable triangles.");
     Put(output, std::int32_t(0));
     output.close();

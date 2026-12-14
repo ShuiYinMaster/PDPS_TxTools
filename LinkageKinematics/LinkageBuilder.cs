@@ -70,9 +70,17 @@ namespace TxTools.LinkageKinematics
             => first.Id == second.Id || PsSdkHelper.IsDescendantOf(first, second) || PsSdkHelper.IsDescendantOf(second, first);
 
         internal static string Create(TxDocument document, ITxKinematicsModellable target,
-            LinkagePlan plan, IReadOnlyDictionary<string, List<ITxObject>> bindings)
+            LinkagePlan plan, IReadOnlyDictionary<string, List<ITxObject>> bindings, bool createPoses = false,
+            LinkageDefinition definition = null)
         {
             var geometry = Validate(plan, target, bindings);
+            var remaining = PsSdkHelper.UnassignedLinkBodies(target, geometry.Values.SelectMany(items => items));
+            geometry["base"].AddRange(remaining);
+            if (definition != null && remaining.Count > 0)
+            {
+                var explicitBase = definition.Bodies.TryGetValue("base", out var ids) ? ids : Array.Empty<string>();
+                definition.Bodies["base"] = explicitBase.Concat(remaining.Select(item => item.Id)).ToArray();
+            }
             bool writing = false;
             try
             {
@@ -125,9 +133,24 @@ namespace TxTools.LinkageKinematics
                             throw new InvalidOperationException("PS 编译后的驱动关节与创建方案不一致。");
                     }
 
+                    undo.EnsureDocument();
+                    string saved = "";
+                    if (definition != null)
+                    {
+                        try
+                        {
+                            definition.Links = links.ToDictionary(pair => pair.Key, pair => pair.Value.Id);
+                            definition.Joints = joints.ToDictionary(pair => pair.Key, pair => pair.Value.Id);
+                            definition.Functions = plan.Formulas.ToDictionary(f => f.Name, f => joints[f.Name].KinematicsFunction);
+                            definition.Save(links["base"]);
+                        }
+                        catch (Exception ex) { saved = " 未能保存重载信息。" + ex.Message; }
+                    }
+                    var poses = createPoses ? CreatePoses(target as ITxDevice, plan, joints) : "";
                     var renamed = joints.Where(pair => !string.Equals(pair.Key, pair.Value.Name, StringComparison.Ordinal))
                         .Select(pair => pair.Key + " → " + pair.Value.Name).ToList();
                     return $"已创建 {links.Count} 个 Link、{joints.Count} 个 Joint，并写入 {plan.Formulas.Count} 条公式。" +
+                        $" base_link 自动归入 {remaining.Count} 件。" + saved + poses +
                         (renamed.Count == 0 ? "" : " PS 实际关节名 · " + string.Join("、", renamed));
                 }
             }
@@ -135,6 +158,85 @@ namespace TxTools.LinkageKinematics
             {
                 throw new InvalidOperationException(ex.Message + " 如已产生部分变更，请在当前 PS 图形窗口用 Ctrl+Z 撤销本批次。", ex);
             }
+        }
+
+        internal static string UpdateLimits(TxDocument document, ITxKinematicsModellable target, LinkagePlan plan,
+            IReadOnlyDictionary<string, List<ITxObject>> bindings, LinkageDefinition original, LinkageDefinition next)
+        {
+            var live = LinkageDefinition.Read(target);
+            if (live.Revision != original.Revision || !target.IsOpenForKinematicsModeling)
+                throw new InvalidOperationException("机构已变化，请重新载入定义。");
+            var geometry = Validate(plan, target, bindings);
+            var links = target.Links.Cast<TxKinematicLink>().ToDictionary(link => link.Id);
+            var joints = target.Joints.Cast<TxJoint>().ToDictionary(joint => joint.Id);
+            const string changed = "只支持原机构的限位更新。轴线、结构、倍率或几何有变化时请在空设备上创建。";
+            if (!live.SameMechanism(next) || links.Count != plan.Links.Count || joints.Count != plan.Joints.Count)
+                throw new InvalidOperationException(changed);
+            foreach (var spec in plan.Links)
+            {
+                if (!live.Links.TryGetValue(spec.Id, out string id) ||
+                    !new HashSet<string>(geometry[spec.Id].Select(b => b.Id)).SetEquals(RprrBuilder.ReadLinkBodies(links[id]).Select(b => b.Id)))
+                    throw new InvalidOperationException(changed);
+            }
+            foreach (var spec in plan.Joints)
+            {
+                if (!live.Joints.TryGetValue(spec.Name, out string id)) throw new InvalidOperationException(changed);
+                var joint = joints[id];
+                if (joint.ParentLink.Id != live.Links[spec.Parent] || joint.ChildLink.Id != live.Links[spec.Child] ||
+                    joint.Type != (spec.Type == "R" ? TxJoint.TxJointType.Revolute : TxJoint.TxJointType.Prismatic) ||
+                    joint.IsDependent != (spec.Limits == null)) throw new InvalidOperationException(changed);
+                VerifyAxis(joint, spec);
+                if (joint.IsDependent && joint.KinematicsFunction != live.Functions[spec.Name])
+                    throw new InvalidOperationException("从动公式已在外部修改，取消更新。");
+                if (!joint.IsDependent && Math.Abs(joint.CurrentValue) > 1e-6)
+                    throw new InvalidOperationException("请在 PS 中将驱动轴回到零位再更新限位。");
+            }
+            var drivers = plan.Joints.Where(j => j.Limits != null).ToList();
+            using (var undo = SceneUndoScope.Begin(document, "更新连杆限位"))
+            {
+                try
+                {
+                    foreach (var spec in drivers)
+                    {
+                        undo.EnsureDocument();
+                        SetLimits(joints[live.Joints[spec.Name]], spec.Limits);
+                    }
+                    live.Model = next.Model;
+                    live.Save(links[live.Links["base"]]);
+                    original.Revision = live.Revision;
+                    original.Model = next.Model;
+                }
+                catch (Exception ex) { throw new InvalidOperationException(ex.Message + " 如有部分变更，可在 PS 按 Ctrl+Z 撤销。", ex); }
+            }
+            return $"已更新 {drivers.Count} 个驱动轴的限位。已有姿态未改动，请核对姿态值。";
+        }
+
+        private static string CreatePoses(ITxDevice device, LinkagePlan plan, Dictionary<string, TxJoint> joints)
+        {
+            if (device == null) return " 当前目标不支持设备姿态。";
+            var drivers = plan.Joints.Where(j => j.Limits != null).ToList();
+            var values = drivers.ToDictionary(j => joints[j.Name], j => 0.0);
+            var names = new HashSet<string>(device.PoseList.Cast<ITxObject>().Select(p => p.Name), StringComparer.OrdinalIgnoreCase);
+            var skipped = new List<string>();
+            int created = 0;
+            void Add(string name)
+            {
+                if (!names.Add(name)) skipped.Add(name + " 已存在");
+                else if (PsSdkHelper.CreatePose(device, name, values, out string error)) created++;
+                else skipped.Add(name + " · " + error);
+            }
+            Add("HOME");
+            // The solver checks one driver at a time. Combined extremes may not be reachable.
+            foreach (var driver in drivers)
+            {
+                var joint = joints[driver.Name];
+                values[joint] = driver.Limits[0];
+                Add(joint.Name + "_MIN");
+                values[joint] = driver.Limits[1];
+                Add(joint.Name + "_MAX");
+                values[joint] = 0;
+            }
+            return $" 新增姿态 {created} 个。" + (skipped.Count == 0 ? "" : " 未创建 " + string.Join("、", skipped));
         }
 
         private static TxJoint CreateJoint(ITxKinematicsModellable target, LinkagePlan.Joint spec,
@@ -157,16 +259,22 @@ namespace TxTools.LinkageKinematics
             VerifyAxis(joint, spec);
             if (spec.Limits != null)
             {
-                double low = spec.Limits[0], high = spec.Limits[1];
-                joint.HardLimits = new TxJointConstantHardLimits(low, high);
-                joint.LowerSoftLimit = low;
-                joint.UpperSoftLimit = high;
+                SetLimits(joint, spec.Limits);
             }
             else
             {
                 joint.HardLimits = new TxJointNoneHardLimits();
             }
             return joint;
+        }
+
+        private static void SetLimits(TxJoint joint, double[] limits)
+        {
+            joint.HardLimits = new TxJointConstantHardLimits(limits[0], limits[1]);
+            joint.LowerSoftLimit = limits[0];
+            joint.UpperSoftLimit = limits[1];
+            if (Math.Abs(joint.LowerSoftLimit - limits[0]) > 1e-6 || Math.Abs(joint.UpperSoftLimit - limits[1]) > 1e-6)
+                throw new InvalidOperationException("关节限位回读不一致 · " + joint.Name);
         }
 
         private static void VerifyAxis(TxJoint joint, LinkagePlan.Joint spec)
@@ -196,7 +304,7 @@ namespace TxTools.LinkageKinematics
             {
                 var locatable = body as ITxLocatableObject;
                 var world = locatable?.AbsoluteLocation;
-                link.AddObject(body);
+                PsSdkHelper.BindLinkBody(link, body);
                 if (world != null && !SameLocation(world, locatable.AbsoluteLocation))
                 {
                     locatable.AbsoluteLocation = world;

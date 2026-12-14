@@ -26,6 +26,12 @@ namespace TxTools.ExportByColor
         public static Result BuildFile(List<ColorGroup> groups, string output, CgrBackend backend,
             bool reconstructCylinders, Action<string> log = null, CancellationToken cancellation = default)
         {
+            return BuildSnapshot(groups, output, backend, reconstructCylinders, log, cancellation, releaseTriangles: false);
+        }
+
+        internal static Result BuildSnapshot(List<ColorGroup> groups, string output, CgrBackend backend,
+            bool reconstructCylinders, Action<string> log, CancellationToken cancellation, bool releaseTriangles)
+        {
             cancellation.ThrowIfCancellationRequested();
             if (groups == null) throw new ArgumentNullException("groups");
             backend = CgrWriter.ResolveBackend(backend);
@@ -80,6 +86,9 @@ namespace TxTools.ExportByColor
                     }
                     faces.Add(new CgrWriter.Face { Idx = ids, R = group.R, G = group.G, B = group.B, Opacity = opacity, Surface = surface });
                 }
+                // The export worker owns its snapshot. Release raw coordinates before
+                // topology and cylinder fitting allocate their additional workspaces.
+                if (releaseTriangles) group.Tris.Clear();
             }
             if (faces.Count == 0) throw new InvalidOperationException("设备无有效三角面");
             maps.Clear(); surfaces.Clear(); // Release vertex-lookup tables before topology work.

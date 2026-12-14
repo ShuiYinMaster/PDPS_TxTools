@@ -19,6 +19,7 @@ Create X-type weld-gun links, joints, poses and drive relationships through a Pr
 ## 功能特点
 
 - 使用三点投影建立机构参考平面并计算铰点几何关系。
+- 新建机构使用 `base_link` 作为固定枪体，兼容载入旧版 `fixed_link`。固定枪体允许留空。创建前先确定静、动电极帽及各运动件的归属，目标设备中其余可绑定几何自动归入 `base_link`。整件选中时不重复收集子几何，部分选中时只收集未分配部分，独立子设备不参与自动归组。
 - 生成曲柄滑块到动臂的 RPRR 驱动链。
 - 支持 OPEN 状态适配：厂家模型处于最大开口状态时，可先驱动回闭合并重新定义零位/限位。
 - 自动创建或使用焊枪 TCP Frame，并将焊钳模型几何体绑定到对应 Link。

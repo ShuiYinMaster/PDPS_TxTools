@@ -107,6 +107,7 @@
             // 同名对象在一个 study 里都可能有多个，跨 study 猜就是纯赌。
             state.study = msg.study || null;
             state.bindings = {};
+            state.lastResult = {};
             render();
             refresh();
         }
@@ -117,7 +118,10 @@
     function refresh() {
         send('recipe.list', {}, function (r) {
             if (!r || r.ok === false) { renderError(r && r.error); return; }
-            if (state.study !== (r.study || null)) state.bindings = {};
+            if (state.study !== (r.study || null)) {
+                state.bindings = {};
+                state.lastResult = {};
+            }
             state.recipes = r.recipes || [];
             state.candidates = r.candidates || [];
             state.study = r.study || null;
@@ -126,7 +130,10 @@
             state.schemas = state.schemas || {};
             state.recipes.forEach(function (rec) {
                 var schema = JSON.stringify([(rec.params || []).map(function(p){ var copy = Object.assign({}, p); delete copy.objectTypes; delete copy.objectTypesLoaded; delete copy.typesLoading; return copy; }), rec.actions || []]);
-                if (state.schemas[rec.id] && state.schemas[rec.id] !== schema) delete state.bindings[rec.id];
+                if (state.schemas[rec.id] && state.schemas[rec.id] !== schema) {
+                    delete state.bindings[rec.id];
+                    if (state.lastResult) delete state.lastResult[rec.id];
+                }
                 state.schemas[rec.id] = schema;
             });
             render();
@@ -169,23 +176,24 @@
         });
     }
 
-    function readyToRun(rec, action) {
-        var ps = rec.params || [];
-        for (var i = 0; i < ps.length; i++) {
-            var p = ps[i];
-            if (isObjectKind(p.kind)) {
-                if (!p.required) continue;
-                var b = bindingOf(rec.id, p.name);
-                if (!b || b.stale) return false;
-            } else {
-                var value = scalarValue(rec, p, action);
-                if (String(value).trim() === '') { if (p.required) return false; else continue; }
-                if (p.kind === 'number' && !isFinite(Number(value))) return false;
-                if (p.kind === 'color' && !/^#[0-9a-f]{6}$/i.test(String(value))) return false;
-                if ((p.choices || []).length && !p.choices.some(function (c) { return c.value === String(value); })) return false;
+    function parameterIssue(rec, action) {
+        for (const p of rec.params || []) {
+            const label = '“' + (p.label || p.name) + '”';
+            if (p.kind === 'object' || p.kind === 'objects') {
+                const bound = bindingOf(rec.id, p.name);
+                if (p.required && (!bound || bound.stale)) return '请在当前研究中选择' + label + '。';
+                continue;
             }
+            const v = scalarValue(rec, p, action);
+            if (v == null || String(v).trim() === '') {
+                if (p.required) return '请填写' + label + '。';
+                continue;
+            }
+            if (p.kind === 'number' && !Number.isFinite(Number(v))) return label + '需要有效数字。';
+            if (p.kind === 'color' && !/^#[0-9a-f]{6}$/i.test(String(v))) return label + '需要 #RRGGBB 格式的颜色。';
+            if ((p.choices || []).length && !p.choices.some(c => c.value === String(v))) return '请重新选择' + label + '。';
         }
-        return true;
+        return '';
     }
 
     function isObjectKind(kind) { return kind === 'object' || kind === 'objects'; }
@@ -214,6 +222,61 @@
         if (cls) e.className = cls;
         if (text !== undefined && text !== null) e.textContent = text;
         return e;
+    }
+
+    var icons = {
+        upload: 'M12 16V3m-5 5 5-5 5 5M4 15v6h16v-6',
+        download: 'M12 3v12m-5-5 5 5 5-5M4 15v6h16v-6',
+        refresh: 'M20 10a8 8 0 1 0-1 7M20 4v6h-6',
+        reset: 'M4 10a8 8 0 1 1 1 7M4 4v6h6',
+        target: 'M20 12a8 8 0 1 1-16 0 8 8 0 1 1 16 0M12 2v5m0 10v5M2 12h5m10 0h5M13 12a1 1 0 1 1-2 0 1 1 0 1 1 2 0',
+        search: 'M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0m-2 5 6 6',
+        close: 'M6 6l12 12M18 6 6 18',
+        trash: 'M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7',
+        file: 'M14 3H5v18h14V8zM14 3v5h5M9 12h6M9 16h6',
+        code: 'M7 7l-5 5 5 5M17 7l5 5-5 5M14 4l-4 16',
+        preview: 'M2 12Q12-4 22 12 12 28 2 12ZM15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0',
+        copy: 'M9 9h12v12H9zM15 6V3H3v12h3',
+        check: 'M4 12l5 5L20 6'
+    };
+
+    function setIcon(button, icon, label) {
+        button.title = label;
+        button.setAttribute('aria-label', label);
+        button.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="' + icons[icon] + '"/></svg>';
+    }
+
+    function iconButton(icon, label, cls) {
+        var button = el('button', 'rcp-iconbtn' + (cls ? ' ' + cls : ''));
+        button.type = 'button';
+        setIcon(button, icon, label);
+        return button;
+    }
+
+    function renderResult(id, result) {
+        var box = el('div', 'rcp-msg rcp-result ' + (result.ok ? 'rcp-msg-ok' : 'rcp-msg-bad'));
+        var tools = el('div', 'rcp-result-tools');
+        var toggle = iconButton('code', '查看原文');
+        var copy = iconButton('copy', '复制原文');
+        var clear = iconButton('close', '清除结果');
+        var output = el('div', 'rcp-output');
+        tools.append(el('strong', null, result.ok ? '执行完成' : '执行未完成'), toggle, copy, clear);
+        box.append(tools, output);
+        function show() {
+            setIcon(toggle, result.raw ? 'preview' : 'code', result.raw ? '预览结果' : '查看原文');
+            output.replaceChildren(result.raw ? el('pre', 'rcp-raw', result.text) : renderDescription('rcp-preview', result.text));
+        }
+        toggle.onclick = function () { result.raw = !result.raw; show(); };
+        copy.onclick = async function () {
+            copy.disabled = true;
+            var ok = await window.copyText(result.text);
+            setIcon(copy, ok ? 'check' : 'close', ok ? '已复制' : '复制失败');
+            if (!ok) notice(false, '复制失败，请手动选择原文复制。');
+            setTimeout(function () { setIcon(copy, 'copy', '复制原文'); copy.disabled = false; }, 1400);
+        };
+        clear.onclick = function () { delete state.lastResult[id]; render(); };
+        show();
+        return box;
     }
 
     function renderDescription(cls, text) {
@@ -328,10 +391,7 @@
         var meta = el('div', 'rcp-card-meta');
         meta.appendChild(el('span', 'rcp-status rcp-status-ready', '已固化'));
         meta.appendChild(el('span', 'rcp-lang', rec.lang === 'python' ? 'PY' : 'C#'));
-        var deleteBtn = el('button', 'rcp-iconbtn rcp-delete');
-        deleteBtn.title = '删除此配方';
-        deleteBtn.setAttribute('aria-label', '删除此配方');
-        deleteBtn.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M3 6h18M9 6V4h6v2M5 6l1 14h12l1-14M10 10v6M14 10v6"/></svg>';
+        var deleteBtn = iconButton('trash', '删除此配方', 'rcp-delete');
         deleteBtn.disabled = anyRecipeRunning();
         var deleteConfirm = el('div', 'rcp-delete-confirm');
         deleteConfirm.hidden = true;
@@ -389,7 +449,7 @@
             if (!fixedByActions(rec, p)) body.appendChild(renderParam(rec, p, function () { card.updateRunButtons(); }));
         });
 
-        var reset = el('button', 'rcp-btn rcp-reset', '恢复默认值');
+        var reset = iconButton('reset', '恢复默认值', 'rcp-reset');
         reset.disabled = anyRecipeRunning();
         reset.onclick = function () {
             (rec.params || []).forEach(function (p) {
@@ -397,7 +457,7 @@
             });
             render();
         };
-        if ((rec.params || []).some(function (p) { return !isObjectKind(p.kind) && !fixedByActions(rec, p); })) body.appendChild(reset);
+        if ((rec.params || []).some(function (p) { return !isObjectKind(p.kind) && !fixedByActions(rec, p); })) metaTools.appendChild(reset);
 
         // 底部动作
         var act = el('div', 'rcp-actions');
@@ -409,11 +469,17 @@
             runButtons.push({ button: runBtn, action: action });
             act.appendChild(runBtn);
         });
+        var hint = el('div', 'rcp-stat');
+        hint.setAttribute('aria-live', 'polite');
+        body.appendChild(hint);
         card.updateRunButtons = function () {
+            var busy = anyRecipeRunning();
             runButtons.forEach(function (item) {
-                item.button.disabled = anyRecipeRunning() || !readyToRun(rec, item.action);
-                item.button.title = anyRecipeRunning() ? '已有配方在执行中，等它完成' : (readyToRun(rec, item.action) ? '执行' : '请选取对象并检查参数');
+                var issue = busy ? '已有配方在执行中，请等待完成。' : parameterIssue(rec, item.action);
+                item.button.disabled = !!issue;
+                item.button.title = issue || '执行';
             });
+            hint.textContent = !busy && runButtons.every(x => x.button.disabled) ? runButtons[0].button.title : '';
         };
         card.updateRunButtons();
 
@@ -422,21 +488,18 @@
             var ok = el('span', 'rcp-ok', String(rec.runCount || 0));
             var bad = el('span', 'rcp-bad', String(rec.failCount || 0));
             stat.appendChild(ok);
+            stat.title = '执行成功 / 失败次数';
             stat.appendChild(document.createTextNode(' / '));
             stat.appendChild(bad);
         }
         act.appendChild(stat);
 
-        var codeBtn = el('button', 'rcp-iconbtn');
-        codeBtn.setAttribute('aria-label', '查看配方内容');
-        codeBtn.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M14 3H6v18h12V7zM14 3v5h4M9 12h6M9 16h6"/></svg>';
+        var codeBtn = iconButton('file', '查看配方内容');
         codeBtn.title = '在对话里查看配方文档';
         codeBtn.onclick = function () { reveal({ recipeId: rec.id }); };
         metaTools.appendChild(codeBtn);
 
-        var exportBtn = el('button', 'rcp-iconbtn rcp-export');
-        exportBtn.setAttribute('aria-label', '导出配方');
-        exportBtn.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 3v12m-4-4 4 4 4-4M5 15v6h14v-6"/></svg>';
+        var exportBtn = iconButton('download', '导出配方', 'rcp-export');
         exportBtn.title = '导出 Markdown 文件，分享给其他人导入使用';
         exportBtn.onclick = function () {
             exportBtn.disabled = true;
@@ -453,10 +516,7 @@
 
         // 上次执行结果
         var last = state.lastResult && state.lastResult[rec.id];
-        if (last) {
-            var m = el('div', 'rcp-msg ' + (last.ok ? 'rcp-msg-ok' : 'rcp-msg-bad'), last.text);
-            body.appendChild(m);
-        }
+        if (last) body.appendChild(renderResult(rec.id, last));
 
         card.appendChild(body);
         return card;
@@ -514,16 +574,16 @@
             else if (pickErr) slot.title = pickErr;
             row.appendChild(slot);
 
-            var pick = el('button', 'rcp-btn', picking ? '取选中…' : '取选择');
+            var pick = iconButton('target', picking ? '取选中…' : '获取 PS 当前选择', 'rcp-primary');
             pick.title = '在 PS 里选中对象后点这里';
             pick.disabled = picking || busy;
             pick.onclick = function () { beginPick(rec, p); };
             row.appendChild(pick);
 
-            var clr = el("button", "rcp-btn rcp-clear", "清除绑定");
+            var clr = iconButton('close', '清除绑定', 'rcp-clear');
             clr.disabled = busy || picking || !b;
             clr.onclick = function () { setBinding(rec.id, p.name, null); render(); };
-            if (!p.objectFilter) row.appendChild(clr);
+            row.appendChild(clr);
             wrap.appendChild(row);
             if (p.objectFilter) {
                 var query = objectQuery(rec, p);
@@ -536,22 +596,21 @@
                 var nameLabel = el('label', 'rcp-filter-label', '名称包含');
                 var name = el('input', 'rcp-input'); name.type = 'text'; name.id = 'rcp-name-' + rec.id + '-' + p.name; nameLabel.htmlFor = name.id;
                 name.value = query.name; name.placeholder = '输入名称关键词，可留空'; name.maxLength = 200; name.disabled = busy || picking;
-                var search = el('button', 'rcp-btn rcp-search rcp-primary', '按条件查找');
+                var search = iconButton('search', '按条件查找', 'rcp-primary');
                 search.disabled = busy || picking || (query.type === 'all' && !query.name.trim());
                 function changeQuery() {
                     query.type = type.value; query.name = name.value;
                     setBinding(rec.id, p.name, null); delete state.pickError[key];
                     slot.textContent = '未选取'; slot.className = 'rcp-slot rcp-unset'; slot.title = '';
                     search.disabled = busy || picking || (query.type === 'all' && !query.name.trim());
+                    clr.disabled = true;
                     updateButtons();
                 }
                 type.onchange = changeQuery; name.oninput = changeQuery;
                 search.onclick = function () { beginPick(rec, p, true); };
-                filters.appendChild(typeLabel); filters.appendChild(type); filters.appendChild(nameLabel); filters.appendChild(name);
-                var tools = el("div", "rcp-filter-actions"); tools.appendChild(search);
-                var refreshTypes = el('button', 'rcp-btn rcp-search', p.typesLoading ? '读取类型中…' : '刷新类型');
+                var refreshTypes = iconButton('refresh', p.typesLoading ? '读取类型中…' : '刷新类型');
                 refreshTypes.disabled = busy || picking || !!p.typesLoading; refreshTypes.onclick = function(){ loadObjectTypes(rec,p); render(); };
-                tools.appendChild(refreshTypes); tools.appendChild(clr); filters.appendChild(tools);
+                filters.append(typeLabel, type, refreshTypes, nameLabel, name, search);
                 filters.appendChild(el('div', 'rcp-filter-help', '类型含资源与原型分类；名称按关键词匹配。'));
                 if (p.objectTypesLoaded === false && state.open[rec.id] && !root.classList.contains('rcp-collapsed') && !busy && !p.typesLoading) setTimeout(function(){ if (state.open[rec.id] && !root.classList.contains("rcp-collapsed") && state.recipes.indexOf(rec) >= 0) loadObjectTypes(rec,p); }, 0);
                 wrap.appendChild(filters);
@@ -559,11 +618,12 @@
         } else {
             var value = scalarValue(rec, p);
             var choices = p.choices || [];
-            var inp = el(choices.length ? 'select' : 'input', 'rcp-input' + (p.kind === 'color' ? ' rcp-color' : ''));
+            var inp = el(choices.length ? 'select' : p.multiline ? 'textarea' : 'input', 'rcp-input' + (p.kind === 'color' ? ' rcp-color' : ''));
             if (p.kind === 'color' && !/^#[0-9a-f]{6}$/i.test(String(value))) { value = p.def || '#4F83CC'; setBinding(rec.id, p.name, { value: value }); }
             inp.id = 'rcp-param-' + rec.id + '-' + p.name;
             lab.htmlFor = inp.id;
-            if (!choices.length) {
+            if (p.multiline) inp.rows = 5;
+            else if (!choices.length) {
                 inp.type = p.kind === 'color' ? 'color' : (p.kind === 'number') ? 'number' : (p.kind === 'bool' ? 'checkbox' : 'text');
                 if (p.kind === 'number') inp.step = 'any';
             }
@@ -647,7 +707,7 @@
         if (c.failureCount) s.appendChild(el('span', 'rcp-bad', ' · ' + c.failureCount + ' 次失败'));
         actions.appendChild(s);
 
-        var view = el('button', 'rcp-btn', '详情');
+        var view = iconButton('file', '查看详情');
         view.title = '在对话里查看用途说明和完整代码';
         view.onclick = function () { reveal({ snippetName: c.name }); };
         actions.appendChild(view);
@@ -671,7 +731,8 @@
     // ── 执行 ──
 
     function run(rec, action) {
-        if (anyRecipeRunning() || !readyToRun(rec, action)) return;
+        if (anyRecipeRunning() || parameterIssue(rec, action)) return;
+        var study = state.study;
 
         var args = {};
         var b = state.bindings[rec.id] || {};
@@ -691,6 +752,7 @@
             delete _runTimers[rec.id];
             state.running[rec.id] = false;
             state.hostBusy = false;
+            if (study !== state.study) { render(); refresh(); return; }
             state.savedArgs = state.savedArgs || {};
             state.savedArgs[rec.id] = args;
             var ok = !!(r && r.ok);
@@ -716,6 +778,7 @@
             if (state.running[rec.id]) {
                 delete _runTimers[rec.id];
                 state.running[rec.id] = false;
+                if (study !== state.study) { render(); return; }
                 flash(rec.id, false, '已等待 10 分钟仍未返回。执行可能仍在后台进行，完成后结果会自动补显在这里；重复点击执行会被拒绝。');
                 state.open[rec.id] = true;
                 render();
@@ -765,7 +828,7 @@
 
     function flash(recipeId, ok, text) {
         if (!state.lastResult) state.lastResult = {};
-        state.lastResult[recipeId] = { ok: ok, text: text };
+        state.lastResult[recipeId] = { ok: ok, text: String(text), raw: !ok };
     }
 
     // ── 挂载 ──
@@ -785,7 +848,7 @@
         var head = el('div', 'rcp-head');
         head.appendChild(el('span', 'rcp-title', '配方'));
 
-        var importBtn = el('button', 'rcp-btn rcp-import', '导入');
+        var importBtn = iconButton('upload', '导入配方', 'rcp-import');
         importBtn.title = '导入配方；同名时可增加副本或更新已有配方';
         importBtn.onclick = function () {
             if (anyRecipeRunning()) { notice(false, '配方正在执行，请完成后再导入。'); return; }
@@ -803,8 +866,7 @@
         };
         head.appendChild(importBtn);
 
-        var reload = el('button', 'rcp-iconbtn rcp-reload', '⟳');
-        reload.title = '刷新';
+        var reload = iconButton('refresh', '刷新配方列表', 'rcp-reload');
         reload.onclick = refresh;
         head.appendChild(reload);
 

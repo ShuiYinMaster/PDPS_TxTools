@@ -18,6 +18,7 @@ namespace TxTools.ExportByColor
 
         internal static string Key(ITxObject value)
         {
+            if (!value.IsValid()) throw new InvalidOperationException("PS 对象已失效，无法读取标识");
             try { if (!string.IsNullOrEmpty(value.Id)) return "id:" + value.Id; } catch { }
             return "ref:" + RuntimeHelpers.GetHashCode(value);
         }
@@ -26,6 +27,7 @@ namespace TxTools.ExportByColor
         {
             internal readonly ITxGeometry Geometry;
             internal readonly string InstanceKey;
+            private readonly string geometryKey;
             private readonly ITxLocatableObject appearance;
             private readonly ITxLocatableObject source;
 
@@ -34,8 +36,18 @@ namespace TxTools.ExportByColor
             {
                 Geometry = geometry;
                 InstanceKey = instanceKey;
+                geometryKey = appearance == null ? instanceKey : Key(geometry);
                 this.appearance = appearance;
                 this.source = source;
+            }
+
+            internal GeometryInstance Resolve(Func<string, ITxObject> lookup)
+            {
+                var current = GeometryEntityLoader.Resolve(Geometry, geometryKey, lookup) as ITxGeometry;
+                if (current == null || (appearance != null && (!appearance.IsValid() || !source.IsValid())))
+                    throw new InvalidOperationException("几何或外观关联已失效：" + InstanceKey);
+                return ReferenceEquals(current, Geometry) ? this :
+                    new GeometryInstance(current, InstanceKey, appearance, source);
             }
 
             internal TxTransformation WorldLocation
@@ -80,8 +92,8 @@ namespace TxTools.ExportByColor
 
             private sealed class LevelChange
             {
-                internal TxLibraryStorage Storage;
-                internal TxRepresentationLevel Level;
+                internal ITxObject Owner;
+                internal string Key;
             }
 
             private readonly List<VisibilityChange> changes = new List<VisibilityChange>();
@@ -92,8 +104,39 @@ namespace TxTools.ExportByColor
             private bool disposed;
             private readonly bool strictLevels;
             private readonly Action ensureDocument;
+            private readonly Func<string, ITxObject> lookup;
 
-            internal ReadScope(Action<string> log, bool strictLevels = false, Action ensureDocument = null) { this.log = log; this.strictLevels = strictLevels; this.ensureDocument = ensureDocument; }
+            internal ReadScope(Action<string> log, bool strictLevels = false, Action ensureDocument = null,
+                Func<string, ITxObject> lookup = null)
+            {
+                this.log = log;
+                this.strictLevels = strictLevels;
+                this.ensureDocument = ensureDocument;
+                this.lookup = lookup;
+            }
+
+            internal bool HasLevelChanges => levelChanges.Count != 0;
+
+            internal ITxObject Resolve(ITxObject node, string key)
+            {
+                ensureDocument?.Invoke();
+                return GeometryEntityLoader.Resolve(node, key, lookup);
+            }
+
+            internal ITxObject Load(ITxObject node)
+            {
+                if (disposed) throw new ObjectDisposedException(nameof(ReadScope));
+                ensureDocument?.Invoke();
+                if (!(node is ITxStorable)) return node;
+                var key = Key(node);
+                GeometryEntityLoader.Load(node, loaded, log, owner =>
+                {
+                    ensureDocument?.Invoke();
+                    // A failed Reload can still have changed the representation.
+                    levelChanges.Add(new LevelChange { Owner = owner, Key = key });
+                }, strictLevels);
+                return Resolve(node, key);
+            }
 
             internal List<GeometryInstance> Collect(ITxObject appearanceObject)
             {
@@ -107,18 +150,22 @@ namespace TxTools.ExportByColor
                 if (sourceObject == null || IsAppearance(sourceObject))
                     throw new InvalidOperationException("外观关联零件没有有效的实体表示：" + appearanceObject.Name);
                 var appearance = appearanceObject as ITxLocatableObject;
-                var source = sourceObject as ITxLocatableObject;
-                if (appearance == null || source == null)
+                if (appearance == null || !(sourceObject is ITxLocatableObject))
                     throw new InvalidOperationException("外观或关联零件没有可读取的世界位置：" + appearanceObject.Name);
 
+                var sourceKey = Key(sourceObject);
                 CaptureSource(sourceObject, () => origin.EngineeringRepresentation);
-                var geometry = new List<ITxGeometry>();
+                var geometry = new List<GeometryInstance>();
                 CollectNode(sourceObject, geometry, new HashSet<string>());
+                sourceObject = Resolve(sourceObject, sourceKey);
+                var source = (ITxLocatableObject)sourceObject;
+                if (!appearanceObject.IsValid()) throw new InvalidOperationException("重载后外观已失效");
                 if (geometry.Count == 0)
                     throw new InvalidOperationException("关联零件显示并加载实体级后仍未提供三角面几何：" + appearanceObject.Name);
                 var result = new List<GeometryInstance>();
+                string prefix = "appearance:" + Key(appearanceObject) + "/";
                 foreach (var item in geometry)
-                    result.Add(new GeometryInstance(item, "appearance:" + Key(appearanceObject) + "/" + Key(item), appearance, source));
+                    result.Add(new GeometryInstance(item.Resolve(lookup).Geometry, prefix + item.InstanceKey, appearance, source));
                 if (log != null) log("[外观关联] " + appearanceObject.Name + " → " + sourceObject.Name +
                     "；应用 外观世界矩阵 × 零件世界矩阵逆 × 子几何世界矩阵");
                 return result;
@@ -137,10 +184,11 @@ namespace TxTools.ExportByColor
 
             private void CollectResourceNode(ITxObject node, List<GeometryInstance> result, HashSet<string> seen)
             {
+                RuntimeHelpers.EnsureSufficientExecutionStack();
                 if (node == null || !seen.Add(Key(node))) return;
                 if (IsAppearance(node)) { result.AddRange(Collect(node)); return; }
                 EnsureVisible(node);
-                GeometryEntityLoader.Load(node, loaded, log, BeforeReload);
+                node = Load(node);
                 EnsureVisible(node);
                 var geometry = node as ITxGeometry;
                 if (geometry != null && !(node is TxKinematicLink))
@@ -182,19 +230,9 @@ namespace TxTools.ExportByColor
                 if (log != null) log("[临时显示关联零件] " + node.Name + "；原状态=" + state);
             }
 
-            private void BeforeReload(ITxObject node, TxLibraryStorage storage)
-            {
-                ensureDocument?.Invoke();
-                var component = node as ITxComponent;
-                if (strictLevels && (component == null || component.RepresentationType == TxRepresentationType.NotDefined
-                    || component.RepresentationType == TxRepresentationType.Modeling))
-                    throw new InvalidOperationException("无法安全恢复当前实体表示，已取消网格读取：" + node.Name);
-                if (component != null && component.RepresentationType == TxRepresentationType.United)
-                    levelChanges.Add(new LevelChange { Storage = storage, Level = TxRepresentationLevel.United });
-            }
-
             private void SnapshotChildren(ITxObject node, List<VisibilityState> result, HashSet<string> seen)
             {
+                RuntimeHelpers.EnsureSufficientExecutionStack();
                 if (node == null || !seen.Add(Key(node))) return;
                 foreach (ITxObject child in Children(node))
                 {
@@ -205,23 +243,24 @@ namespace TxTools.ExportByColor
                 }
             }
 
-            private void CollectNode(ITxObject node, List<ITxGeometry> result, HashSet<string> seen)
+            private void CollectNode(ITxObject node, List<GeometryInstance> result, HashSet<string> seen)
             {
+                RuntimeHelpers.EnsureSufficientExecutionStack();
                 if (node == null || !seen.Add(Key(node))) return;
                 EnsureVisible(node);
-                GeometryEntityLoader.Load(node, loaded, log, BeforeReload);
+                node = Load(node);
                 // Reload can reset visibility and replace children. Recheck visibility
                 // and enumerate fresh entity objects only after loading has completed.
                 EnsureVisible(node);
                 var geometry = node as ITxGeometry;
                 if (geometry != null && !(node is TxKinematicLink))
                 {
-                    result.Add(geometry);
+                    result.Add(new GeometryInstance(geometry, Key(node)));
                     return;
                 }
                 var children = Children(node);
                 foreach (ITxObject child in children) CollectNode(child, result, seen);
-                if (geometry != null && children.Count == 0) result.Add(geometry);
+                if (geometry != null && children.Count == 0) result.Add(new GeometryInstance(geometry, Key(node)));
             }
 
             private TxObjectList Children(ITxObject node)
@@ -247,6 +286,7 @@ namespace TxTools.ExportByColor
             private void IndexDisplayableChildren(ITxObject node, Dictionary<string, ITxDisplayableObject> result,
                 HashSet<string> seen)
             {
+                RuntimeHelpers.EnsureSufficientExecutionStack();
                 if (node == null || !seen.Add(Key(node))) return;
                 foreach (ITxObject child in Children(node))
                 {
@@ -268,7 +308,8 @@ namespace TxTools.ExportByColor
                 for (int i = levelChanges.Count - 1; i >= 0; i--)
                 {
                     var level = levelChanges[i];
-                    restore(() => level.Storage.Reload(level.Level));
+                    restore(() => GeometryEntityLoader.RestoreUnited(
+                        GeometryEntityLoader.Resolve(level.Owner, level.Key, lookup), level.Key));
                 }
                 for (int i = changes.Count - 1; i >= 0; i--)
                 {
@@ -277,7 +318,7 @@ namespace TxTools.ExportByColor
                     {
                         var node = change.ResolveRoot();
                         var root = node as ITxDisplayableObject;
-                        if (root == null) throw new InvalidOperationException("无法重新获取关联零件的显示对象");
+                        if (root == null || !node.IsValid()) throw new InvalidOperationException("无法重新获取关联零件的显示对象");
                         if (change.State == TxDisplayableObjectVisibility.All)
                         {
                             if (root.Visibility != TxDisplayableObjectVisibility.All) root.Display();

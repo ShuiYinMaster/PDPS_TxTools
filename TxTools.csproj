@@ -621,6 +621,7 @@
     </Compile>
     <Compile Include="WeldGunDefiner\WeldGunDefinerCommand.cs" />
     <Compile Include="LinkageKinematics\LinkageBuilder.cs" />
+    <Compile Include="LinkageKinematics\LinkageDefinition.cs" />
     <Compile Include="LinkageKinematics\LinkageCommand.cs" />
     <Compile Include="LinkageKinematics\LinkageForm.cs">
       <SubType>Form</SubType>
@@ -787,9 +788,10 @@
     </Compile>
     <Compile Include="CrossEnvIO\CrossEnvIOCmd.cs" />
     <Compile Include="ThemeTuner\ThemeTunerCmd.cs" />
-    <Compile Include="ThemeTuner\ThemeTunerForm.About.cs">
+    <Compile Include="ThemeTuner\AboutForm.cs">
       <SubType>Form</SubType>
     </Compile>
+    <Compile Include="ThemeTuner\ConversionCache.cs" />
     <Compile Include="ThemeTuner\ReleaseChecker.cs" />
     <EmbeddedResource Include="LICENSE">
       <LogicalName>TxTools.Licenses.TxTools</LogicalName>
@@ -1778,7 +1780,9 @@
     </Compile>
     <Compile Include="FootingPlanExport\PsSectionService.cs" />
     <Compile Include="FootingPlanExport\DxfNaming.cs" />
-    <Compile Include="FootingPlanExport\ThinProgressBar.cs" />
+    <Compile Include="FootingPlanExport\ThinProgressBar.cs">
+      <SubType>Component</SubType>
+    </Compile>
     <Compile Include="FootingPlanExport\CacheSession.cs" />
     <Compile Include="FootingPlanExport\ConverterRunner.cs" />
   </ItemGroup>

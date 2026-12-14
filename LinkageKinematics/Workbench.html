@@ -8,7 +8,7 @@
 <style>
   :root { color: #203d48; font: 13px "Segoe UI", "Microsoft YaHei", sans-serif; background: #f4f7f8; }
   * { box-sizing: border-box; }
-  body { margin: 0; height: 100vh; display: grid; grid-template-rows: auto minmax(130px, 1fr) auto; gap: 8px; padding: 8px; }
+  body { margin: 0; height: 100vh; display: grid; grid-template-rows: auto minmax(110px, 1fr) auto auto; grid-template-columns: minmax(0, 1fr); gap: 6px; padding: 6px; }
   button, input, select { font: inherit; color: inherit; }
   button { min-height: 26px; border: 1px solid #c3d2d8; border-radius: 4px; padding: 2px 9px; background: #fff; cursor: pointer; }
   button:hover { background: #eff8f7; border-color: #79a8a3; }
@@ -16,20 +16,55 @@
   button:disabled { opacity: .55; cursor: default; }
   .bar, .properties, .drives { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; }
   .spacer { flex: 1; }
-  .workspace { position: relative; background: #fff; border: 1px solid #c5d4d9; border-radius: 5px; overflow: hidden; }
-  canvas { width: 100%; height: 100%; display: block; touch-action: none; outline-color: #398f85; }
-  .caption { pointer-events: none; position: absolute; bottom: 8px; left: 8px; padding: 4px 6px; border-radius: 3px; background: #fffffff2; color: #526b74; }
-  .details { display: grid; gap: 6px; }
+  button:focus-visible, select:focus-visible, input:focus-visible, summary:focus-visible { outline: 2px solid #148374; outline-offset: 1px; }
+  .tabs, .tools { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+  .tabs button { border-color: transparent; background: transparent; font-weight: 600; padding: 4px 10px; }
+  .tabs button[aria-pressed=true] { color: white; background: #146b64; }
+  .tabs button:hover:not([aria-pressed=true]) { background: #e1ecee; }
+  .workspace { position: relative; background: #fff; border: 1px solid #c5d4d9; border-radius: 5px; overflow: hidden; display: grid; grid-template-rows: auto minmax(0, 1fr) auto; }
+  .tools { border-bottom: 1px solid #e0e8eb; padding: 4px 7px; background: #fbfcfd; }
+  .tools button { min-width: 26px; padding: 2px 6px; }
+  #zoom { font-variant-numeric: tabular-nums; min-width: 47px; text-align: center; }
+  canvas { width: 100%; height: 100%; display: block; touch-action: none; outline-color: #398f85; cursor: crosshair; }
+  .caption { color: #526b74; background: #f8fafb; border-top: 1px solid #e5ecee; font-size: 12px; padding: 5px 9px; }
+  #empty { position: absolute; inset: 48px 12px 36px; pointer-events: none; display: grid; place-content: center; gap: 7px; text-align: center; color: #506c79; }
+  #empty strong { font-size: 17px; color: #244756; }
+  .details { background: #fff; border: 1px solid #c5d4d9; border-radius: 5px; overflow: hidden; min-width: 0; }
+  .details > .bar { padding: 3px 8px; background: #f9fbfc; }
+  #inspector { display: flex; flex-direction: column; gap: 8px; padding: 8px; max-height: min(38vh, 264px); overflow: auto; border-top: 1px solid #e0e8eb; }
+  #inspector > * { flex: none; }
+  #inspector, #structure, #status { scrollbar-width: thin; }
+  #inspector::-webkit-scrollbar, #structure::-webkit-scrollbar, #status::-webkit-scrollbar { width: 8px; height: 8px; }
+  #properties { display: grid; gap: 7px; }
+  .fields { display: flex; align-items: center; flex-wrap: wrap; gap: 5px 10px; }
+  .fields + .fields { padding-top: 7px; border-top: 1px solid #e4ebee; }
+  .fields:empty { display: none; }
+  .fields label { color: #46606c; }
+  .fields input, .fields select { padding: 2px 5px; color: #173b46; }
+  .fields .remove { color: #983d30; margin-left: auto; }
+  .estimate { background: #fff6df; color: #76531c; border-radius: 4px; padding: 5px 7px; }
+  #selection { text-overflow: ellipsis; overflow: hidden; white-space: nowrap; max-width: 46%; }
+  #drives { padding: 6px 8px; background: #eff7f5; border-radius: 4px; }
+  .drive { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; font-variant-numeric: tabular-nums; }
+  .drive input[type=range] { width: clamp(96px, 21vw, 230px); }
+  .drive button { font-size: 12px; padding: 1px 6px; }
+  #status { line-height: 18px; max-height: 54px; overflow: auto; overflow-wrap: anywhere; padding: 0 4px; color: #405e69; }
+  #status.error { color: #963820; background: #fff1e7; padding: 4px 7px; }
+  @media(max-width: 620px) {
+    .tabs button { padding: 3px 6px; }
+    .bar button { padding-inline: 6px; }
+    #example { width: 107px; }
+    #inspector { max-height: 33vh; }
+  }
   .properties, .drives { min-height: 29px; }
   label { display: flex; align-items: center; gap: 3px; }
   input:not([type=range]), select { min-height: 25px; max-width: 130px; min-width: 0; border: 1px solid #c5d4d9; border-radius: 3px; background: white; }
   #example { max-width: 185px; }
-  input[type=number] { width: 63px; }
+  input[type=number] { width: 82px; font-variant-numeric: tabular-nums; }
   input[type=range] { width: 115px; accent-color: #007d6c; }
   .muted { color: #526b74; }
-  .error { color: #9a3b21; }
-  #status { min-height: 32px; line-height: 16px; }
-  #structure { height: 100%; overflow: auto; padding: 12px; }
+  #structure { grid-row: 1 / -1; overflow: auto; padding: 12px; overflow-wrap: anywhere; }
+  #structure .bar { margin-bottom: 10px; gap: 12px; }
   #structure h2 { font-size: 14px; margin: 0 0 10px; }
   #structure ul { list-style-type: none; padding-left: 18px; margin: 4px 0; }
   #structure li { padding: 3px 0; }
@@ -41,6 +76,12 @@
 </head>
 <body>
   <div class="bar">
+    <nav class="tabs" aria-label="工作视图">
+      <button type="button" data-view="sketch" aria-pressed="true">草图</button>
+      <button type="button" data-view="motion" aria-pressed="false">PS 姿态</button>
+      <button type="button" data-view="structure" aria-pressed="false">PS 结构</button>
+    </nav>
+    <span class="spacer"></span>
     <select id="example" aria-label="载入示例">
       <option value="">载入示例</option>
       <option value="fourbar">旋转四杆 · RRRR</option>
@@ -51,27 +92,36 @@
     </select>
     <button type="button" id="save-sketch">保存草图</button>
     <button type="button" id="import-sketch">导入草图</button>
-    <button type="button" id="snap" aria-pressed="false" title="G · 草图网格">网格吸附</button>
-    <button type="button" id="fit" title="F">适合视图</button>
-    <button type="button" id="undo" title="Ctrl+Z" disabled>撤销</button>
-    <button type="button" id="redo" title="Ctrl+Y" disabled>重做</button>
-    <span class="spacer"></span>
-    <button type="button" data-view="sketch" aria-pressed="true">草图</button>
-    <button type="button" data-view="motion" aria-pressed="false">PS 姿态</button>
-    <button type="button" data-view="structure" aria-pressed="false">PS 结构</button>
   </div>
   <div class="workspace">
+    <div id="tools" class="tools">
+      <button type="button" id="undo" title="撤销 (Ctrl+Z)" disabled>撤销</button>
+      <button type="button" id="redo" title="重做 (Ctrl+Y)" disabled>重做</button>
+      <button type="button" id="snap" aria-pressed="false" title="网格吸附 (G)">网格吸附</button>
+      <span class="spacer"></span>
+      <button id="zoom-out" aria-label="缩小">−</button>
+      <output id="zoom" aria-label="缩放比例">100%</output>
+      <button id="zoom-in" aria-label="放大">+</button>
+      <button type="button" id="fit" title="适合视图 (F)">适合视图</button>
+    </div>
     <canvas id="canvas" tabindex="0" aria-label="连杆运动学预览"></canvas>
+    <div id="empty"><strong>单击画布放置第一个铰点</strong><span>从铰点拖出连杆，或在上方载入示例</span></div>
     <div class="caption" id="caption"></div>
     <div id="structure" hidden></div>
   </div>
-  <div class="details">
-    <div class="properties" id="properties"></div>
-    <div class="muted" id="example-guide" hidden></div>
-    <div class="properties" id="xgun-parameters" hidden></div>
-    <div class="drives" id="drives" hidden></div>
-    <div id="status" role="status"></div>
+  <div class="details" id="details">
+    <div class="bar"><strong id="selection"></strong><span id="counts" class="muted"></span>
+      <span class="spacer"></span><button id="edit-motion" aria-controls="properties" hidden>编辑参数</button>
+      <button id="toggle-properties" aria-controls="inspector" aria-expanded="true">收起面板</button>
+    </div>
+    <div id="inspector">
+      <div class="drives" id="drives" hidden></div>
+      <div class="properties" id="properties"></div>
+      <div class="properties" id="xgun-parameters" hidden></div>
+      <div class="muted" id="example-guide" hidden></div>
+    </div>
   </div>
+  <div id="status" role="status"></div>
   <script>/* LINKAGE_SOLVER */</script>
   <script>/* LINKAGE_PLAN */</script>
   <script>/* LINKAGE_WORKBENCH */</script>

@@ -1,11 +1,43 @@
 <!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>快捷配方</title>
+<link rel="stylesheet" href="recipe-sidebar.css">
 <style>
-*{box-sizing:border-box}body{margin:0;background:#f7f9fd;color:#24324b;font:13px "Microsoft YaHei UI",sans-serif}button,input{font:inherit}button{cursor:pointer}button:disabled{cursor:default;opacity:.5}button:focus-visible,input:focus-visible{outline:2px solid #82adff;outline-offset:2px}
-#app{height:100vh;display:flex;flex-direction:column}header{padding:14px 15px 10px;background:#fff;border-bottom:1px solid #e4eaf5}.heading{display:flex;align-items:center;gap:8px}h1{font-size:16px;margin:0;flex:1}.icon{border:0;background:none;color:#61728d;padding:4px 6px}#study{font-size:11px;color:#7d8ba3;margin-top:5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#search{margin-top:12px;padding:8px 10px;width:100%;background:#f5f7fc;border:1px solid #dde5f2;border-radius:7px}.tabs{display:flex;gap:5px;margin-top:9px}.tab{border:0;background:none;padding:5px 10px;border-radius:5px;color:#7887a0}.tab.active{background:#e9f1ff;color:#3566ba}main{padding:12px;flex:1;overflow:auto}footer{padding:8px 13px;background:white;border-top:1px solid #e4eaf5;display:flex;align-items:center;justify-content:space-between}footer button{border:0;background:none;color:#5277b6;padding:5px}#count{color:#8995a8;font-size:11px}.section-title{margin:5px 2px 8px;color:#73819a;font-size:11px;letter-spacing:.3px}.card{display:flex;gap:8px;background:#fff;border:1px solid #e3e9f3;border-radius:9px;margin-bottom:8px;padding:10px}.card-main{border:0;background:none;text-align:left;min-width:0;flex:1;padding:0;color:inherit}.name{font-weight:600;display:block;overflow-wrap:anywhere}.desc{display:block;font-size:11px;color:#7a88a0;margin-top:5px;line-height:1.5}.badge{display:block;font-size:10px;color:#8a98ac;margin-top:6px}.star{align-self:flex-start;border:0;background:none;color:#a6b0c2;padding:1px 3px;font-size:18px}.star.on{color:#d7a134}.empty{padding:32px 15px;text-align:center;color:#7f8ba0;line-height:1.8}.detail-title{display:flex;align-items:center;gap:5px;margin-bottom:9px}.detail-title h2{font-size:15px;flex:1;margin:0;overflow-wrap:anywhere}.purpose{font-size:12px;color:#6c7d98;line-height:1.6;margin:8px 0 13px}.field{margin:12px 0}.field label{font-weight:600;font-size:12px;display:block;margin-bottom:5px}.required{color:#d08484;margin-left:4px}.help{font-size:11px;color:#8d99ac;margin-top:5px;line-height:1.5}.field input:not([type=checkbox]){width:100%;border:1px solid #dce4f0;background:white;border-radius:6px;padding:7px 8px}.pick{display:flex;gap:6px}.pick button{flex-shrink:0;border:1px solid #cbdaf0;border-radius:6px;background:white;color:#466b9f;padding:6px 8px}.bound{min-width:0;flex:1;background:#edf3ff;color:#5576aa;padding:7px;border-radius:6px;font-size:11px;overflow-wrap:anywhere}.primary{width:100%;border:0;border-radius:7px;padding:9px;color:white;background:#527fca;margin-top:9px}#run-hint{font-size:11px;line-height:1.5;color:#8693a9;margin-top:7px}.result{margin-top:13px;border-radius:7px;padding:10px;background:#edf6f2;color:#39775c;font-size:12px}.result.error{background:#fff0ed;color:#a65d50}.result.busy{background:#edf3ff;color:#5576aa}.result pre{white-space:pre-wrap;overflow-wrap:anywhere;font:11px/1.6 "Microsoft YaHei UI",sans-serif;margin:8px 0 0;max-height:210px;overflow:auto}.result summary{cursor:pointer}.spinner{display:inline-block;width:11px;height:11px;border:2px solid #b7cdef;border-top-color:#547cc0;border-radius:50%;animation:spin 1s linear infinite;margin-right:5px}@keyframes spin{to{transform:rotate(360deg)}}#notice{display:none;margin:0 12px 8px;padding:8px;border-radius:6px;background:#fff0ed;color:#a65d50;font-size:11px}#notice.show{display:block}.code{white-space:pre-wrap;overflow-wrap:anywhere;background:#edf1f8;padding:10px;font:11px/1.6 Consolas,monospace;max-height:220px;overflow:auto}
-
-select{font:inherit}.field select{width:100%;border:1px solid #dce4f0;background:white;border-radius:6px;padding:7px 8px}select:focus-visible{outline:2px solid #82adff;outline-offset:2px}.execution-buttons{display:flex;flex-wrap:wrap;gap:6px}.execution-buttons .primary{width:auto;flex:1 1 100px}
+* { box-sizing:border-box }
+body { margin:0; font:13px "Microsoft YaHei UI",sans-serif }
+button,input,select,textarea { font:inherit }
+#app { width:100%; height:100vh; border:0 }
+header,footer { background:var(--rcp-bg-2); padding:6px 8px }
+header { border-bottom:1px solid var(--rcp-line) }
+.heading,.list-toolbar,footer,.detail-title,.search-box { display:flex; align-items:center; gap:6px }
+h1,h2 { margin:0; font-size:13px; flex:1; overflow-wrap:anywhere }
+#study,#count,#run-hint,.desc,.badge,.section-title { color:var(--rcp-dim); font-size:11px; line-height:1.6 }
+#study { overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+.list-toolbar,footer { justify-content:space-between }
+.list-toolbar { padding:6px 8px; border-bottom:1px solid var(--rcp-line) }
+.list-toolbar[hidden] { display:none }
+.list-title { font-size:12px; font-weight:600; color:var(--rcp-ready); white-space:nowrap }
+.search-box { min-width:0 }
+.search-box.is-searching { flex:1 }
+#search { min-width:0; height:30px }
+footer { border-top:1px solid var(--rcp-line) }
+#manage svg { width:15px; height:15px }
+.card { display:flex; align-items:flex-start; gap:6px; padding:7px 8px }
+.card:hover { background:var(--rcp-bg-2) }
+.card-main { flex:1; min-width:0; padding:0; background:none; border:0; color:inherit; text-align:left; cursor:pointer }
+.card-main:focus-visible { outline:2px solid var(--rcp-accent) }
+.name { font-weight:600; overflow-wrap:anywhere }
+.desc,.badge { display:block; margin-top:4px }
+.star { border-color:transparent; color:var(--rcp-dim); background:transparent }
+.star.on { color:#b77910 }
+.star.on svg { fill:#facc52 }
+.detail { padding:8px }
+.detail-title { margin-bottom:6px }
+.detail .rcp-card-meta { padding:0 0 8px }
+.rcp-slot { white-space:normal; overflow-wrap:anywhere }
+#run-hint { margin-top:5px; overflow-wrap:anywhere }
+#notice:not(.show) { display:none }
+.code { white-space:pre-wrap; overflow-wrap:anywhere; background:var(--rcp-bg-2); padding:8px; font:12px/1.6 Consolas,monospace; max-height:220px; overflow:auto }
 .markdown{overflow-wrap:anywhere;line-height:1.65;min-width:0}.markdown>:first-child{margin-top:0}.markdown>:last-child{margin-bottom:0}
 .markdown p{margin:5px 0}.markdown h1,.markdown h2,.markdown h3,.markdown h4,.markdown h5,.markdown h6{margin:10px 0 5px;font-size:1.1em;font-weight:600;color:inherit;line-height:1.5}
 .markdown ul,.markdown ol{padding-left:19px;margin:5px 0}.markdown li{margin:2px 0}.markdown blockquote{margin:7px 0}
@@ -13,34 +45,23 @@ select{font:inherit}.field select{width:100%;border:1px solid #dce4f0;background
 .markdown .code-block{border:1px solid #d8e1ee;border-radius:6px;overflow:hidden;margin:8px 0;background:#f5f7fb;color:#24324b}.markdown .code-block-head{display:flex;justify-content:space-between;align-items:center;padding:4px 7px;background:#eaf0f8;font-size:10px;color:#61728d}
 .markdown .code-copy-btn{border:0;background:none;color:#466b9f;padding:2px 5px;font-size:10px}.markdown .code-block pre{margin:0;padding:8px;max-height:210px;overflow:auto;white-space:pre;font:11px/1.6 Consolas,monospace}.markdown pre code{background:none;border-radius:0;padding:0;font:inherit}
 .markdown .md-table-wrap{max-width:100%;overflow-x:auto;margin:7px 0}.markdown table{border-collapse:collapse;font-size:11px;min-width:100%;color:inherit}.markdown th,.markdown td{border:1px solid #d8e1ee;padding:5px 7px;vertical-align:top}.markdown th{background:#eaf0f8;font-weight:600}
-.md-preview{max-height:3.3em;overflow:hidden}.md-preview h1,.md-preview h2,.md-preview h3,.md-preview h4,.md-preview h5,.md-preview h6{font-size:1em;margin:0}.md-preview p,.md-preview ul,.md-preview ol{margin:0}.md-preview .code-block{margin:0}.result-detail{margin-top:7px;max-height:280px;overflow:auto}.result .result-detail pre{white-space:pre;font-family:Consolas,monospace}
-.object-filters{display:grid;grid-template-columns:65px minmax(0,1fr);align-items:center;gap:6px;margin-top:8px;padding:9px;background:#edf3ff;border-radius:7px}.object-filters label{font-weight:400;color:#6c7d98;margin:0}.query-search,.object-filters>.help{grid-column:1/-1}.query-search{border:1px solid #cbdaf0;border-radius:6px;background:white;color:#466b9f;padding:7px}.field input.color-picker{display:inline-block;width:64px;height:35px;padding:2px;vertical-align:middle;cursor:pointer}.color-value{font:11px Consolas,monospace;margin-left:8px}.palette{display:flex;flex-wrap:wrap;gap:7px;margin-top:8px}.swatch{width:24px;height:24px;border:1px solid #b7c1cc;border-radius:5px}.swatch:focus-visible{outline:2px solid #527fca;outline-offset:2px}
-
-/* Keep recipe actions consistent with the management sidebar. */
-.icon, .primary, .pick button, .query-search, footer button {
- display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:30px;padding:0 10px;
- border:1px solid #e5e7eb;border-radius:6px;background:#fff;color:#374151;
- font-family:inherit;font-size:12px;font-weight:500;line-height:1.2;white-space:nowrap;
- transition:background .12s,border-color .12s,color .12s,opacity .12s;
-}
-#refresh,#close{width:30px;height:30px;padding:0}
-.icon:hover:not(:disabled),.pick button:hover:not(:disabled),.query-search:hover:not(:disabled),footer button:hover:not(:disabled){border-color:#3b82f6;background:#f9fafb;color:#3b82f6}
-.primary{border-color:#3b82f6;background:#3b82f6;color:#fff;font-weight:600}
-.primary:hover:not(:disabled){filter:brightness(.94)}
-.icon:focus-visible,.primary:focus-visible,.pick button:focus-visible,.query-search:focus-visible,footer button:focus-visible{outline:2px solid #3b82f6;outline-offset:2px}
-.icon:disabled,.primary:disabled,.pick button:disabled,.query-search:disabled,footer button:disabled{opacity:.45;cursor:default;filter:none}
-.tab{min-height:30px;border-radius:6px;font-size:12px}
-
-.object-filters{gap:5px;margin-top:6px;padding:7px}.filter-actions{grid-column:1/-1;display:flex;gap:4px}.filter-actions button{flex:1;min-width:0;min-height:28px;padding:0 5px;font-size:11px;white-space:nowrap}.filter-actions .query-primary{background:#dbeafe;border-color:#93c5fd;color:#1d4ed8}.filter-actions .binding-clear{background:#fff1f2;border-color:#fecdd3;color:#be123c}.field{margin-bottom:9px}
-
-.recipe-guide{margin:6px 0 9px;border:1px solid #e3e9f3;border-radius:6px;padding:6px 8px}.recipe-guide summary{cursor:pointer;font-size:12px;color:#5277b6}.recipe-guide .purpose{margin:7px 0 0}.check-row{display:flex;align-items:center;gap:6px}.check-row label{display:flex;align-items:center;gap:6px;margin:0;font-weight:500}.check-row input[type=checkbox]{order:-1;width:14px;height:14px;margin:0;flex:0 0 auto;accent-color:#3b82f6}
-
-.list-toolbar{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:9px 13px;background:#fff;border-bottom:1px solid #e4eaf5;min-height:50px;box-sizing:border-box}.list-toolbar[hidden]{display:none}.list-title{font-size:12px;font-weight:600;color:#52647f;white-space:nowrap}.search-box{display:flex;align-items:center;justify-content:flex-end;min-width:0;border:1px solid transparent;border-radius:8px;transition:background .15s,border-color .15s;gap:3px}.search-box.is-searching{flex:1;background:#f5f8fd;border-color:#cfddf0}.search-box:focus-within{border-color:#8bb2ef;box-shadow:0 0 0 2px #eaf2ff}.search-box #search{margin:0;padding:6px 3px 6px 8px;min-width:0;width:100%;background:transparent;border:0;font-size:12px;outline:none;box-shadow:none}.search-box #search[hidden]{display:none}.search-toggle{display:inline-flex;align-items:center;justify-content:center;width:30px;height:30px;padding:0;flex:0 0 30px;border:0;border-radius:7px;background:#eef4fc;color:#5277b6;cursor:pointer}.search-toggle:hover{background:#dfeaff;color:#245caa}.search-toggle:focus-visible{outline:2px solid #3b82f6;outline-offset:2px}
-
-#content{padding-top:8px}
-</style></head><body><div id="app">
-<header><div class="heading"><h1>🐳 快捷配方</h1><button class="icon" id="refresh" title="刷新配方" aria-label="刷新配方">↻</button><button class="icon" id="close" title="收起" aria-label="收起">×</button></div><div id="study">正在读取研究…</div></header>
-<div id="list-toolbar" class="list-toolbar"><span class="list-title">全部配方</span><div id="search-box" class="search-box"><input id="search" type="search" placeholder="搜索名称或用途…" aria-label="搜索配方" hidden><button id="search-toggle" class="search-toggle" type="button" title="搜索配方" aria-label="搜索配方" aria-expanded="false" aria-controls="search"><svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4.5 4.5"/></svg></button></div></div><main id="content"><div class="empty">正在加载配方…</div></main><div id="notice" role="status"></div><footer><span id="count"></span><button id="manage">配方管理 ↗</button></footer></div>
+.md-preview{max-height:3.3em;overflow:hidden}.md-preview h1,.md-preview h2,.md-preview h3,.md-preview h4,.md-preview h5,.md-preview h6{font-size:1em;margin:0}.md-preview p,.md-preview ul,.md-preview ol{margin:0}.md-preview .code-block{margin:0}.rcp-output .markdown pre { white-space:pre; overflow:auto }
+</style></head><body><div id="app" class="rcp-root">
+<header>
+ <div class="heading"><h1 class="rcp-title">快捷配方</h1><button id="refresh"></button><button id="close"></button></div>
+ <div id="study">正在读取研究…</div>
+</header>
+<div id="list-toolbar" class="list-toolbar">
+ <span class="list-title">全部配方</span>
+ <div id="search-box" class="search-box">
+  <input id="search" class="rcp-input" type="search" placeholder="搜索名称或用途…" aria-label="搜索配方" hidden>
+  <button id="search-toggle" aria-expanded="false" aria-controls="search"></button>
+ </div>
+</div>
+<main id="content" class="rcp-body"><div class="rcp-empty">正在加载配方…</div></main>
+<div id="notice" class="rcp-notice rcp-msg rcp-msg-bad" role="status"></div>
+<footer><span id="count"></span><button id="manage" class="rcp-btn">配方管理</button></footer>
+</div>
 <script>
 'use strict';
 // Markdown follows the Agent renderer; parity is checked by QuickMarkdownRegression.js.
@@ -198,8 +219,52 @@ let sequence=0; const pending=new Map();let renderedView=null;
 function send(type,data={},callback){const seq=++sequence;if(callback)pending.set(seq,callback);window.chrome.webview.postMessage({type,seq,...data});return seq;}
 function notice(text){$('notice').textContent=text||'';$('notice').classList.toggle('show',!!text);}
 function el(tag,cls,text){const node=document.createElement(tag);if(cls)node.className=cls;if(text!==undefined)node.textContent=text;return node;}
+    const icons = {
+        back: 'M15 5l-7 7 7 7',
+        star: 'M12 2l3 6.4 7 1-5 5 1.2 7-6.2-3.3-6.2 3.3 1.2-7-5-5 7-1z',
+        external: 'M14 3h7v7M21 3 10 14M10 5H4v15h15v-6',
+        refresh: 'M20 10a8 8 0 1 0-1 7M20 4v6h-6',
+        reset: 'M4 10a8 8 0 1 1 1 7M4 4v6h6',
+        target: 'M20 12a8 8 0 1 1-16 0 8 8 0 1 1 16 0M12 2v5m0 10v5M2 12h5m10 0h5M13 12a1 1 0 1 1-2 0 1 1 0 1 1 2 0',
+        search: 'M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0m-2 5 6 6',
+        close: 'M6 6l12 12M18 6 6 18',
+        file: 'M14 3H5v18h14V8zM14 3v5h5M9 12h6M9 16h6',
+        code: 'M7 7l-5 5 5 5M17 7l5 5-5 5M14 4l-4 16',
+        preview: 'M2 12Q12-4 22 12 12 28 2 12ZM15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0',
+        copy: 'M9 9h12v12H9zM15 6V3H3v12h3',
+        check: 'M4 12l5 5L20 6'
+    };
+
+    function setIcon(button, icon, label) {
+        button.title = label;
+        button.setAttribute('aria-label', label);
+        button.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="' + icons[icon] + '"/></svg>';
+    }
+
+    function iconButton(icon, label, cls) {
+        var button = el('button', 'rcp-iconbtn' + (cls ? ' ' + cls : ''));
+        button.type = 'button';
+        setIcon(button, icon, label);
+        return button;
+    }
+
+function starButton(r){
+ const pinned=state.favorites.includes(r.id);
+ const star=iconButton('star',pinned?'取消置顶':'置顶配方',pinned?'star on':'star');
+ star.setAttribute('aria-pressed',String(pinned));
+ star.setAttribute('aria-label',star.title+' '+(r.name||r.id));
+ star.onclick=()=>favorite(r,star);
+ return star;
+}
+for(const [id,icon,label] of [['refresh','refresh','刷新配方列表'],['close','close','收起'],['search-toggle','search','搜索配方']]){
+ const button=$(id);
+ button.className='rcp-iconbtn';
+ setIcon(button,icon,label);
+}
+setIcon($('manage'),'external','配方管理');
+$('manage').prepend('配方管理');
 function markdown(cls,text,preview=false){
- const node=el('div',cls+' markdown'+(preview?' md-preview':''));node.innerHTML=renderMarkdown(String(text||''));
+ const node=el('div',cls+' markdown rcp-markdown'+(preview?' md-preview':''));node.innerHTML=renderMarkdown(String(text||''));
  if(preview){node.querySelectorAll('.code-copy-btn').forEach(b=>b.remove());node.querySelectorAll('a').forEach(a=>{const span=el('span','',a.textContent);a.replaceWith(span);});}
  return node;
 }
@@ -208,18 +273,24 @@ document.addEventListener('click',async event=>{
  if(anchor){event.preventDefault();event.stopPropagation();send('quick.openLink',{url:anchor.getAttribute('href')});return;}
  const button=event.target.closest('.code-copy-btn');if(!button)return;
  event.preventDefault();event.stopPropagation();const text=button.closest('.code-block').querySelector('pre code').textContent;
+ await copyContent(button,text,'复制');
+});
+async function copyContent(button,text,label){
  try{
   if(navigator.clipboard?.writeText)await navigator.clipboard.writeText(text);
   else{const input=document.createElement('textarea');input.value=text;input.style.position='fixed';input.style.opacity='0';document.body.append(input);input.select();let ok;try{ok=document.execCommand('copy');}finally{input.remove();}if(!ok)throw Error('copy');}
-  button.textContent='已复制';setTimeout(()=>{if(button.isConnected)button.textContent='复制';},1200);
- }catch{notice('复制失败，请选中代码后按 Ctrl+C。');}
-});
+  if(button.classList.contains('rcp-iconbtn')){
+   setIcon(button,'check','已复制');
+   setTimeout(()=>setIcon(button,'copy',label),1200);
+  }else{button.textContent='已复制';setTimeout(()=>{if(button.isConnected)button.textContent=label;},1200);}
+ }catch{notice('复制失败，请选中内容后按 Ctrl+C。');}
+}
 function refresh(){send('recipe.list',{},applyList);}
 function applyList(msg){
  if(!msg.ok){notice(msg.error||'配方读取失败');return;}
- if(state.study!==msg.study){state.bindings={};notice(state.study!==null?'研究已切换，请重新取对象。':'');}
+ if(state.study!==msg.study){state.bindings={};state.results={};notice(state.study!==null?'研究已切换，请重新取对象。':'');}
  state.study=msg.study;state.recipes=msg.recipes||[];state.favorites=msg.favorites||[];state.recent=msg.recent||[];state.saved=msg.savedArgs||{};state.busy=msg.busy===true;state.runningId=msg.runningId||null;
- for(const r of state.recipes){const schema=JSON.stringify([(r.params||[]).map(p=>{const copy={...p};delete copy.objectTypes;delete copy.objectTypesLoaded;delete copy.typesLoading;return copy;}),r.actions||[]]);if(state.schemas[r.id]&&state.schemas[r.id]!==schema){delete state.args[r.id];delete state.bindings[r.id];}state.schemas[r.id]=schema;}
+ for(const r of state.recipes){const schema=JSON.stringify([(r.params||[]).map(p=>{const copy={...p};delete copy.objectTypes;delete copy.objectTypesLoaded;delete copy.typesLoading;return copy;}),r.actions||[]]);if(state.schemas[r.id]&&state.schemas[r.id]!==schema){delete state.results[r.id];delete state.args[r.id];delete state.bindings[r.id];}state.schemas[r.id]=schema;}
  if(state.selected&&!state.recipes.some(r=>r.id===state.selected))state.selected=null;
  $('study').textContent=state.study?'当前研究 · '+state.study:'当前未打开研究';$('count').textContent=state.recipes.length+' 个已固化配方';render();
 }
@@ -234,9 +305,9 @@ function loadObjectTypes(r,p){
 }
 function favorite(r,button){button.disabled=true;send('recipe.favorite',{recipeId:r.id,favorite:!state.favorites.includes(r.id)},applyList);}
 function card(r){
- const node=el('div','card');const open=el('button','card-main');open.append(el('span','name',r.name||r.id),markdown('desc',r.description||'打开查看参数并运行',true));
- const visible=(r.params||[]).filter(p=>!(r.actions||[]).length||!r.actions.every(a=>Object.prototype.hasOwnProperty.call(a.args||{},p.name)));const objects=visible.filter(p=>p.kind==='object'||p.kind==='objects');open.append(el('span','badge',(objects.length?'需要选择对象 · ':visible.length?'填写参数 · ':'')+((r.actions||[]).length?r.actions.length+' 个执行按钮':visible.length?visible.length+' 项参数':'无参数 · 点击运行')));
- open.onclick=()=>{state.selected=r.id;notice('');render();};const star=el('button','star'+(state.favorites.includes(r.id)?' on':''),state.favorites.includes(r.id)?'★':'☆');star.title=state.favorites.includes(r.id)?'取消置顶':'置顶配方';star.setAttribute('aria-label',star.title+' '+r.name);star.onclick=()=>favorite(r,star);node.append(open,star);return node;
+ const node=el('div','card rcp-card');const open=el('button','card-main');open.append(el('span','name',r.name||r.id),markdown('desc',r.description||'打开查看参数并运行',true));
+ const visible=(r.params||[]).filter(p=>!(r.actions||[]).length||!r.actions.every(a=>Object.prototype.hasOwnProperty.call(a.args||{},p.name)));const objects=visible.filter(p=>p.kind==='object'||p.kind==='objects');open.append(el('span','badge',(objects.length?'需要选择对象 · ':visible.length?'填写参数 · ':'')+((r.actions||[]).length?r.actions.length+' 项操作':visible.length?visible.length+' 项参数':'无需填写参数')));
+ open.onclick=()=>{state.selected=r.id;notice('');render();};node.append(open,starButton(r));return node;
 }
 function render(){
  $("list-toolbar").hidden=!!state.selected;
@@ -249,84 +320,143 @@ function render(){
   ||(a.name||a.id).localeCompare(b.name||b.id,'zh-CN'));
  section('',rows.filter(r=>state.favorites.includes(r.id)));
  section(query?'搜索结果':'',rows.filter(r=>!state.favorites.includes(r.id)));
- if(!content.childNodes.length)content.append(el('div','empty',query?'没有找到匹配的配方':state.recipes.length?'还没有最近使用的配方':'还没有已固化配方\n可从“配方管理”中添加'));
+ if(!content.childNodes.length)content.append(el('div','rcp-empty',query?'没有找到匹配的配方':state.recipes.length?'还没有最近使用的配方':'还没有已固化配方\n可从“配方管理”中添加'));
  if(resetScroll)content.scrollTop=0;
 }
-function renderDetail(r,content){
- const heading=el('div','detail-title');const back=el('button','icon','‹');back.title='返回列表';back.onclick=()=>{state.selected=null;render();};heading.append(back,el('h2','',r.name||r.id));const star=el('button','star'+(state.favorites.includes(r.id)?' on':''),state.favorites.includes(r.id)?'★':'☆');star.title='置顶 / 取消置顶';star.onclick=()=>favorite(r,star);heading.append(star);content.append(heading);
- const guide=el("details","recipe-guide");state.guideOpen=state.guideOpen||{};guide.open=!!state.guideOpen[r.id];guide.append(el("summary","","使用说明"),markdown("purpose",r.description||"检查参数和目标对象后运行。"));guide.ontoggle=()=>{state.guideOpen[r.id]=guide.open;};content.append(guide);
+function renderDetail(r,container){
+ const content=el('div','rcp-card detail');
+ container.append(content);
+
+ const heading=el('div','detail-title');
+ const back=iconButton('back','返回列表');
+ back.onclick=()=>{state.selected=null;render();};
+ heading.append(back,el('h2','',r.name||r.id),starButton(r));
+ const meta=el('div','rcp-card-meta'),metaTools=el('div','rcp-meta-actions');
+ meta.append(el('span','rcp-status rcp-status-ready','已固化'),el('span','rcp-lang',r.lang==='python'?'PY':'C#'),metaTools);
+ content.append(heading,meta);
+ const guide=el("details","rcp-guide");state.guideOpen=state.guideOpen||{};guide.open=!!state.guideOpen[r.id];guide.append(el("summary","","使用说明"),markdown("rcp-desc",r.description||"检查参数和目标对象后运行。"));guide.ontoggle=()=>{state.guideOpen[r.id]=guide.open;};content.append(guide);
  const args=state.args[r.id]||(state.args[r.id]={...state.saved[r.id]});const bindings=state.bindings[r.id]||(state.bindings[r.id]={});
- const actions=(r.actions||[]).length?r.actions:[null];const runs=actions.map((action,i)=>{const button=el('button','primary',state.busy?'执行中…':action?action.label:'运行配方');button.id=i?'run-'+action.id:'run';return {button,action};});const run=runs[0].button;const hint=el('div','', '');hint.id='run-hint';
+ const actions=(r.actions||[]).length?r.actions:[null];const runs=actions.map((action,i)=>{const button=el('button',state.runningId===r.id?'rcp-run rcp-running':'rcp-run',state.runningId===r.id?'执行中…':action?action.label:'运行配方');button.id=i?'run-'+action.id:'run';return {button,action};});const run=runs[0].button;const hint=el('div','rcp-stat');hint.id='run-hint';
  function fixed(p){return (r.actions||[]).length>0&&r.actions.every(a=>Object.prototype.hasOwnProperty.call(a.args||{},p.name));}
  function value(p,action){return action&&Object.prototype.hasOwnProperty.call(action.args||{},p.name)?action.args[p.name]:args[p.name];}
- function ready(action){return (r.params||[]).every(p=>{
-  if(p.kind==='object'||p.kind==='objects')return !p.required||!!bindings[p.name];
-  const v=value(p,action);if(v===undefined||String(v).trim()==='')return !p.required;
-  return (p.kind!=='color'||/^#[0-9a-f]{6}$/i.test(String(v)))&&(p.kind!=='number'||Number.isFinite(Number(v)))&&(!(p.choices||[]).length||p.choices.some(c=>c.value===String(v)));
- });}
- function update(){runs.forEach(x=>x.button.disabled=state.busy||!ready(x.action));hint.textContent=state.busy?'正在执行，请等待结果。':!runs.some(x=>ready(x.action))?'请选择对象并检查必填参数。':'选择按钮执行，可在软件中撤销。';}
+ function parameterIssue(action){
+  for(const p of r.params||[]){
+   const label = '“' + (p.label || p.name) + '”';
+   if (p.kind === 'object' || p.kind === 'objects') {
+       const bound = bindings[p.name];
+       if (p.required && (!bound || bound.stale)) return '请在当前研究中选择' + label + '。';
+       continue;
+   }
+   const v = value(p, action);
+   if (v == null || String(v).trim() === '') {
+       if (p.required) return '请填写' + label + '。';
+       continue;
+   }
+   if (p.kind === 'number' && !Number.isFinite(Number(v))) return label + '需要有效数字。';
+   if (p.kind === 'color' && !/^#[0-9a-f]{6}$/i.test(String(v))) return label + '需要 #RRGGBB 格式的颜色。';
+   if ((p.choices || []).length && !p.choices.some(c => c.value === String(v))) return '请重新选择' + label + '。';
+  }
+  return '';
+ }
+ hint.setAttribute('aria-live','polite');
+ function update(){
+  for(const {button,action} of runs){
+   const issue=state.busy?'正在执行，请等待结果。':parameterIssue(action);
+   button.disabled=!!issue;
+   button.title=issue||'执行';
+  }
+  hint.textContent=!state.busy && runs.every(x=>x.button.disabled)?run.title:'';
+ }
  for(const p of r.params||[])if(p.kind!=='object'&&p.kind!=='objects'&&args[p.name]===undefined)args[p.name]=p.def!=null?p.def:(p.kind==='bool'?'false':'');
  for(const p of r.params||[]){
   if(fixed(p))continue;
-  const field=el('div','field');const label=el('label','',p.label||p.name);if(p.required)label.append(el('span','required','*'));field.append(label);
+  const field=el('div','rcp-param');const label=el('label','rcp-param-label',p.label||p.name);if(p.required)label.append(el('span','rcp-req','*'));field.append(label);
   if(p.kind==='object'||p.kind==='objects'){
-   const row=el('div','pick');const bound=el('span','bound',bindings[p.name]?.label||'尚未选择对象');const pick=el('button','', '取当前选择');pick.disabled=state.busy;
+   const row=el('div','rcp-pick');const bound=el('span','rcp-slot',bindings[p.name]?.label||'尚未选择对象');const pick=iconButton('target','获取 PS 当前选择','rcp-primary');pick.disabled=state.busy;
    const query=objectQueries[r.id+':'+p.name]||(objectQueries[r.id+':'+p.name]={type:'all',name:''});let queryControls=[],queryBusy=false;
    function choose(search){if(state.busy||queryBusy)return;queryBusy=true;pick.disabled=true;queryControls.forEach(e=>e.disabled=true);const signature=JSON.stringify(query);
     send('recipe.pickSelection',{recipeId:r.id,param:p.name,multi:p.kind==='objects',study:state.study,search,objectType:query.type,objectName:query.name},msg=>{
-     queryBusy=false;pick.disabled=state.busy;queryControls.forEach(e=>e.disabled=state.busy);if(typeof updateSearch==='function')updateSearch();
-     if(signature!==JSON.stringify(query))return;if(!msg.ok){notice(msg.error);return;}if(state.study!==msg.study){state.bindings={};state.study=msg.study;notice('研究已切换，请重新取对象。');refresh();return;}
+     queryBusy=false;pick.disabled=state.busy;queryControls.forEach(e=>e.disabled=state.busy);clear.disabled=state.busy||!bindings[p.name];if(typeof updateSearch==='function')updateSearch();
+     if(signature!==JSON.stringify(query))return;if(!msg.ok){notice(msg.error);return;}if(state.study!==msg.study){state.bindings={};state.results={};state.study=msg.study;notice('研究已切换，请重新取对象。');refresh();return;}
      bindings[p.name]={id:msg.id,label:msg.name+(msg.count>1?' 等 '+msg.count+' 个对象':''),study:msg.study};bound.textContent=bindings[p.name].label;clear.disabled=state.busy;notice('');update();
     });}
    pick.onclick=()=>choose(false);row.append(bound,pick);field.append(row);
    let updateSearch;
-   const clear=el("button","icon binding-clear","清除绑定");clear.disabled=state.busy||!bindings[p.name];clear.onclick=()=>{delete bindings[p.name];render();};
+   const clear=iconButton('close','清除绑定','rcp-clear');row.append(clear);clear.disabled=state.busy||!bindings[p.name];clear.onclick=()=>{delete bindings[p.name];render();};
    if(p.objectFilter){
-    const filters=el('div','object-filters');const typeLabel=el('label','','对象类型');const type=el('select');type.id='object-type-'+p.name;typeLabel.htmlFor=type.id;
+    const filters=el('div','rcp-object-filters');const typeLabel=el('label','rcp-filter-label','对象类型');const type=el('select','rcp-input');type.id='object-type-'+p.name;typeLabel.htmlFor=type.id;
     for(const c of (p.objectTypes?.length?p.objectTypes:[{label:'全部类型',value:'all'}])){const option=el('option','',c.label);option.value=c.value;type.append(option);}type.value=query.type;
-    const nameLabel=el('label','','名称包含');const name=el('input');name.type='text';name.id='object-name-'+p.name;nameLabel.htmlFor=name.id;name.value=query.name;name.placeholder='输入名称关键词，可留空';name.maxLength=200;
-    const search=el('button','query-search query-primary','按条件查找');queryControls=[type,name,search];queryControls.forEach(e=>e.disabled=state.busy);
+    const nameLabel=el('label','rcp-filter-label','名称包含');const name=el('input','rcp-input');name.type='text';name.id='object-name-'+p.name;nameLabel.htmlFor=name.id;name.value=query.name;name.placeholder='输入名称关键词，可留空';name.maxLength=200;
+    const search=iconButton('search','按条件查找','rcp-primary');queryControls=[type,name,search];queryControls.forEach(e=>e.disabled=state.busy);
     updateSearch=()=>{search.disabled=state.busy||queryBusy||(query.type==='all'&&!query.name.trim());};
     const changed=()=>{query.type=type.value;query.name=name.value;delete bindings[p.name];bound.textContent='尚未选择对象';clear.disabled=true;notice('');updateSearch();update();};
-    type.onchange=changed;name.oninput=changed;search.onclick=()=>choose(true);updateSearch();const refreshTypes=el('button','query-search',p.typesLoading?'读取类型中…':'刷新类型');refreshTypes.disabled=state.busy||!!p.typesLoading;refreshTypes.onclick=()=>{loadObjectTypes(r,p);render();};
-    queryControls.push(refreshTypes,clear);const tools=el("div","filter-actions");tools.append(search,refreshTypes,clear);filters.append(typeLabel,type,nameLabel,name,tools);field.append(filters);
+    type.onchange=changed;name.oninput=changed;search.onclick=()=>choose(true);updateSearch();const refreshTypes=iconButton('refresh',p.typesLoading?'读取类型中…':'刷新类型');refreshTypes.disabled=state.busy||!!p.typesLoading;refreshTypes.onclick=()=>{loadObjectTypes(r,p);render();};
+    queryControls.push(refreshTypes,clear);filters.append(typeLabel,type,refreshTypes,nameLabel,name,search);field.append(filters);
     if(p.objectTypesLoaded===false&&!p.typesLoading&&!state.busy)setTimeout(()=>{if(state.selected===r.id&&state.recipes.includes(r))loadObjectTypes(r,p);},0);
    }
-   if(!p.objectFilter){queryControls.push(clear);field.append(clear);}
+   if(!p.objectFilter)queryControls.push(clear);
   }else{
    if(args[p.name]===undefined)args[p.name]=p.def!==null&&p.def!==undefined?p.def:(p.kind==='bool'?'false':'');
-   const choices=p.choices||[];const input=el(choices.length?'select':'input');input.id='param-'+p.name;label.htmlFor=input.id;input.disabled=state.busy;
+   const choices=p.choices||[];const input=el(choices.length?'select':p.multiline?'textarea':'input','rcp-input');input.id='param-'+p.name;label.htmlFor=input.id;input.disabled=state.busy;
    if(choices.length){const empty=el('option','','请选择…');empty.value='';input.append(empty);for(const c of choices){const option=el('option','',c.label);option.value=c.value;input.append(option);}input.value=args[p.name];input.onchange=()=>{args[p.name]=input.value;update();};}
    else if(p.kind==='bool'){input.type='checkbox';input.checked=['true','1','on'].includes(String(args[p.name]).toLowerCase());input.onchange=()=>{args[p.name]=String(input.checked);update();};}
-   else{input.type=p.kind==='color'?'color':p.kind==='number'?'number':'text';if(p.kind==='number')input.step='any';if(p.kind==='color'&&!/^#[0-9a-f]{6}$/i.test(String(args[p.name])))args[p.name]=p.def||'#4F83CC';input.value=args[p.name];input.oninput=input.onchange=()=>{args[p.name]=input.value;update();};if(p.kind==="text"||p.kind==="number"){input.addEventListener("dragover",e=>{e.preventDefault();e.dataTransfer.dropEffect="copy";});input.addEventListener("drop",e=>{if(!e.dataTransfer||!e.dataTransfer.files||!e.dataTransfer.files.length)return;e.preventDefault();window.chrome.webview.postMessageWithAdditionalObjects({type:"recipe.drop",recipeId:r.id,param:p.name},e.dataTransfer.files);});}}if(p.kind==="bool"&&!choices.length){field.className+=" check-row";field.append(input);}else field.append(input);
+   else{if(p.multiline)input.rows=5;else input.type=p.kind==='color'?'color':p.kind==='number'?'number':'text';if(p.kind==='number')input.step='any';if(p.kind==='color'&&!/^#[0-9a-f]{6}$/i.test(String(args[p.name])))args[p.name]=p.def||'#4F83CC';input.value=args[p.name];input.oninput=input.onchange=()=>{args[p.name]=input.value;update();};if(p.kind==="text"||p.kind==="number"){input.addEventListener("dragover",e=>{e.preventDefault();e.dataTransfer.dropEffect="copy";});input.addEventListener("drop",e=>{if(!e.dataTransfer||!e.dataTransfer.files||!e.dataTransfer.files.length)return;e.preventDefault();window.chrome.webview.postMessageWithAdditionalObjects({type:"recipe.drop",recipeId:r.id,param:p.name},e.dataTransfer.files);});}}if(p.kind==="bool"&&!choices.length){field.className+=" rcp-check-row";field.append(input);}else field.append(input);
    if(p.kind==='color'){
-    input.className='color-picker';const hex=el('span','color-value',String(args[p.name]).toUpperCase());field.append(hex);const palette=el('div','palette');
-    for(const color of ['#4F83CC','#E45B5B','#49A879','#F0BC4D','#AD73D4','#F28D4B','#FFFFFF','#333333']){const swatch=el('button','swatch');swatch.type='button';swatch.style.backgroundColor=color;swatch.title=color;swatch.setAttribute('aria-label','选择颜色 '+color);swatch.disabled=state.busy;swatch.onclick=()=>{input.value=color;input.oninput();};palette.append(swatch);}
+    input.className='rcp-input rcp-color';const hex=el('span','rcp-color-value',String(args[p.name]).toUpperCase());field.append(hex);const palette=el('div','rcp-palette');
+    for(const color of ['#4F83CC','#E45B5B','#49A879','#F0BC4D','#AD73D4','#F28D4B','#FFFFFF','#333333']){const swatch=el('button','rcp-swatch');swatch.type='button';swatch.style.backgroundColor=color;swatch.title=color;swatch.setAttribute('aria-label','选择颜色 '+color);swatch.disabled=state.busy;swatch.onclick=()=>{input.value=color;input.oninput();};palette.append(swatch);}
     const saveColor=input.oninput;input.oninput=input.onchange=()=>{saveColor();hex.textContent=input.value.toUpperCase();};field.append(palette);
    }
   }
   if(p.help)label.title=p.help;content.append(field);
  }
- if((r.params||[]).some(p=>p.kind!=='object'&&p.kind!=='objects'&&!fixed(p))){const reset=el('button','icon','恢复默认值');reset.disabled=state.busy;reset.onclick=()=>{for(const p of r.params||[])if(p.kind!=='object'&&p.kind!=='objects')args[p.name]=p.def!=null?p.def:(p.kind==='bool'?'false':'');render();};content.append(reset);}
+ if((r.params||[]).some(p=>p.kind!=='object'&&p.kind!=='objects'&&!fixed(p))){const reset=iconButton('reset','恢复默认值');reset.disabled=state.busy;reset.onclick=()=>{for(const p of r.params||[])if(p.kind!=='object'&&p.kind!=='objects')args[p.name]=p.def!=null?p.def:(p.kind==='bool'?'false':'');render();};metaTools.append(reset);}
  runs.forEach(({button,action})=>button.onclick=()=>{
-  if(state.busy||!ready(action))return;const values={...args};for(const p of r.params||[])if(p.kind==='object'||p.kind==='objects')values[p.name]=bindings[p.name]?.id||'';
+  if(state.busy||parameterIssue(action))return;const values={...args};for(const p of r.params||[])if(p.kind==='object'||p.kind==='objects')values[p.name]=bindings[p.name]?.id||'';
   state.busy=true;state.runningId=r.id;state.results[r.id]={busy:true};notice('');render();
-  send('recipe.run',{recipeId:r.id,study:state.study,args:values,actionId:action?.id||null},msg=>{state.results[r.id]=msg;state.busy=false;state.runningId=null;state.revealResult=r.id;render();refresh();});
+  const study=state.study;
+  send('recipe.run',{recipeId:r.id,study,args:values,actionId:action?.id||null},msg=>{if(study===state.study){state.results[r.id]={...msg,raw:!msg.ok};state.revealResult=r.id;}state.busy=false;state.runningId=null;render();refresh();});
  });
- const actionRow=el('div','execution-buttons');runs.forEach(x=>actionRow.append(x.button));content.append(actionRow,hint);update();
- const result=state.results[r.id];if(result){const box=el('div','result'+(result.busy?' busy':result.ok?'':' error'));if(result.busy){box.append(el('span','spinner'),document.createTextNode('正在执行，请等待结果…'));}else{box.append(el('strong','',result.ok?'执行完成':'执行未完成'));const summary=String(result.error||result.text||'已完成');box.append(markdown('help',summary,true));const details=el('details');details.append(el('summary','', '查看结果详情'),markdown('result-detail',summary));box.append(details);if(!r.actions?.length)run.textContent='再次运行';}content.append(box);}
- const source=el('button','icon','查看配方代码');source.onclick=()=>send('recipe.detail',{recipeId:r.id},msg=>{if(!msg.ok){notice(msg.error);return;}let pre=$('source-code');if(!pre){pre=el('pre','code');pre.id='source-code';content.append(pre);}pre.textContent=msg.code||'';});content.append(source);
+ const actionRow=el('div','rcp-actions');runs.forEach(x=>actionRow.append(x.button));if((r.runCount||0)+(r.failCount||0)>0){
+  const stat=el('span','rcp-stat');
+  stat.title='执行成功 / 失败次数';
+  stat.append(el('span','rcp-ok',r.runCount||0),' / ',el('span','rcp-bad',r.failCount||0));
+  actionRow.append(stat);
+ }
+ content.append(hint,actionRow);update();
+ const result=state.results[r.id];
+ if(result){
+  const box=el('div','result rcp-msg rcp-result'+(result.busy?'':result.ok?' rcp-msg-ok':' rcp-msg-bad'));
+  if(result.busy)box.textContent='正在执行，请等待结果…';
+  else{
+   const text=String(result.error||result.text||(result.ok?'执行完成':'执行失败'));
+   const tools=el('div','rcp-result-tools'),output=el('div','rcp-output');
+   const toggle=iconButton('code','查看原文'),copy=iconButton('copy','复制原文'),clear=iconButton('close','清除结果');
+   function show(){
+    setIcon(toggle,result.raw?'preview':'code',result.raw?'预览结果':'查看原文');
+    output.replaceChildren(result.raw?el('pre','rcp-raw',text):markdown('rcp-preview',text));
+   }
+   toggle.onclick=()=>{result.raw=!result.raw;show();};
+   copy.onclick=()=>copyContent(copy,text,'复制原文');
+   clear.onclick=()=>{delete state.results[r.id];render();};
+   tools.append(el('strong','',result.ok?'执行完成':'执行未完成'),toggle,copy,clear);
+   box.append(tools,output);
+   show();
+   if(!r.actions?.length)run.textContent='再次运行';
+  }
+  content.append(box);
+ }
+ const source=iconButton('file','查看配方代码');source.onclick=()=>send('recipe.detail',{recipeId:r.id},msg=>{if(!msg.ok){notice(msg.error);return;}let pre=$('source-code');if(!pre){pre=el('pre','code');pre.id='source-code';content.append(pre);}pre.textContent=msg.code||'';pre.scrollIntoView({block:'nearest'});});metaTools.append(source);
  if(state.revealResult===r.id){state.revealResult=null;requestAnimationFrame(()=>content.querySelector('.result')?.scrollIntoView({block:'nearest'}));}
 }
 window.chrome.webview.addEventListener('message',event=>{
  const msg=typeof event.data==='string'?JSON.parse(event.data):event.data;
- if(msg.type==='quick.targetChanged'){state.bindings={};state.study=null;notice('前台程序已变化，请切回目标软件并重新选取对象。');render();return;}
- if(msg.type==='recipe.studyChanged'){state.bindings={};state.study=msg.study;notice('研究已切换，请重新选取对象。');refresh();return;}
+ if(msg.type==='quick.targetChanged'){state.bindings={};state.results={};state.study=null;notice('前台程序已变化，请切回目标软件并重新选取对象。');render();return;}
+ if(msg.type==='recipe.studyChanged'){state.bindings={};state.results={};state.study=msg.study;notice('研究已切换，请重新选取对象。');refresh();return;}
  if(msg.type==='quick.refresh'){refresh();return;}if(msg.type==='recipe.dropped'){if(msg.ok&&msg.path){const bag=state.args[msg.recipeId]||(state.args[msg.recipeId]={});bag[msg.param]=msg.path;render();}else notice('拖入的内容不是本地文件。');return;}
  const callback=pending.get(msg.seq);if(callback){pending.delete(msg.seq);callback(msg);}else if(msg.type==='recipe.list.result')applyList(msg);
  if(msg.type==='quick.error'){notice(msg.error);refresh();}
 });
-function setSearchOpen(open){$("search-box").classList.toggle("is-searching",open);$("search").hidden=!open;$("search-toggle").setAttribute("aria-expanded",String(open));if(open)$("search").focus();else $("search-toggle").focus();}
+function setSearchOpen(open){$("search-box").classList.toggle("is-searching",open);$("search").hidden=!open;$("search-toggle").setAttribute("aria-expanded",String(open));setIcon($('search-toggle'),open?'close':'search',open?'关闭搜索':'搜索配方');if(open)$("search").focus();else $("search-toggle").focus();}
 $("search-toggle").onclick=()=>{const open=$("search").hidden;if(!open){$("search").value="";render();}setSearchOpen(open);};
 $("search").onkeydown=e=>{if(e.key==="Escape"){e.preventDefault();e.stopPropagation();$("search").value="";setSearchOpen(false);render();}};
 $('search').oninput=()=>{state.selected=null;render();};$('refresh').onclick=refresh;$('manage').onclick=()=>send('quick.manage');$('close').onclick=()=>send('quick.close');document.addEventListener('keydown',e=>{if(e.key==='Escape')send('quick.close');});

@@ -14,7 +14,6 @@ using Tecnomatix.Engineering.Ui;
 using TxTools.Common;
 using TxTools.WeldGunDefiner.Core;
 using TxTools.WeldGunDefiner.UI;
-using ReferencePlane = TxTools.WeldGunDefiner.Math.ReferencePlane;
 using Vec3 = TxTools.WeldGunDefiner.Math.Vec3;
 
 namespace TxTools.LinkageKinematics
@@ -32,11 +31,6 @@ namespace TxTools.LinkageKinematics
         private readonly long _documentGeneration;
         private readonly WebView2 _web = new WebView2 { Dock = DockStyle.Fill };
         private readonly TxObjEditBoxCtrl _targetPicker = new TxObjEditBoxCtrl { PickLevel = TxPickLevel.Component, PickOnly = true, PickAndClear = true };
-        private readonly TxObjEditBoxCtrl _planePicker = new TxObjEditBoxCtrl
-        {
-            PickLevel = TxPickLevel.Entity, PickOnly = true, PickAndClear = true,
-            ValidatorType = TxValidatorType.AnyLocatableObjectAndFace
-        };
         private readonly TxFrameEditBoxCtrl _coordinate = new TxFrameEditBoxCtrl
         {
             PickLevel = TxPickLevel.Entity, EnableRelativeToWorkingFrameCoordinates = false
@@ -50,6 +44,10 @@ namespace TxTools.LinkageKinematics
         private readonly Label _hint = Label();
         private readonly Label _status = Label();
         private readonly Label _readiness = Label();
+        private readonly Label _progress = Label("绑定清单");
+        private readonly Button _next = Button("下一项");
+        private readonly Button _details = Button("查看详情");
+        private readonly Queue<string> _messages = new Queue<string>();
         private readonly Label _loading = Label();
         private readonly Label _modelingStatus = Label();
         private readonly ToolTip _statusTip = new ToolTip();
@@ -63,21 +61,24 @@ namespace TxTools.LinkageKinematics
         };
         private readonly Dictionary<string, CoordinateBinding> _points = new Dictionary<string, CoordinateBinding>();
         private readonly Dictionary<string, List<ITxObject>> _bodies = new Dictionary<string, List<ITxObject>>();
-        private readonly Dictionary<string, (ITxObject Body, TxColor Original)> _highlights =
-            new Dictionary<string, (ITxObject, TxColor)>();
+        private readonly Dictionary<string, (ITxDisplayableObject Body, TxColor Applied)> _highlights =
+            new Dictionary<string, (ITxDisplayableObject, TxColor)>();
         private ITxKinematicsModellable _target;
-        private ITxObject _planeSource;
+        private LinkageDefinition _loadedDefinition, _pendingDefinition;
         private bool _scaled, _syncing, _ready, _busy, _loadingDocument;
-        private bool _geometryReadPending;
+        private bool _geometryReadPending, _resolvingOverlap;
+        private readonly HashSet<string> _pendingGeometryIds = new HashSet<string>();
         private bool _sketchDialogOpen;
         private string _pendingSketchImport;
         private bool _setupReady;
         private long _sceneRevision;
         private string _setupProblem = "";
+        private string _estimatedLimits = "";
         private List<Choice> _checklist = new List<Choice>();
         private Choice _active;
+        private string _lastRevealedKey;
         private string _selectionKey;
-        private TableLayoutPanel _sidebar, _pickerLayout;
+        private TableLayoutPanel _pickerLayout;
         private Panel _coordinateBox, _geometryBox;
 
         internal static void Open()
@@ -107,7 +108,7 @@ namespace TxTools.LinkageKinematics
             SetSelection("", "PS 对象绑定");
             Report("在当前 PS 工程选取目标设备，再绘制并绑定各节点和杆件。");
             Shown += async (sender, args) => await StartPreview();
-            Activated += (sender, args) => DisplayPicker();
+            Activated += (sender, args) => { if (!_syncing && !_busy) DisplayPicker(); };
             FormClosed += (sender, args) => ClearHighlights();
             Disposed += (sender, args) => _statusTip.Dispose();
         }
@@ -132,7 +133,7 @@ namespace TxTools.LinkageKinematics
                 ColumnCount = 2, RowCount = 1, Dock = DockStyle.Fill, Padding = new Padding(8)
             };
             layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            layout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 328));
+            layout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 350));
             var preview = new Panel { Dock = DockStyle.Fill, Margin = Padding.Empty };
             _loading.Text = "正在加载连杆预览…";
             _loading.TextAlign = ContentAlignment.MiddleCenter;
@@ -144,26 +145,62 @@ namespace TxTools.LinkageKinematics
             var right = new TableLayoutPanel
             {
                 Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 5, Margin = Padding.Empty,
-                Padding = new Padding(12, 2, 4, 0)
+                Padding = new Padding(8, 2, 4, 0)
             };
             right.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             right.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             right.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             foreach (var height in new[] { 32, 42, 35 }) right.RowStyles.Add(new RowStyle(SizeType.Absolute, height));
-            var bindingScroll = new Panel { Dock = DockStyle.Fill, Margin = Padding.Empty, AutoScroll = true };
-            PluginUiPolicy.AllowListScrolling(bindingScroll);
-            var sidebar = _sidebar = new TableLayoutPanel
+            var checklistArea = new Panel { Dock = DockStyle.Fill, AutoScroll = true, Margin = Padding.Empty };
+            PluginUiPolicy.AllowListScrolling(checklistArea);
+            var sidebar = new TableLayoutPanel
             {
-                Dock = DockStyle.Top, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink,
-                ColumnCount = 1, RowCount = 6, Margin = Padding.Empty
+                Dock = DockStyle.Top, ColumnCount = 1, RowCount = 5, Margin = Padding.Empty
             };
             sidebar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            foreach (var height in new[] { 23, 33, 34, 23, 33, 56 })
+            foreach (var height in new[] { 30, 32, 31, 32 })
                 sidebar.RowStyles.Add(new RowStyle(SizeType.Absolute, height));
+            sidebar.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
 
-            var targetHeading = Label("当前工程的目标设备");
+            var targetHeading = Label("1   当前工程 · 目标设备");
             targetHeading.Font = FormUiKit.BoldFont;
-            sidebar.Controls.Add(targetHeading, 0, 0);
+            var heading = new Panel { Dock = DockStyle.Fill, Margin = Padding.Empty };
+            var toggle = Button("收起左侧");
+            toggle.Dock = DockStyle.Right;
+            toggle.Width = 98;
+            heading.Controls.Add(targetHeading);
+            heading.Controls.Add(toggle);
+            sidebar.Controls.Add(heading, 0, 0);
+            Size expandedSize = Size.Empty, expandedMinimum = Size.Empty;
+            toggle.Click += (sender, args) => HandlePick(() =>
+            {
+                if (!FlushGeometryRead()) return;
+                layout.SuspendLayout();
+                try
+                {
+                    if (preview.Visible)
+                    {
+                        expandedSize = Size;
+                        expandedMinimum = MinimumSize;
+                        int compactWidth = Width - preview.Width;
+                        preview.Visible = false;
+                        MinimumSize = new Size(compactWidth, MinimumSize.Height);
+                        Width = compactWidth;
+                        toggle.Text = "展开左侧";
+                    }
+                    else
+                    {
+                        MinimumSize = expandedMinimum;
+                        Size = expandedSize;
+                        var work = Screen.FromControl(this).WorkingArea;
+                        Left = Math.Max(work.Left, Math.Min(Left, work.Right - Width));
+                        preview.Visible = true;
+                        toggle.Text = "收起左侧";
+                    }
+                }
+                finally { layout.ResumeLayout(true); }
+                if (_active != null) (_active.Coordinate ? (Control)_coordinate : _geometry).Focus();
+            });
             sidebar.Controls.Add(FramePicker(_targetPicker), 0, 1);
             var modeling = new TableLayoutPanel { ColumnCount = 2, RowCount = 1, Dock = DockStyle.Fill, Margin = Padding.Empty };
             modeling.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
@@ -173,21 +210,18 @@ namespace TxTools.LinkageKinematics
             modeling.Controls.Add(_modelingStatus, 0, 0);
             modeling.Controls.Add(_enableModeling, 1, 0);
             sidebar.Controls.Add(modeling, 0, 2);
-            var planeHeading = Label("基准平面（Frame 或平面，可选）");
-            planeHeading.Font = FormUiKit.BoldFont;
-            sidebar.Controls.Add(planeHeading, 0, 3);
-            sidebar.Controls.Add(FramePicker(_planePicker), 0, 4);
-            _statusTip.SetToolTip(_planePicker, "拾取 Frame 或实体平面以确定旋转法向。留空时从节点与导轨推导。");
-            var checklist = new Panel { Dock = DockStyle.Fill, Margin = Padding.Empty };
-            var checklistHeading = Label("绑定清单");
-            checklistHeading.Font = FormUiKit.BoldFont;
-            checklistHeading.Dock = DockStyle.Top;
-            checklistHeading.Height = 23;
+            var checklistHeader = new Panel { Dock = DockStyle.Fill, Margin = Padding.Empty };
+            _progress.Font = FormUiKit.BoldFont;
+            _progress.AutoEllipsis = true;
+            _next.Dock = DockStyle.Right;
+            _next.Width = 98;
+            checklistHeader.Controls.Add(_progress);
+            checklistHeader.Controls.Add(_next);
             _bindingList.Columns.Add("项目");
             _bindingList.Columns.Add("状态");
-            checklist.Controls.Add(_bindingList);
-            checklist.Controls.Add(checklistHeading);
-            sidebar.Controls.Add(checklist, 0, 5);
+            _bindingList.ShowItemToolTips = true;
+            sidebar.Controls.Add(checklistHeader, 0, 3);
+            sidebar.Controls.Add(_bindingList, 0, 4);
 
             // Keep the native picker outside the scrollable setup so every reserved row stays visible.
             var pickerLayout = _pickerLayout = new TableLayoutPanel
@@ -199,6 +233,7 @@ namespace TxTools.LinkageKinematics
             foreach (var height in new[] { 25, 0, 34, 0, 0 })
                 pickerLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, height));
             _title.Font = FormUiKit.BoldFont;
+            _title.AutoEllipsis = _hint.AutoEllipsis = true;
             pickerLayout.Controls.Add(_title, 0, 0);
             pickerLayout.Controls.Add(_role, 0, RoleRow);
             pickerLayout.Controls.Add(_hint, 0, 2);
@@ -215,12 +250,26 @@ namespace TxTools.LinkageKinematics
             _readiness.AutoEllipsis = _status.AutoEllipsis = true;
             right.Controls.Add(_readiness, 0, 2);
             right.Controls.Add(_status, 0, 3);
+            var actions = new Panel { Dock = DockStyle.Fill, Margin = Padding.Empty };
+            _details.Dock = DockStyle.Left;
+            _details.Width = 98;
             _create.Dock = DockStyle.Fill;
             _create.Enabled = false;
-            right.Controls.Add(_create, 0, 4);
+            actions.Controls.Add(_create);
+            actions.Controls.Add(_details);
+            right.Controls.Add(actions, 0, 4);
             right.Controls.Add(pickerLayout, 0, 1);
-            bindingScroll.Controls.Add(sidebar);
-            right.Controls.Add(bindingScroll, 0, 0);
+            // Only scroll the setup area when there is too little space for two checklist rows.
+            void FitChecklist(object sender, EventArgs args)
+            {
+                var headerHeight = sidebar.RowStyles.Cast<RowStyle>().Take(4).Sum(row => row.Height);
+                int minimum = (int)Math.Ceiling(headerHeight) + 3 * _bindingList.Font.Height + _bindingList.Margin.Vertical;
+                sidebar.Height = Math.Max(checklistArea.ClientSize.Height, minimum);
+            }
+            checklistArea.Controls.Add(sidebar);
+            checklistArea.ClientSizeChanged += FitChecklist;
+            Load += FitChecklist;
+            right.Controls.Add(checklistArea, 0, 0);
             layout.Controls.Add(right, 1, 0);
             Controls.Add(layout);
         }
@@ -249,13 +298,20 @@ namespace TxTools.LinkageKinematics
 
         private void WirePickers()
         {
-            foreach (var picker in new Control[] { _targetPicker, _planePicker, _coordinate, _geometry })
+            foreach (var picker in new Control[] { _targetPicker, _coordinate, _geometry })
             {
                 picker.Font = FormUiKit.BaseFont;
                 picker.Margin = Padding.Empty;
                 PickFocus.Wire(picker);
             }
             _role.Dock = DockStyle.Top;
+            _next.Click += (sender, args) => HandlePick(() =>
+            {
+                if (!FlushGeometryRead()) return;
+                var choice = NextBinding();
+                if (choice != null) OpenBinding(choice, true);
+            });
+            _details.Click += (sender, args) => ShowDetails();
             _bindingList.MouseUp += (sender, args) =>
             {
                 if (args.Button == MouseButtons.Left && _bindingList.GetItemAt(args.X, args.Y)?.Tag is Choice choice)
@@ -270,16 +326,10 @@ namespace TxTools.LinkageKinematics
             _targetPicker.Picked += (sender, args) => HandlePick(() => SetTarget(args.IsValidObjectPicked ? args.Object : null));
             _targetPicker.TypeValid += (sender, args) => HandlePick(() => SetTarget(_targetPicker.Object));
             _targetPicker.TypeInvalid += (sender, args) => HandlePick(() => SetTarget(null));
-            _enableModeling.Click += (sender, args) => HandlePick(EnableModeling);
-            _planePicker.Picked += (sender, args) => HandlePick(() =>
-                SetPlane(args.IsValidObjectPicked ? args.Object : null));
-            _planePicker.TypeValid += (sender, args) => HandlePick(() =>
+            _enableModeling.Click += (sender, args) => HandlePick(() =>
             {
-                if (!Equals(_planePicker.Object, _planeSource)) SetPlane(_planePicker.Object);
-            });
-            _planePicker.TypeInvalid += (sender, args) => HandlePick(() =>
-            {
-                if (_planePicker.Object == null) SetPlane(null);
+                if (_target?.IsOpenForKinematicsModeling == true) LoadDefinition();
+                else EnableModeling();
             });
             _coordinate.ValidFrameSet += (sender, args) => HandlePick(() => StoreCoordinate(null, _coordinate.GetLocation()));
             _coordinate.InvalidFrameSet += (sender, args) => HandlePick(() => StoreCoordinate(null, null));
@@ -288,12 +338,15 @@ namespace TxTools.LinkageKinematics
                 if (args is TxFrameEditBoxCtrl_PickedEventArgs picked && picked.Location != null)
                 {
                     var source = picked.Object is TxPoint || picked.Object is TxFrame ? picked.Object as ITxLocatableObject : null;
-                    var face = ReadFaceFrame(picked.Object, picked.Location);
-                    StoreCoordinate(source, source?.AbsoluteLocation ?? face ?? picked.Location,
-                        picked.Object is TxFrame || face != null, picked.Object);
+                    var location = source?.AbsoluteLocation ?? picked.Location;
+                    var hasNormal = picked.Object is TxFrame || (picked.Object != null && !(picked.Object is TxPoint) &&
+                        new Vec3(location[0, 2], location[1, 2], location[2, 2]).Length > 0.5);
+                    StoreCoordinate(source, new TxTransformation(location), hasNormal, picked.Object);
                 }
             });
-            _geometry.ObjectInserted += (sender, args) => QueueGeometryRead();
+            _geometry.Picked += (sender, args) => QueueGeometryRead(args.Obj as ITxObject);
+            _geometry.ObjectInserted += (sender, args) => QueueGeometryRead(args.Obj as ITxObject);
+            _geometry.DataChanged += (sender, args) => QueueGeometryRead();
             _geometry.RowDeleted += (sender, args) => QueueGeometryRead();
             _role.SelectedIndexChanged += (sender, args) => { if (!_syncing) DisplayPicker(); };
             _clear.Click += (sender, args) =>
@@ -360,6 +413,7 @@ namespace TxTools.LinkageKinematics
             try
             {
                 var message = JObject.Parse(e.WebMessageAsJson);
+                if (_resolvingOverlap && (string)message["type"] == "selection") return;
                 switch ((string)message["type"])
                 {
                     case "ready":
@@ -452,6 +506,9 @@ namespace TxTools.LinkageKinematics
             if (_pendingSketchImport == null) return;
             string name = _pendingSketchImport;
             _pendingSketchImport = null;
+            var saved = _pendingDefinition;
+            _pendingDefinition = null;
+            _targetPicker.Enabled = true;
             if (!string.IsNullOrEmpty(error))
             {
                 RefreshModelingState();
@@ -461,9 +518,42 @@ namespace TxTools.LinkageKinematics
             ClearBindings();
             _checklist.Clear();
             _setupReady = false;
+            if (saved != null)
+            {
+                EnsureDocument();
+                if (saved.Device != _target?.Id) throw new InvalidOperationException("目标已改变，请重新载入定义。");
+                var restored = saved.ResolveBodies(_target);
+                foreach (var entry in saved.WorldFrames(_target))
+                {
+                    _points[entry.Key] = new CoordinateBinding(null, entry.Value, saved.Frames[entry.Key][12] > 0, null);
+                }
+                foreach (var entry in restored) _bodies.Add(entry.Key, entry.Value);
+                _loadedDefinition = saved;
+            }
             SetSelection("", "PS 对象绑定");
             PublishScene();
-            Report("已导入草图 · " + name + "。请在当前工程重新拾取坐标与几何。");
+            Report(saved != null ? "已恢复零位及几何。可在原机构上更新驱动限位。" :
+                "已导入草图 · " + name + "。请在当前工程重新拾取坐标与几何。");
+        }
+
+        private void LoadDefinition()
+        {
+            EnsureDocument();
+            if (!_ready || _pendingSketchImport != null) return;
+            var saved = LinkageDefinition.Read(_target);
+            saved.ResolveBodies(_target);
+            saved.WorldFrames(_target);
+            _pendingDefinition = saved;
+            _pendingSketchImport = _target.Name ?? "设备";
+            try
+            {
+                _web.CoreWebView2.PostWebMessageAsJson(Serialize(new
+                {
+                    type = "importSketch", restore = true, text = saved.Model.ToString(Formatting.None)
+                }));
+                _targetPicker.Enabled = _create.Enabled = false;
+            }
+            catch { _pendingDefinition = null; _pendingSketchImport = null; throw; }
         }
 
         private void ReadSelection(JObject message)
@@ -508,12 +598,14 @@ namespace TxTools.LinkageKinematics
                     if (!BindingKey.IsMatch(key ?? "") || string.IsNullOrWhiteSpace(caption) || !seen.Add(key)) continue;
                     bool coordinate = key.StartsWith("point:", StringComparison.Ordinal) || key.StartsWith("axis:", StringComparison.Ordinal);
                     choices.Add(new Choice(key, caption, coordinate, (bool?)task["required"] == true,
-                        (string)task["tone"], ParseBindingTint((string)task["color"])));
+                        (string)task["tone"], ParseBindingTint((string)task["color"]), (double?)task["offset"]));
                 }
             _checklist = choices;
             bool current = (long?)message["revision"] == _sceneRevision;
             _setupReady = current && (bool?)message["ready"] == true;
             _setupProblem = current ? (string)message["problem"] ?? "" : "";
+            _estimatedLimits = current && message["estimates"] is JArray estimates
+                ? string.Join("、", estimates.Values<string>()) : "";
             RefreshModelingState();
             RefreshChecklist();
             RefreshHighlights();
@@ -535,9 +627,20 @@ namespace TxTools.LinkageKinematics
             return _bodies.TryGetValue(choice.Key, out var bodies) ? bodies.Count(body => body.IsValid()) : 0;
         }
 
+        private Choice NextBinding()
+        {
+            int start = _checklist.FindIndex(c => c.Key == _active?.Key) + 1;
+            var ordered = _checklist.Skip(start).Concat(_checklist.Take(start)).ToList();
+            return ordered.FirstOrDefault(c => c.Required && BindingCount(c) == 0)
+                ?? ordered.FirstOrDefault(c => c.Key != "base" && BindingCount(c) == 0)
+                ?? ordered.FirstOrDefault();
+        }
+
         private void RefreshChecklist()
         {
             var missing = new List<string>();
+            int required = _checklist.Count(c => c.Required);
+            int top = _bindingList.IsHandleCreated && _bindingList.Items.Count > 0 ? _bindingList.TopItem?.Index ?? 0 : 0;
             _bindingList.BeginUpdate();
             try
             {
@@ -546,30 +649,61 @@ namespace TxTools.LinkageKinematics
                 {
                     int count = BindingCount(choice);
                     if (count == 0 && choice.Required) missing.Add(choice.Caption);
-                    string state = count == 0 ? (choice.Required ? "待拾取" : "可选") :
+                    string state = count == 0 ? (choice.Key == "base" ? "自动归入" : choice.Required ? "待拾取" : "可选") :
                         choice.Coordinate ? "已拾取" : "已绑 " + count + " 件";
                     var item = new ListViewItem(new[] { choice.Caption, state }) { Tag = choice };
-                    if (!choice.Coordinate) item.ForeColor = choice.Tint ?? BindingInk(choice.Tone);
+                    item.ToolTipText = choice.Caption + " · " + state;
+                    item.UseItemStyleForSubItems = false;
+                    item.SubItems[1].ForeColor = count > 0 ? Color.FromArgb(16, 104, 85)
+                        : choice.Required ? Color.FromArgb(159, 78, 11) : SystemColors.GrayText;
+                    if (!choice.Coordinate)
+                    {
+                        var ink = choice.Tint ?? BindingInk(choice.Tone);
+                        item.ForeColor = ink.GetBrightness() > 0.62f ? SystemColors.WindowText : ink;
+                        var color = choice.Tint ?? BindingColor(choice.Tone).Color;
+                        item.SubItems[1].BackColor = Color.FromArgb((color.R + 510) / 3, (color.G + 510) / 3, (color.B + 510) / 3);
+                        if (_bodies.TryGetValue(choice.Key, out var group))
+                            foreach (var body in group.Where(b => b.IsValid()).Take(6))
+                                item.ToolTipText += Environment.NewLine + body.Name + " · " + body.Id;
+                    }
+                    else if (count > 0 && choice.Offset.HasValue)
+                    {
+                        item.SubItems[1].Text = $"偏移 {choice.Offset.Value:0.###} mm";
+                        item.ToolTipText = $"{choice.Caption} · 已拾取，距运动平面 {choice.Offset.Value:0.###} mm（有向）";
+                    }
                     _bindingList.Items.Add(item);
                     if (_active?.Key == choice.Key) item.Selected = true;
                 }
             }
             finally { _bindingList.EndUpdate(); }
-            float scale = _scaled ? FormUiKit.GetLayoutScale(this) : 1f;
-            _sidebar.RowStyles[5].Height = 27 * scale + Math.Max(1, Math.Min(8, _checklist.Count)) *
-                (_bindingList.Font.Height + 5 * scale);
             ResizeBindingColumns();
+            if (_bindingList.IsHandleCreated && _bindingList.Items.Count > 0)
+            {
+                _bindingList.TopItem = _bindingList.Items[Math.Min(top, _bindingList.Items.Count - 1)];
+                if (_lastRevealedKey != _active?.Key)
+                {
+                    int index = _checklist.FindIndex(c => c.Key == _active?.Key);
+                    if (index >= 0) _bindingList.EnsureVisible(index);
+                    _lastRevealedKey = _active?.Key;
+                }
+            }
+            _progress.Text = required == 0 ? "2   绑定清单" : $"2   绑定清单 · 必选 {required - missing.Count}/{required}";
+            _next.Enabled = _checklist.Count > 0 && _coordinate.Enabled && !_busy;
+            _statusTip.SetToolTip(_next, "优先跳到下一项未完成的必选绑定，再定位可选项。");
             _readiness.Text = _target == null ? "请选择目标设备" : missing.Count > 0 ?
-                "待拾取 " + missing.Count + " 项 · " + string.Join("、", missing) :
-                _setupReady ? (_create.Enabled ? "设置已齐全，可以创建" : "设置已齐全，可以预览") :
+                "待拾取 " + missing.Count + " 项 · " + missing[0] :
+                _setupReady ? (_create.Enabled ? (_loadedDefinition == null ? "设置已齐全，可以创建" : "已载入定义，可更新限位") : "设置已齐全，可以预览") :
                 string.IsNullOrEmpty(_setupProblem) ? "等待校核" : _setupProblem;
-            _statusTip.SetToolTip(_readiness, _readiness.Text);
+            _readiness.ForeColor = _create.Enabled ? Color.FromArgb(16, 104, 85) : SystemColors.ControlText;
+            if (_estimatedLimits.Length > 0 && missing.Count == 0 && _setupReady)
+                _readiness.Text = "请核对预估限位 · " + _estimatedLimits;
+            _statusTip.SetToolTip(_readiness, missing.Count > 0 ? string.Join("、", missing) : _readiness.Text);
         }
 
         private void ResizeBindingColumns()
         {
             if (_bindingList.Columns.Count < 2) return;
-            int stateWidth = (int)Math.Ceiling(76 * (_scaled ? FormUiKit.GetLayoutScale(this) : 1f));
+            int stateWidth = (int)Math.Ceiling(108 * (_scaled ? FormUiKit.GetLayoutScale(this) : 1f));
             _bindingList.Columns[0].Width = Math.Max(20, _bindingList.ClientSize.Width - stateWidth - SystemInformation.VerticalScrollBarWidth);
             _bindingList.Columns[1].Width = stateWidth;
         }
@@ -577,6 +711,7 @@ namespace TxTools.LinkageKinematics
         private void SetSelection(string selectionKey, string title, params Choice[] choices)
         {
             _title.Text = title;
+            _statusTip.SetToolTip(_title, title);
             var key = _selectionKey == selectionKey ? _active?.Key : null;
             _selectionKey = selectionKey;
             _syncing = true;
@@ -592,7 +727,12 @@ namespace TxTools.LinkageKinematics
 
         private void DisplayPicker()
         {
-            HandlePick(FlushGeometryRead);
+            if (_geometryReadPending)
+            {
+                bool committed = false;
+                HandlePick(() => committed = FlushGeometryRead());
+                if (!committed) return;
+            }
             _active = _role.SelectedItem as Choice;
             bool frame = _active?.Coordinate == true;
             bool bodies = _active != null && !frame;
@@ -628,10 +768,11 @@ namespace TxTools.LinkageKinematics
                         foreach (var obj in list.Where(item => item.IsValid())) objects.Add(obj);
                     _geometry.Objects = objects;
                 }
-                _hint.Text = _selectionKey == "multiple" ? "单击一个节点或杆件即可绑定 PS 对象。"
-                    : _active == null ? "从绑定清单或左侧图形点选要拾取的项目。"
-                    : !enabled ? "请选取设备，并启用运动学建模。"
-                    : frame ? "激活坐标选取器，在当前工程拾取点、坐标系或坐标。"
+                _hint.Text = !enabled ? "请在当前工程选取设备，并启用运动学建模。"
+                    : _selectionKey == "multiple" ? "单击一个节点或杆件即可绑定 PS 对象。"
+                    : _active == null ? "从绑定清单选择项目，或点「下一项」开始拾取。"
+                    : frame ? "在当前工程拾取铰点。投影基准铰点可用 Frame 的 Z 轴或面法向。"
+                    : _active.Key == "base" ? "可留空。创建时，设备内未分配的几何自动归入 base_link。"
                     : "激活多选框，在当前工程拾取属于目标设备的实体或零件。";
             }
             finally { _pickerLayout.ResumeLayout(); _syncing = false; }
@@ -666,13 +807,11 @@ namespace TxTools.LinkageKinematics
         private void ClearBindings()
         {
             _geometryReadPending = false;
+            _pendingGeometryIds.Clear();
             ClearHighlights();
             _points.Clear();
             _bodies.Clear();
-            _planeSource = null;
-            _syncing = true;
-            try { _planePicker.Object = null; }
-            finally { _syncing = false; }
+            _loadedDefinition = null;
         }
 
         private bool RefreshModelingState()
@@ -694,16 +833,17 @@ namespace TxTools.LinkageKinematics
                 {
                     editable = !_busy;
                     empty = _target.Links.Count == 0 && _target.Joints.Count == 0;
-                    status = empty ? "已开启运动学建模" : "设备已有运动学，可拾取和预览";
+                    status = empty ? "已开启运动学建模" : _loadedDefinition != null ? "已载入 · 仅更新限位" : "设备已有运动学，可拾取和预览";
                 }
             }
             catch (Exception ex) { status = ex.Message; }
             _modelingStatus.Text = status;
             _statusTip.SetToolTip(_modelingStatus, status);
-            _enableModeling.Enabled = canEnable && !_busy;
-            _create.Enabled = _ready && editable && empty && _setupReady && _pendingSketchImport == null;
-            PickFocus.SetSuspended(_planePicker, !editable);
-            _planePicker.Enabled = editable;
+            bool canLoad = editable && !empty;
+            _enableModeling.Text = canLoad ? "载入定义" : "启用建模";
+            _enableModeling.Enabled = (canEnable || canLoad) && !_busy && _pendingSketchImport == null;
+            _create.Text = !empty && _loadedDefinition != null ? "更新驱动限位" : "创建并注入公式";
+            _create.Enabled = _ready && editable && (empty || _loadedDefinition != null) && _setupReady && _pendingSketchImport == null;
             return editable;
         }
 
@@ -716,7 +856,7 @@ namespace TxTools.LinkageKinematics
                 if (!_target.IsOpenForKinematicsModeling) component.SetModelingScope();
                 if (!_target.IsOpenForKinematicsModeling)
                     throw new InvalidOperationException("PS 未开启运动学建模，请确认目标设备可编辑。");
-                Report("已启用建模。可拾取基准平面及各零位坐标。");
+                Report("已启用建模。请拾取零位铰点，运动平面由铰点自动确定。");
             }
             finally
             {
@@ -725,63 +865,6 @@ namespace TxTools.LinkageKinematics
             }
         }
 
-        private void SetPlane(ITxObject source)
-        {
-            EnsureDocument();
-            if (!RefreshModelingState()) return;
-            _planeSource = ReadPlaneFrame(source) != null ? source : null;
-            if (source != null && _planeSource == null)
-            {
-                _syncing = true;
-                try { _planePicker.Object = null; }
-                finally { _syncing = false; }
-                Report("基准平面支持 PS Frame，或从图形窗口拾取实体平面。");
-            }
-            else Report(_planeSource == null ? "已清除基准平面，将从零位节点与导轨推导。" :
-                "已选基准平面 · " + _planeSource.Name + "。");
-            PublishScene();
-        }
-
-        private static TxTransformation ReadPlaneFrame(ITxObject source)
-            => source is TxFrame frame && frame.IsValid() ? frame.AbsoluteLocation : ReadFaceFrame(source, null);
-
-        private static TxTransformation ReadFaceFrame(ITxObject source, TxTransformation pick)
-        {
-            if (!(source is ITxFace) && !(source is ITx2Dimensional)) return null;
-            if (!source.IsValid()) return null;
-            TxPlaneData data = null;
-            try
-            {
-                if (source is ITx2Dimensional surface)
-                {
-                    if (!surface.IsPlanar(0.05)) return null;
-                    data = surface.GetPlaneData(0.05);
-                }
-            }
-            catch (TxNotImplementedException) { }
-            // Older CGR face wrappers expose GetPlaneData rather than ITx2Dimensional.
-            if (data == null && source is ITxFace)
-                try { data = source.GetType().GetMethod("GetPlaneData", Type.EmptyTypes)?.Invoke(source, null) as TxPlaneData; }
-                catch (System.Reflection.TargetInvocationException) { return null; }
-            if (data == null) return null;
-
-            var sdkNormal = data.Normal;
-            if (sdkNormal == null) return null;
-            var normal = new Vec3(sdkNormal);
-            if (!(normal.Length > 1e-8) || double.IsInfinity(normal.Length)) return null;
-            var point = pick == null ? new Vec3(data.ProjectPoint(new TxVector(0, 0, 0))) :
-                new Vec3(pick[0, 3], pick[1, 3], pick[2, 3]);
-            var plane = new ReferencePlane(normal, point);
-            var columns = new[] { plane.AxisX, plane.AxisY, plane.Normal, plane.Origin };
-            var result = new TxTransformation();
-            for (int column = 0; column < columns.Length; column++)
-            {
-                result[0, column] = columns[column].X;
-                result[1, column] = columns[column].Y;
-                result[2, column] = columns[column].Z;
-            }
-            return result;
-        }
 
         private void StoreCoordinate(ITxLocatableObject source, TxTransformation location, bool hasNormal = false, ITxObject pickedObject = null)
         {
@@ -802,7 +885,7 @@ namespace TxTools.LinkageKinematics
         private void OpenXGunWizard(JObject message)
         {
             if (_pendingSketchImport != null) return;
-            FlushGeometryRead();
+            if (!FlushGeometryRead()) return;
             EnsureDocument();
             if (!RefreshModelingState()) throw new InvalidOperationException("请先选择目标设备并开启运动学建模。");
             CoordinateBinding ReadBinding(string tag)
@@ -834,9 +917,7 @@ namespace TxTools.LinkageKinematics
                 OutputLinkBodies = Bodies("body:" + (string)message["arm"]),
                 PistonStroke = (double)message["stroke"], OpenGap = (double)message["opening"], WearAllowance = (double)message["wear"]
             };
-            var plane = ReadPlane();
-            if (plane != null) model.PlaneNormal = Column(plane, 2);
-            else if (a.HasNormal) model.PlaneNormal = Column(a.Read(), 2);
+            if (a.HasNormal) model.PlaneNormal = Column(a.Read(), 2);
             if (!new WeldGunService(model).UpdateHingePoints(out string planeError))
                 throw new InvalidOperationException(planeError);
             ClearHighlights();
@@ -848,26 +929,31 @@ namespace TxTools.LinkageKinematics
             Close();
         }
 
-        private void QueueGeometryRead()
+        private void QueueGeometryRead(ITxObject picked = null)
         {
-            if (_syncing || _busy || _geometryReadPending || _active == null || _active.Coordinate || !IsHandleCreated) return;
+            if (_syncing || _busy || _active == null || _active.Coordinate || !IsHandleCreated) return;
+            if (picked != null && picked.IsValid()) _pendingGeometryIds.Add(picked.Id);
+            if (_geometryReadPending) return;
+            // Read the final rows after PS has finished the entire pick, including multi-selection.
             _geometryReadPending = true;
-            BeginInvoke((Action)(() => HandlePick(FlushGeometryRead)));
+            BeginInvoke((Action)(() => HandlePick(() => FlushGeometryRead())));
         }
 
-        private void FlushGeometryRead()
+        private bool FlushGeometryRead()
         {
-            if (!_geometryReadPending) return;
+            if (!_geometryReadPending) return true;
             _geometryReadPending = false;
-            if (_syncing || _busy || _active == null || _active.Coordinate || _target == null) return;
-            if (!SameDocument()) { Report("工程已切换，请重新打开连杆运动学。"); return; }
+            var pickedIds = new HashSet<string>(_pendingGeometryIds);
+            _pendingGeometryIds.Clear();
+            if (_syncing || _busy || _active == null || _active.Coordinate || _target == null) return false;
+            if (!SameDocument()) { Report("工程已切换，请重新打开连杆运动学。"); return false; }
             var bodies = new List<ITxObject>();
             var invalid = new List<int>();
             var rejected = new List<string>();
-            var otherBindings = _checklist.Where(choice => !choice.Coordinate && choice.Key != _active.Key)
-                .SelectMany(choice => _bodies.TryGetValue(choice.Key, out var bound)
-                    ? bound.Where(body => body.IsValid()).Select(body => (Body: body, Caption: choice.Caption))
-                    : Enumerable.Empty<(ITxObject Body, string Caption)>()).ToList();
+            var group = _active;
+            var conflicts = new List<(int Row, ITxObject Pick, Choice Owner, ITxObject Bound)>();
+            var others = _checklist.Where(choice => !choice.Coordinate && choice.Key != group.Key &&
+                _bodies.ContainsKey(choice.Key)).ToList();
             var existingIds = _bodies.TryGetValue(_active.Key, out var previous)
                 ? new HashSet<string>(previous.Where(body => body.IsValid()).Select(body => body.Id)) : new HashSet<string>();
             var rows = Enumerable.Range(0, _geometry.Count)
@@ -886,25 +972,98 @@ namespace TxTools.LinkageKinematics
                 }
                 else
                 {
-                    var conflict = otherBindings.FirstOrDefault(entry => LinkageBuilder.OverlapsBody(obj, entry.Body));
-                    if (conflict.Body == null)
-                    {
-                        bodies.Add(obj);
-                        continue;
-                    }
-                    rejected.Add(obj.Name + " 与「" + conflict.Caption + "」中已绑定几何重复或有父子关系。");
+                    bodies.Add(obj);
+                    // A picked assembly can cover multiple parts in several different links.
+                    foreach (var owner in others)
+                        foreach (var bound in _bodies[owner.Key])
+                            if (bound.IsValid() && LinkageBuilder.OverlapsBody(obj, bound))
+                                conflicts.Add((entry.Row, obj, owner, bound));
+                    continue;
                 }
                 invalid.Add(entry.Row);
             }
+            int moved = 0;
             _syncing = true;
-            try { foreach (var row in invalid.OrderByDescending(value => value)) _geometry.DeleteRow(row); }
+            try
+            {
+                if (conflicts.Count > 0)
+                {
+                    var crossed = new HashSet<string>(conflicts.Select(c => c.Pick.Id));
+                    var owners = conflicts.GroupBy(c => c.Owner.Key).ToList();
+                    var summary = string.Join("、", owners.Select(g => $"「{g.First().Owner.Caption}」{g.Select(c => c.Bound.Id).Distinct().Count()} 件"));
+                    var examples = conflicts.Take(6).Select(c => $"{c.Pick.Name} [{c.Pick.Id}] " +
+                        (c.Pick.Id == c.Bound.Id ? "重复" : $"与 {c.Bound.Name} [{c.Bound.Id}] 父子重叠") +
+                        $" · {c.Owner.Caption}");
+                    var message = $"「{group.Caption}」中 {crossed.Count} 件与 {summary} 交叉。\n\n" +
+                        string.Join("\n", examples) + (conflicts.Count > 6 ? "\n…" : "") +
+                        (conflicts.Any(c => c.Pick.Id != c.Bound.Id) ? "\n\n父子重叠时将移除原组中整条冲突绑定，不会拆分零件。" : "") +
+                        $"\n\n是　归入「{group.Caption}」，从原组移除冲突绑定" +
+                        "\n否　保留原组，本组仅接收不冲突的几何\n取消　撤销本次拾取，返回当前组";
+                    DialogResult answer;
+                    _resolvingOverlap = true;
+                    try
+                    {
+                        answer = MessageBox.Show(this, message, "几何交叉归组", MessageBoxButtons.YesNoCancel,
+                            MessageBoxIcon.Question, MessageBoxDefaultButton.Button2);
+                    }
+                    finally { _resolvingOverlap = false; }
+                    EnsureDocument();
+                    if (answer == DialogResult.Cancel)
+                    {
+                        var original = new TxObjectList();
+                        if (previous != null)
+                            foreach (var body in previous.Where(b => b.IsValid())) original.Add(body);
+                        _geometry.Objects = original;
+                        Report("已取消本次拾取，原有绑定保持不变。");
+                        PublishScene();
+                        BeginInvoke((Action)(() => HandlePick(() => OpenBinding(group, true))));
+                        return false;
+                    }
+                    if (answer == DialogResult.No)
+                    {
+                        invalid.AddRange(conflicts.Select(c => c.Row).Distinct());
+                        bodies.RemoveAll(body => crossed.Contains(body.Id));
+                        rejected.Add("交叉几何保留在原组。");
+                    }
+                    else moved = crossed.Count;
+                }
+                foreach (var row in invalid.OrderByDescending(value => value)) _geometry.DeleteRow(row);
+                if (moved > 0)
+                    foreach (var owner in conflicts.GroupBy(c => c.Owner.Key))
+                    {
+                        var ids = new HashSet<string>(owner.Select(c => c.Bound.Id));
+                        _bodies[owner.Key].RemoveAll(body => body.IsValid() && ids.Contains(body.Id));
+                    }
+            }
             finally { _syncing = false; }
-            _bodies[_active.Key] = bodies;
-            int uncolored = RefreshHighlights();
-            Report("已绑定 " + bodies.Count + " 件。" + (invalid.Count == 0 ? "" :
+            _bodies[group.Key] = bodies;
+            pickedIds.IntersectWith(bodies.Select(body => body.Id));
+            foreach (var body in bodies)
+                if (!existingIds.Contains(body.Id)) pickedIds.Add(body.Id);
+            RemovePickEmphasis(pickedIds);
+            string previewProblem = RefreshHighlights(pickedIds);
+            Report("已绑定 " + bodies.Count + " 件。" + (moved > 0 ? $" 已将 {moved} 件归入「{group.Caption}」。" : "") + (invalid.Count == 0 ? "" :
                 " 已过滤 " + invalid.Count + " 项。 " + string.Join(" ", rejected.Distinct())) +
-                (uncolored == 0 ? "" : " PS 未能给 " + uncolored + " 件几何着色。"));
+                previewProblem);
             PublishScene();
+            return true;
+        }
+
+        private void RemovePickEmphasis(HashSet<string> pickedIds)
+        {
+            if (pickedIds.Count == 0) return;
+            // PS selection emphasis masks the geometry color. Leave the grid and unrelated selections intact.
+            _syncing = true;
+            try
+            {
+                var selection = TxApplication.ActiveSelection;
+                var remove = new TxObjectList();
+                foreach (ITxObject item in selection.GetItems())
+                    if (item != null && item.IsValid() && pickedIds.Contains(item.Id)) remove.Add(item);
+                if (remove.Count > 0) selection.RemoveItems(remove);
+            }
+            catch (Exception ex) { System.Diagnostics.Trace.WriteLine("[Linkage] " + ex.Message); }
+            finally { _syncing = false; }
         }
 
         private static TxColor BindingColor(string tone)
@@ -939,86 +1098,74 @@ namespace TxTools.LinkageKinematics
             }
         }
 
-        private int RefreshHighlights()
+        private string RefreshHighlights(HashSet<string> pickedIds = null)
         {
-            if (_busy) return 0;
-            if (!SameDocument()) { ClearHighlights(); return 0; }
-            var desired = new Dictionary<string, (ITxDisplayableObject Object, TxColor Color)>();
+            if (_busy) return "";
+            if (!SameDocument()) { ClearHighlights(); return ""; }
+            var desired = new Dictionary<string, (ITxObject Body, TxColor Color)>();
             foreach (var choice in _checklist.Where(item => !item.Coordinate))
-                if (_bodies.TryGetValue(choice.Key, out var bodies))
-                {
-                    var color = choice.Tint is Color tint ? new TxColor(tint.R, tint.G, tint.B) : BindingColor(choice.Tone);
-                    foreach (var body in bodies.Where(item => item.IsValid()))
-                        foreach (var geometry in DisplayGeometry(body))
-                            if (!desired.ContainsKey(geometry.Id)) desired.Add(geometry.Id, (geometry, color));
-                }
-            bool changed = false;
-            foreach (var key in _highlights.Keys.Where(key => !desired.ContainsKey(key)).ToList())
             {
-                RestoreHighlight(_highlights[key].Body, _highlights[key].Original);
-                _highlights.Remove(key);
-                changed = true;
+                if (!_bodies.TryGetValue(choice.Key, out var bodies)) continue;
+                var color = choice.Tint is Color tint ? new TxColor(tint.R, tint.G, tint.B) : BindingColor(choice.Tone);
+                foreach (var body in bodies.Where(item => item.IsValid()))
+                    desired[body.Id] = (body, color);
             }
-            int failed = 0;
+
+            var errors = new List<string>();
+            bool redraw = pickedIds != null;
+            foreach (var id in _highlights.Keys.Where(id => !desired.ContainsKey(id)).ToList())
+            {
+                RestoreHighlight(id, errors);
+                redraw = true;
+            }
             foreach (var entry in desired)
             {
+                var (body, color) = entry.Value;
+                if (pickedIds == null && _highlights.TryGetValue(entry.Key, out var previous) &&
+                    Equals(previous.Applied, color)) continue;
                 try
                 {
-                    var body = entry.Value.Object;
-                    var current = body.Color;
-                    var color = entry.Value.Color;
-                    if (_highlights.TryGetValue(entry.Key, out var previous) && Equals(current, color)) continue;
-                    var original = previous.Body != null ? previous.Original : current;
-                    body.Color = color;
-                    _highlights[entry.Key] = (body, original);
-                    changed = true;
+                    // Like the X-gun picker, set the selected object directly. A mesh can reject get_Color.
+                    if (!(body is ITxDisplayableObject displayable))
+                        throw new InvalidOperationException("对象不支持显示颜色");
+                    displayable.Color = color;
+                    _highlights[entry.Key] = (displayable, color);
+                    redraw = true;
                 }
                 catch (Exception ex)
                 {
-                    failed++;
-                    System.Diagnostics.Trace.WriteLine("[Linkage] " + ex.Message);
+                    errors.Add($"着色 {entry.Key} ({body.GetType().Name}) · {ex.GetType().Name} · {ex.Message}");
                 }
             }
-            if (changed) PsSdkHelper.RefreshView();
-            return failed;
+            if (redraw)
+            {
+                try { TxApplication.RefreshDisplay(); }
+                catch (Exception ex) { errors.Add("刷新图形窗口 · " + ex.Message); }
+            }
+            string problem = errors.Count == 0 ? "" : $" PS 预览失败 {errors.Count} 项。{errors[0]}";
+            if (pickedIds == null && problem.Length > 0) Report(problem);
+            return problem;
         }
 
-        private static IEnumerable<ITxDisplayableObject> DisplayGeometry(ITxObject body)
+        private void RestoreHighlight(string id, List<string> errors)
         {
-            // Setting a component's Color can recolor every descendant while its own Color is null.
-            // Color its renderable entities directly so each entity keeps its individual original color.
-            if (body is ITxObjectCollection collection && !(body is ITxGeometry))
+            var body = _highlights[id].Body;
+            try
             {
-                try
-                {
-                    var descendants = collection.GetAllDescendants(new TxTypeFilter(typeof(ITxGeometry)));
-                    var entities = descendants?.Cast<ITxObject>().Where(entity => !(entity is TxFrame) && !(entity is TxPoint) &&
-                        !(entity is ITxFace) && entity.IsValid()).OfType<ITxDisplayableObject>().ToList();
-                    if (entities?.Count > 0) return entities;
-                }
-                catch (Exception ex) { System.Diagnostics.Trace.WriteLine("[Linkage] " + ex.Message); }
+                if (body.IsValid()) body.RestoreColor();
+                _highlights.Remove(id);
             }
-            return body is ITxDisplayableObject displayable ? new[] { displayable } : Array.Empty<ITxDisplayableObject>();
+            catch (Exception ex) { errors.Add($"恢复原色 {id} · {ex.Message}"); }
         }
 
         private void ClearHighlights()
         {
             if (_highlights.Count == 0) return;
-            foreach (var old in _highlights.Values) RestoreHighlight(old.Body, old.Original);
+            var errors = new List<string>();
+            foreach (var id in _highlights.Keys.ToList()) RestoreHighlight(id, errors);
+            if (errors.Count > 0) Report(errors[0]);
             _highlights.Clear();
             PsSdkHelper.RefreshView();
-        }
-
-        private static void RestoreHighlight(ITxObject body, TxColor color)
-        {
-            if (!body.IsValid()) return;
-            try
-            {
-                var displayable = (ITxDisplayableObject)body;
-                if (color == null) displayable.RestoreColor();
-                else displayable.Color = color;
-            }
-            catch { PsSdkHelper.Unhighlight(body); }
         }
 
         private Scene CaptureScene()
@@ -1030,8 +1177,6 @@ namespace TxTools.LinkageKinematics
                 var location = entry.Value.Read();
                 if (location != null) frames.Add(entry.Key, new Frame(location, entry.Value.HasNormal));
             }
-            var plane = ReadPlane();
-            if (plane != null) frames.Add("plane", new Frame(plane, true));
             return new Scene
             {
                 Frames = frames,
@@ -1041,12 +1186,6 @@ namespace TxTools.LinkageKinematics
             };
         }
 
-        private TxTransformation ReadPlane()
-        {
-            if (_planeSource == null) return null;
-            var plane = ReadPlaneFrame(_planeSource);
-            return plane ?? throw new InvalidOperationException("基准平面已失效，请重新拾取或清除。");
-        }
 
         private void PublishScene()
         {
@@ -1054,6 +1193,7 @@ namespace TxTools.LinkageKinematics
             _sceneRevision++;
             _setupReady = _create.Enabled = false;
             _setupProblem = "";
+            _estimatedLimits = "";
             try
             {
                 RefreshChecklist();
@@ -1064,7 +1204,11 @@ namespace TxTools.LinkageKinematics
 
         private async System.Threading.Tasks.Task CreateMechanism()
         {
-            HandlePick(FlushGeometryRead);
+            if (_geometryReadPending)
+            {
+                HandlePick(() => FlushGeometryRead());
+                return;
+            }
             if (_busy || !_ready || !_setupReady || !RefreshModelingState() || !_create.Enabled) return;
             ClearHighlights();
             _busy = true;
@@ -1075,7 +1219,8 @@ namespace TxTools.LinkageKinematics
             {
                 EnsureDocument();
                 if (!_target.IsValid()) throw new InvalidOperationException("目标设备已失效，请重新选取。");
-                LinkageBuilder.RequireEmpty(_target);
+                bool updating = _loadedDefinition != null && _target.Links.Count > 0;
+                if (!updating) LinkageBuilder.RequireEmpty(_target);
                 Report("正在根据当前 PS 零位坐标校核连杆、关节及公式…");
                 string scene = Serialize(CaptureScene());
                 var response = JObject.Parse(await _web.ExecuteScriptAsync("window.compileLinkageForPs(" + scene + ")"));
@@ -1083,7 +1228,11 @@ namespace TxTools.LinkageKinematics
                 if (response["error"] != null) throw new InvalidOperationException((string)response["error"]);
                 if (scene != Serialize(CaptureScene())) throw new InvalidOperationException("PS 拾取数据在计算时发生变化，请重新创建。");
                 var plan = response["plan"]?.ToObject<LinkagePlan>();
-                Report(LinkageBuilder.Create(_document, _target, plan, _bodies));
+                var model = (JObject)response["model"];
+                var definition = CaptureDefinition(model);
+                Report(updating
+                    ? LinkageBuilder.UpdateLimits(_document, _target, plan, _bodies, _loadedDefinition, definition)
+                    : LinkageBuilder.Create(_document, _target, plan, _bodies, (bool?)model["createPoses"] == true, definition));
                 PsSdkHelper.RefreshView();
             }
             catch (Exception ex) { if (!IsDisposed) Report(ex.Message); }
@@ -1095,9 +1244,23 @@ namespace TxTools.LinkageKinematics
                     _targetPicker.Enabled = _web.Enabled = true;
                     PickFocus.SetSuspended(_targetPicker, false);
                     DisplayPicker();
-                    if (_planePicker.Enabled) RefreshHighlights();
+                    if (_target != null) RefreshHighlights();
                 }
             }
+        }
+
+        private LinkageDefinition CaptureDefinition(JObject model)
+        {
+            var saved = new LinkageDefinition { Device = _target.Id, Model = model };
+            var inverse = ((ITxLocatableObject)_target).AbsoluteLocation.Inverse;
+            foreach (var choice in _checklist)
+            {
+                if (choice.Coordinate && _points.TryGetValue(choice.Key, out var point) && point.Read() is TxTransformation frame)
+                    saved.AddFrame(choice.Key, inverse * frame, point.HasNormal);
+                else if (!choice.Coordinate && _bodies.TryGetValue(choice.Key, out var bodies) && bodies.Count > 0)
+                    saved.Bodies.Add(choice.Key, bodies.Select(body => body.Id).ToArray());
+            }
+            return saved;
         }
 
         private bool SameDocument()
@@ -1119,6 +1282,32 @@ namespace TxTools.LinkageKinematics
         {
             _status.Text = message;
             _statusTip.SetToolTip(_status, message);
+            if (!string.IsNullOrWhiteSpace(message) && _messages.LastOrDefault() != message)
+            {
+                _messages.Enqueue(message);
+                if (_messages.Count > 20) _messages.Dequeue();
+            }
+        }
+
+        private void ShowDetails()
+        {
+            var lines = new List<string> { _readiness.Text };
+            if (_estimatedLimits.Length > 0) lines.Add("预估限位 · " + _estimatedLimits);
+            lines.AddRange(_checklist.Where(c => c.Required && BindingCount(c) == 0).Select(c => "待拾取 · " + c.Caption));
+            lines.AddRange(new[] { "", "最近操作（最新在前）" });
+            lines.AddRange(_messages.Reverse());
+            using (var dialog = new Form { Text = "连杆运动学 · 校核与操作详情", StartPosition = FormStartPosition.CenterParent,
+                ClientSize = new Size(540, 340), Font = FormUiKit.BaseFont, ShowInTaskbar = false, MinimizeBox = false })
+            {
+                var close = Button("关闭");
+                close.DialogResult = DialogResult.OK;
+                close.Dock = DockStyle.Bottom;
+                dialog.CancelButton = close;
+                dialog.Controls.Add(new TextBox { Multiline = true, ReadOnly = true, Dock = DockStyle.Fill,
+                    BackColor = SystemColors.Window, ScrollBars = ScrollBars.Vertical, Lines = lines.ToArray() });
+                dialog.Controls.Add(close);
+                dialog.ShowDialog(this);
+            }
         }
         private static string Serialize(object value) => JsonConvert.SerializeObject(value,
             new JsonSerializerSettings { ContractResolver = new Newtonsoft.Json.Serialization.CamelCasePropertyNamesContractResolver() });
@@ -1134,7 +1323,8 @@ namespace TxTools.LinkageKinematics
             internal readonly string Key, Caption, Tone;
             internal readonly bool Coordinate, Required;
             internal readonly Color? Tint;
-            internal Choice(string key, string caption, bool coordinate, bool required = false, string tone = null, Color? tint = null)
+            internal readonly double? Offset;
+            internal Choice(string key, string caption, bool coordinate, bool required = false, string tone = null, Color? tint = null, double? offset = null)
             {
                 Key = key;
                 Caption = caption;
@@ -1142,6 +1332,7 @@ namespace TxTools.LinkageKinematics
                 Required = required;
                 Tone = tone;
                 Tint = tint;
+                Offset = offset;
             }
             public override string ToString() => Caption;
         }

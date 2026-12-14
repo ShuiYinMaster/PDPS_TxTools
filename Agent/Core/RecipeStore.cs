@@ -61,6 +61,8 @@ namespace TxTools.Agent.Core
         public string Help { get; set; }
         public List<RecipeChoice> Choices { get; set; }
         public bool ObjectFilter { get; set; }
+        [JsonProperty(DefaultValueHandling = DefaultValueHandling.Ignore)]
+        public bool Multiline { get; set; }
 
         public RecipeParam()
         {
@@ -439,7 +441,7 @@ namespace TxTools.Agent.Core
 
         private static readonly HashSet<string> ParamFields = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
-            "name", "label", "kind", "typeHint", "required", "default", "help", "choices", "objectFilter"
+            "name", "label", "kind", "typeHint", "required", "default", "help", "choices", "objectFilter", "multiline"
         };
 
         /// <summary>
@@ -467,7 +469,7 @@ namespace TxTools.Agent.Core
                     else if (string.Equals(property.Name, "filter", StringComparison.OrdinalIgnoreCase))
                         hint = "对象筛选请使用 objectFilter";
                     return "参数 " + (name.Length == 0 ? "(未命名)" : name) + " 含未知字段 " + property.Name
-                        + (hint != null ? "，" + hint : "；允许的字段：Name/Label/Kind/TypeHint/Required/Default/Help/Choices/ObjectFilter") + "。";
+                        + (hint != null ? "，" + hint : "；允许的字段：Name/Label/Kind/TypeHint/Required/Default/Help/Choices/ObjectFilter/Multiline") + "。";
                 }
                 if (!item.Properties().Any(p => string.Equals(p.Name, "kind", StringComparison.OrdinalIgnoreCase)))
                     return "参数 " + (name.Length == 0 ? "(未命名)" : name)
@@ -528,6 +530,8 @@ namespace TxTools.Agent.Core
                 if ((k == "object" || k == "objects") && !string.IsNullOrEmpty(p.Default))
                     return "参数 " + n + "（kind=" + k + "）不能保存默认绑定，请在当前研究中重新选取。";
                 if (p.ObjectFilter && k != "object" && k != "objects") return "只有对象参数可以启用类型和名称筛选。";
+                if (p.Multiline && (k != "text" || p.Choices?.Count > 0))
+                    return "参数 " + n + " 只有不含 choices 的 text 参数可以启用 multiline。";
                 if (k == "color" && !string.IsNullOrEmpty(p.Default))
                 {
                     var colorError = ValidateValue(p, p.Default);

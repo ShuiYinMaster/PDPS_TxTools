@@ -101,6 +101,9 @@ namespace TxTools.ExportByColor
         internal PartTicket PreparePart(string exportName, IList<string> parentPath, IList<string> parentKeys = null)
         {
             ThrowIfClosed();
+            _cancellation.ThrowIfCancellationRequested();
+            if (_usedDiscriminators.Count > ushort.MaxValue)
+                throw new InvalidDataException("单个 3DXML 包已分配 65,536 个表示标识，请分批导出。");
             string stem = ArchiveStem(exportName);
             int count;
             _memberCounts.TryGetValue(stem, out count);
@@ -120,6 +123,7 @@ namespace TxTools.ExportByColor
             string identity;
             while (true)
             {
+                _cancellation.ThrowIfCancellationRequested();
                 string localIdentity = nonce == 0 ? member : member + "#" + nonce.ToString(CultureInfo.InvariantCulture);
                 identity = _identitySeed + "|" + localIdentity;
                 ushort discriminator; uint token;
@@ -130,7 +134,7 @@ namespace TxTools.ExportByColor
                     _usedTokens.Add(token);
                     break;
                 }
-                nonce++;
+                nonce = checked(nonce + 1);
             }
 
             string[] path = new string[parentPath == null ? 0 : parentPath.Count];
@@ -170,7 +174,10 @@ namespace TxTools.ExportByColor
             _productNodes.Add(root);
             for (int i = 1; i < products.Count; i++)
             {
+                _cancellation.ThrowIfCancellationRequested();
                 var product = products[i];
+                if (product.Parent < 0 || product.Parent >= i)
+                    throw new InvalidDataException("3DXML 产品父级无效：" + i);
                 var node = new AssemblyNode(product.Name, preserveInstanceName: true);
                 _productNodes[offset + product.Parent].Children.Add(node);
                 _productNodes.Add(node);
@@ -299,23 +306,39 @@ namespace TxTools.ExportByColor
                 writer.WriteAttributeString("root", "1");
                 WriteReference3D(writer, 1, rootNode.Name);
                 int nextId = 2;
-                if (rootNode.Geometry != null) EmitRepresentation(writer, 1, rootNode.Geometry, ref nextId);
-                foreach (AssemblyNode child in rootNode.Children) EmitNode(writer, 1, child, ref nextId);
-                foreach (PartTicket part in rootNode.Parts) EmitPart(writer, 1, part, ref nextId);
+                EmitTree(writer, rootNode, ref nextId);
                 writer.WriteEndElement();
                 writer.WriteEndElement();
             });
         }
 
-        private static void EmitNode(XmlWriter writer, int parentId, AssemblyNode node, ref int nextId)
+        private void EmitTree(XmlWriter writer, AssemblyNode root, ref int nextId)
         {
-            int instanceId = nextId++;
-            int referenceId = nextId++;
-            WriteInstance3D(writer, instanceId, node.PreserveInstanceName ? node.Name : node.Name + ".1", parentId, referenceId);
-            WriteReference3D(writer, referenceId, node.Name);
-            if (node.Geometry != null) EmitRepresentation(writer, referenceId, node.Geometry, ref nextId);
-            foreach (AssemblyNode child in node.Children) EmitNode(writer, referenceId, child, ref nextId);
-            foreach (PartTicket part in node.Parts) EmitPart(writer, referenceId, part, ref nextId);
+            // Preserve depth-first IDs and emit a product's parts after its children.
+            var stack = new Stack<(AssemblyNode Node, int Reference, int Child)>();
+            stack.Push((root, 1, 0));
+            while (stack.Count > 0)
+            {
+                _cancellation.ThrowIfCancellationRequested();
+                var (node, parentId, index) = stack.Pop();
+                if (index == 0 && node.Geometry != null) EmitRepresentation(writer, parentId, node.Geometry, ref nextId);
+                if (index < node.Children.Count)
+                {
+                    var child = node.Children[index];
+                    int instanceId = nextId++;
+                    int referenceId = nextId++;
+                    WriteInstance3D(writer, instanceId, child.PreserveInstanceName ? child.Name : child.Name + ".1", parentId, referenceId);
+                    WriteReference3D(writer, referenceId, child.Name);
+                    stack.Push((node, parentId, index + 1));
+                    stack.Push((child, referenceId, 0));
+                    continue;
+                }
+                foreach (PartTicket part in node.Parts)
+                {
+                    _cancellation.ThrowIfCancellationRequested();
+                    EmitPart(writer, parentId, part, ref nextId);
+                }
+            }
         }
 
         private static void EmitPart(XmlWriter writer, int parentId, PartTicket part, ref int nextId)

@@ -10,6 +10,7 @@ using INFITF;
 using ProductStructureTypeLib;
 using Tecnomatix.Engineering;
 using TxTools.Agent.Core;
+using TxTools.Common;
 using SysFile = System.IO.File;
 using GeometryInstance = TxTools.ExportByColor.AppearanceGeometrySource.GeometryInstance;
 using AppearanceReadScope = TxTools.ExportByColor.AppearanceGeometrySource.ReadScope;
@@ -54,6 +55,75 @@ namespace TxTools.ExportByColor
         private readonly SynchronizationContext _psCtx;
         private INFITF.Application _catia;
         private ProductDocument _productDoc;                        // 导入目标文档（RunAsync 开头确定）
+
+        private sealed class SceneChangedException : InvalidOperationException
+        {
+            internal SceneChangedException(string message) : base(message) { }
+        }
+
+        // PS 2402 may reuse the document wrapper when a study is reloaded.
+        private sealed class ExportScene
+        {
+            private readonly int threadId = Thread.CurrentThread.ManagedThreadId;
+            private readonly long generation = SceneUndoScope.DocumentGeneration;
+            private readonly TxDocument document = TxApplication.ActiveDocument
+                ?? throw new InvalidOperationException("没有可导出的活动工程");
+
+            internal FolderIndex Folders { get; private set; }
+
+            internal void CaptureFolders(Action<string> log, CancellationToken cancellation)
+            {
+                Ensure();
+                Folders = new FolderIndex();
+                try
+                {
+                    foreach (ITxMainFolder main in document.MainFolders)
+                    {
+                        cancellation.ThrowIfCancellationRequested();
+                        var type = main.FolderType;
+                        if (type == TxMainFolderType.Resources || type == TxMainFolderType.Parts ||
+                            type == TxMainFolderType.PartAppearances || type == TxMainFolderType.Assemblies ||
+                            type == TxMainFolderType.AssignedPrototypes)
+                            Folders.Index(main, log, cancellation);
+                    }
+                }
+                catch (Exception ex) when (!(ex is OperationCanceledException))
+                {
+                    SafeLog(log, "[目录树] 无法完整枚举 PS 文件夹，使用可读取的父级：" + ex.Message);
+                }
+                Ensure();
+            }
+
+            internal void Ensure()
+            {
+                if (Thread.CurrentThread.ManagedThreadId != threadId)
+                    throw new SceneChangedException("必须在 PS 主线程读取几何");
+                if (generation != SceneUndoScope.DocumentGeneration || !Equals(document, TxApplication.ActiveDocument))
+                    throw new SceneChangedException("工程已切换或重载，已停止导出");
+            }
+
+            internal ITxObject ResolveJt(string id)
+            {
+                var item = Lookup(id);
+                if (item == null || !item.IsValid() || item.Id != id)
+                    throw new InvalidOperationException("JT 资源已失效，请重新拾取：" + id);
+                if (IsOpenForModeling(item))
+                    throw new InvalidOperationException("资源仍处于建模状态，请先结束建模。");
+                return item;
+            }
+
+            internal bool CheckActive()
+            {
+                Ensure();
+                return true;
+            }
+
+            internal ITxObject Lookup(string id)
+            {
+                Ensure();
+                return document.GetObjectById(id);
+            }
+        }
 
         public ExportByColorService(SynchronizationContext psCtx)
         {
@@ -103,46 +173,75 @@ namespace TxTools.ExportByColor
 
         // ── 枚举场景所有可见设备（保留可见性过滤）───────────────────────
         public List<ITxObject> EnumerateVisibleDevices(Action<string> onLog)
+            => OnPs(() => SelectVisible(TxApplication.ActiveDocument?.PhysicalRoot, null, onLog, default));
+
+        // Enumerate one physical level at a time. Flattening all descendants can
+        // schedule a component and its internal links as separate export jobs.
+        private static List<ITxObject> SelectVisible(ITxObjectCollection root, FolderIndex folders,
+            Action<string> log, CancellationToken cancellation)
         {
-            return OnPs(delegate()
+            var result = new List<ITxObject>();
+            if (root == null) return result;
+            var seen = new HashSet<string> { ObjKey(root) };
+            var pending = new Stack<(ITxObjectCollection Parent, ITxObject Item)>();
+            int skipped = 0;
+            bool EnqueueChildren(ITxObjectCollection parent)
             {
-                var list = new List<ITxObject>();
-                var doc = TxApplication.ActiveDocument;
-                if (doc == null)
+                cancellation.ThrowIfCancellationRequested();
+                var children = parent.GetDirectDescendants(new TxNoTypeFilter());
+                if (children == null) return false;
+                bool geometry = false, hasResources = false;
+                for (int i = children.Count - 1; i >= 0; --i)
                 {
-                    SafeLog(onLog, "[PS] 无活动文档");
-                    return list;
+                    var child = children[i];
+                    if (child == null || child is ITxObjectRoot) continue;
+                    if (child is ITxGeometry) geometry = true;
+                    else if (IsDeviceLike(child) && (child is ITxObjectCollection || child is ITxStorable ||
+                             AppearanceGeometrySource.IsAppearance(child)))
+                    {
+                        pending.Push((parent, child));
+                        hasResources = true;
+                    }
                 }
-                foreach (var rootName in new[] { "PhysicalRoot", "ResourceRoot", "ComponentRoot" })
+                return geometry && !hasResources;
+            }
+            EnqueueChildren(root);
+            while (pending.Count != 0)
+            {
+                cancellation.ThrowIfCancellationRequested();
+                var (parent, item) = pending.Pop();
+                try
                 {
-                    object root = null;
-                    try { root = TryGetProp(doc, rootName); } catch { }
-                    if (root == null) continue;
-                    var rootObj = root as ITxObject;
-                    foreach (var d in ExpandPicked(rootObj, onLog))
-                        list.Add(d);
+                    if (!item.IsValid()) { skipped++; continue; }
+                    var id = item.Id;
+                    if (string.IsNullOrEmpty(id)) { skipped++; continue; }
+                    if (!seen.Add("id:" + id)) continue;
+
+                    bool visible = false;
+                    if (item is ITxDisplayableObject display)
+                    {
+                        var state = display.Visibility;
+                        if (state == TxDisplayableObjectVisibility.None) continue;
+                        visible = state == TxDisplayableObjectVisibility.All ||
+                                  state == TxDisplayableObjectVisibility.Partial;
+                    }
+                    if (!ReferenceEquals(parent, root)) folders?.Record(parent, item);
+                    if (item is ITxStorable || AppearanceGeometrySource.IsAppearance(item))
+                    {
+                        if (visible) result.Add(item);
+                        continue;
+                    }
+                    if (!(item is ITxObjectCollection group)) continue;
+                    if (EnqueueChildren(group) && visible) result.Add(item);
                 }
-                var visible = new List<ITxObject>();
-                foreach (var d in list)
-                    if (IsVisible(d)) visible.Add(d);
-                SafeLog(onLog, "[PS] 场景资源(展开后) " + list.Count + " 个, 可见 " + visible.Count + " 个");
-                return visible;
-            });
-        }
-
-        private static object TryGetProp(object o, string name)
-        {
-            if (o == null) return null;
-            var pi = o.GetType().GetProperty(name);
-            return pi != null ? pi.GetValue(o, null) : null;
-        }
-
-        private static bool IsVisible(ITxObject o)
-        {
-            var d = o as ITxDisplayableObject;
-            if (d == null) return true;
-            try { return d.Visibility != TxDisplayableObjectVisibility.None; }
-            catch { return true; }
+                catch (Exception ex) when (!(ex is OperationCanceledException))
+                {
+                    skipped++;
+                    DetailLog(log, "[可见资源] 跳过不可读取的对象：" + ex.Message);
+                }
+            }
+            SafeLog(log, "[PS] 可见资源 " + result.Count + " 个，不可读取或缺少标识 " + skipped + " 个");
+            return result;
         }
 
         private sealed class EncodedDevice
@@ -166,8 +265,42 @@ namespace TxTools.ExportByColor
 
             internal ExportProgressState(int total) { Total = total; }
 
+            // Native failures can terminate PS before the UI or a catch block
+            // gets control. Close each write before entering the next SDK call.
+            private string tracePath;
+            private readonly object traceLock = new object();
+
+            internal void StartTrace(string route, bool allVisible, bool hierarchy, Action<string> log)
+            {
+                try
+                {
+                    tracePath = TxToolsTemp.FileFor("ExportByColor", "last-cgr-export.log");
+                    SysFile.WriteAllText(tracePath, DateTime.Now.ToString("s") + " " + route +
+                        (allVisible ? " 全部可见" : " 手动选择") + (hierarchy ? " 保留层级" : " 无层级") +
+                        Environment.NewLine, Encoding.UTF8);
+                    SafeLog(log, "[导出诊断] " + tracePath);
+                }
+                catch { tracePath = null; }
+            }
+
+            internal void Trace(string stage, string name = null)
+            {
+                if (tracePath == null) return;
+                lock (traceLock)
+                {
+                    try
+                    {
+                        SysFile.AppendAllText(tracePath, DateTime.Now.ToString("HH:mm:ss.fff") + " " +
+                            Completed + "/" + Total + " " + stage + " " +
+                            name?.Replace('\r', ' ').Replace('\n', ' ') + Environment.NewLine, Encoding.UTF8);
+                    }
+                    catch { tracePath = null; }
+                }
+            }
+
             internal void Report(Action<ExportProgressInfo> callback, string stage, string deviceName)
             {
+                Trace(stage, deviceName);
                 if (callback == null) return;
                 try
                 {
@@ -185,8 +318,51 @@ namespace TxTools.ExportByColor
             }
         }
 
-        // PS reads stay on its synchronization context. Only detached mesh data reaches workers.
-        // At most two devices are retained, including the device currently being collected.
+        // Capture the tree before the first representation change. Between
+        // devices retain only IDs and managed data, never the old SDK wrappers.
+        private static List<(string Key, DeviceData Data)> SnapshotPsResources(ExportScene scene,
+            List<ITxObject> picked, bool allVisible, string format, bool includePsParents,
+            Action<string> log, CancellationToken cancellation)
+        {
+            cancellation.ThrowIfCancellationRequested();
+            scene.Ensure();
+            if (includePsParents && (format == "CGR" || format == "3DXML"))
+                scene.CaptureFolders(log, cancellation);
+            var units = new List<ITxObject>();
+            if (allVisible)
+                units = SelectVisible(TxApplication.ActiveDocument.PhysicalRoot, scene.Folders, log, cancellation);
+            else
+            {
+                foreach (var item in picked)
+                    if (item == null || !item.IsValid()) throw new InvalidOperationException("所选资源已失效，请重新选择");
+                if (format == "3DXML") units = SelectSceneExportRoots(picked, cancellation);
+                else
+                {
+                    foreach (var item in picked)
+                    {
+                        cancellation.ThrowIfCancellationRequested();
+                        units.AddRange(ExpandWithFolders(item, log, scene.Folders));
+                    }
+                }
+            }
+            var result = new List<(string, DeviceData)>();
+            var keys = new HashSet<string>();
+            foreach (var unit in units)
+            {
+                cancellation.ThrowIfCancellationRequested();
+                string key = AppearanceGeometrySource.Key(unit);
+                if (!keys.Add(key)) continue;
+                if (!key.StartsWith("id:", StringComparison.Ordinal))
+                    throw new InvalidOperationException("资源缺少稳定标识，无法在重载后重新定位：" + unit.Name);
+                var data = new DeviceData { Name = unit.Name, PathKeys = new List<string>() };
+                if (scene.Folders != null) data.Path = GetTreePath(unit, log, data.PathKeys, scene.Folders);
+                result.Add((key, data));
+            }
+            scene.Ensure();
+            if (result.Count == 0) throw new InvalidOperationException(allVisible ? "场景中没有可见资源可导出。" : "没有可导出的资源。");
+            return result;
+        }
+
         public void RunAsync(List<ITxObject> picked, string originName, string format, string outputRoot, bool mergeMeshes,
                              Action<string> onLog, Action<ExportProgressInfo> onProgress, Action<bool, string> onComplete)
         {
@@ -215,8 +391,9 @@ namespace TxTools.ExportByColor
 
         internal void RunAsync(List<ITxObject> picked, string originName, string format, string outputRoot, bool mergeMeshes,
             Action<string> onLog, Action<ExportProgressInfo> onProgress, Action<bool, string> onComplete,
-            CgrBackend backend, bool reconstructCylinders, TxTransformation originLocation, CancellationToken cancellation, bool includePsParents)
+            CgrBackend backend, bool reconstructCylinders, TxTransformation originLocation, CancellationToken cancellation, bool includePsParents, bool allVisible = false)
         {
+            var scene = OnPs(() => new ExportScene());
             var selectedOriginInverse = originLocation == null ? null : new TxTransformation(originLocation).Inverse;
             // Capture the choice per export; never change a process-wide environment variable
             // while the device workers are encoding.
@@ -227,6 +404,7 @@ namespace TxTools.ExportByColor
                 int ok = 0, failed = 0;
                 string output = null;
                 string workDir = null;
+                var progress = new ExportProgressState(0);
                 MeshExport.Archive merged = null;
                 ThreeDXmlWriter package = null;
                 try
@@ -238,12 +416,17 @@ namespace TxTools.ExportByColor
                         throw new ArgumentException("逐平面兼容方案尚未接入 3DXML，请选择直出 3DXML 或直出 3DXML（线面选择）");
                     if (format != "3DXML" && format != "CGR" && format != "STL" && format != "OBJ" && format != "PLY" && format != "FBX" && format != "FBX_BINARY" && format != "FBX_ASCII")
                         throw new ArgumentException("不支持的网格格式");
+                    if (format == "CGR") progress.StartTrace("PS → CGR", allVisible, includePsParents, onLog);
+                    progress.Trace("读取设备和目录");
+                    var devices = OnPs(() => SnapshotPsResources(scene, picked, allVisible, format, includePsParents, onLog, cancellation));
+                    progress.Total = devices.Count;
+                    progress.Trace("准备输出");
                     if (format == "CGR")
                     {
                         string error;
                         if (!Connect(out error)) throw new InvalidOperationException(error);
                         cancellation.ThrowIfCancellationRequested();
-                    EnsureProductDocument(onLog);
+                        EnsureProductDocument(onLog);
                     }
                     if (format == "3DXML")
                     {
@@ -260,19 +443,10 @@ namespace TxTools.ExportByColor
                         workDir = output;
                         Directory.CreateDirectory(workDir);
                     }
-                    var devices = OnPs(() =>
-                    {
-                        cancellation.ThrowIfCancellationRequested();
-                        if (format == "3DXML") return SelectSceneExportRoots(picked, cancellation);
-                        var result = new List<ITxObject>();
-                        var keys = new HashSet<string>();
-                        foreach (var item in picked)
-                            foreach (var device in ExpandPicked(item, onLog))
-                                if (keys.Add(ObjKey(device))) result.Add(device);
-                        return result;
-                    });
-                    int workers = Environment.Is64BitProcess ? Math.Min(2, Math.Max(1, Environment.ProcessorCount / 2)) : 1;
-                    var progress = new ExportProgressState(devices.Count);
+                    // For a whole-scene CGR export, finish one resource before
+                    // loading the next one into PS, including the CATIA insertion.
+                    int workers = allVisible && format == "CGR" ? 1 :
+                        Environment.Is64BitProcess ? Math.Min(2, Math.Max(1, Environment.ProcessorCount / 2)) : 1;
                     progress.Report(onProgress, "准备导出", null);
                     SafeLog(onLog, "[导出] " + devices.Count + " 个设备；" + (format == "3DXML" ? "直出装配 3DXML" : format) + "；编码并发 " + workers + " 路");
                     if(format=="CGR")SafeLog(onLog,reconstructCylinders?"[CGR] PS 三角网格 → 内外圆柱重建 → CATIA":runBackend==CgrBackend.LineFace?"[CGR] 线面压缩：连续曲面合域，保留网格测量":"[CGR] 原有生成方案");
@@ -283,15 +457,20 @@ namespace TxTools.ExportByColor
                     {
                         cancellation.ThrowIfCancellationRequested();
                         if (pending.Count >= workers) FinishExport(WaitForEncoding(pending.Dequeue(), cancellation), format, package, onLog, progress, onProgress, ref ok, ref failed, cancellation);
-                        string name = names.Next(OnPs(() => device.Name));
+                        string name = names.Next(device.Data.Name);
                         progress.Report(onProgress, "采集几何", name);
                         bool collectionCounted=false;
                         try
                         {
                             bool submitted = false;
-                            var data = CollectDeviceGroups(new List<ITxObject> { device }, originName, message =>
+                            var data = CollectDeviceGroups(null, originName, message =>
                             {
-                                if(message.StartsWith("[PS restore]",StringComparison.Ordinal))progress.Report(onProgress,"恢复 PS 表示",name);
+                                if (message.StartsWith("[PS restore]", StringComparison.Ordinal))
+                                    progress.Report(onProgress, message, name);
+                                else if (message.StartsWith("[PS] 展开资源数", StringComparison.Ordinal))
+                                    progress.Trace("PS 枚举几何", name);
+                                else if (message.StartsWith("[采集]", StringComparison.Ordinal))
+                                    progress.Trace("PS 三角面采集完成", name);
                                 SafeLog(onLog,message);
                             }, true,
                                 merged == null ? null : new Action<DeviceData>(batch =>
@@ -303,8 +482,8 @@ namespace TxTools.ExportByColor
                                     DetailLog(onLog, "[合并缓存] " + name + "：批次 " + batchTriangles + " 面；已落盘");
                                     batch.Colors.Clear();
                                 }), originInverseOverride: selectedOriginInverse, cancellation: cancellation,
-                                preserveHierarchy: format == "3DXML", includePsParents: includePsParents,
-                                readFaceMaterials: format == "CGR" || format == "3DXML");
+                                preserveHierarchy: format == "3DXML", snapshot: device.Data,
+                                readFaceMaterials: format == "CGR" || format == "3DXML", scene: scene, deviceKey: device.Key);
                             int treeOffset = format == "3DXML" && data.Count > 0
                                 ? package.AppendResourceTree(data[0].Hierarchy, data[0].Hierarchy[0].Name,
                                     data[0].Path, data[0].PathKeys, isJt: false)
@@ -375,6 +554,8 @@ namespace TxTools.ExportByColor
                             if (merged != null || !submitted) progress.Completed++;
                             progress.Report(onProgress, submitted ? "编码/写入" : "无有效三角面，已跳过", name);
                         }
+                        catch (SceneChangedException) { throw; }
+                        catch (AppearanceGeometrySource.RestoreException) { throw; }
                         catch (Exception ex) when (!cancellation.IsCancellationRequested)
                         {
                             failed++;
@@ -417,8 +598,9 @@ namespace TxTools.ExportByColor
                     progress.Report(onProgress, failed == 0 ? "导出完成" : "导出结束，存在失败", null);
                     SafeComplete(onComplete, ok > 0 && failed == 0, ok + (format == "3DXML" ? " 个零件表示完成，" : " 个设备完成，") + failed + " 个失败。文件: " + output + (format == "CGR" ? "；CATIA 添加调用已返回，显示仍需验证。" : ""));
                 }
-                catch (Exception) when (cancellation.IsCancellationRequested)
+                catch (Exception ex) when (cancellation.IsCancellationRequested && !(ex is AppearanceGeometrySource.RestoreException))
                 {
+                    progress.Trace("已取消");
                     SafeComplete(onComplete, false, "导出已取消");
                 }
                 catch (Exception ex)
@@ -428,6 +610,7 @@ namespace TxTools.ExportByColor
                     SafeLog(onLog, "[详细错误] " + ex.ToString());
                     if (merged != null) { try { SafeLog(onLog, "[恢复缓存] " + merged.PreserveForRecovery()); } catch (Exception recoveryError) { SafeLog(onLog, "[恢复缓存] " + recoveryError.Message); } }
                     if (workDir != null) { try { SysFile.WriteAllText(Path.Combine(workDir, "export-error.txt"), ex.ToString(), Encoding.UTF8); } catch { } }
+                    progress.Trace("导出中止", ex.GetType().Name);
                     SafeComplete(onComplete, false, ex.Message + "；详细错误及恢复缓存: " + workDir);
                 }
                 finally
@@ -463,28 +646,29 @@ namespace TxTools.ExportByColor
                 if (result.Error != null) throw result.Error;
                 if (format == "CGR")
                 {
+                    progress.Trace("CATIA 定位目录", result.Device.Name);
                     Products current = _productDoc.Product.Products;
-                    foreach (string segment in result.Device.Path)
+                    for (int i = 0; i < result.Device.Path.Count; i++)
                     {
                         cancellation.ThrowIfCancellationRequested();
-                        string partName = SafeFileName(segment);
-                        int child = FindChildIndex(current, partName);
-                        if (child <= 0)
-                        {
-                            string unique = GetUniqueChildName(current, partName);
-                            cancellation.ThrowIfCancellationRequested();
-                            Product node = current.AddNewProduct("");
-                            node.set_PartNumber(unique);
-                            child = current.Count;
-                        }
-                        current = current.Item(child).Products;
+                        string segment = result.Device.Path[i];
+                        string key = result.Device.PathKeys[i];
+                        string parentKey = i == 0 ? "" : result.Device.PathKeys[i - 1];
+                        current = GetCatiaFolder(current, parentKey, key, segment).Products;
                     }
+                    if (result.Device.Path.Count > 0)
+                        SafeLog(onLog, "[CATIA 目录] " + result.Device.Name + " → " + string.Join("/", result.Device.Path));
                     int before = current.Count;
                     string deviceName = GetUniqueChildName(current, SafeFileName(result.Device.Name));
                     cancellation.ThrowIfCancellationRequested();
+                    progress.Trace("CATIA 插入 CGR", result.Device.Name);
                     current.AddComponentsFromFiles(new object[] { result.Path }, "All");
+                    progress.Trace("CATIA 插入已返回", result.Device.Name);
                     cancellation.ThrowIfCancellationRequested();
                     if (current.Count != before + 1) throw new InvalidOperationException("CATIA 未添加预期的单个 CGR 组件");
+                    var parentKeys = result.Device.PathKeys;
+                    string ownerKey = parentKeys == null || parentKeys.Count == 0 ? "" : parentKeys[parentKeys.Count - 1];
+                    claimedFolders.Add((ownerKey, before + 1)); // A CGR leaf cannot own a later folder's children.
                     current.Item(before + 1).set_PartNumber(deviceName);
                 }
                 else if (format == "3DXML")
@@ -527,13 +711,13 @@ namespace TxTools.ExportByColor
             string path = Path.Combine(tmpDir, name + ".cgr");
             if (!cancellation.CanBeCanceled)
             {
-                PsCgrPipeline.BuildFile(groups, path, backend, reconstructCylinders, onLog);
+                PsCgrPipeline.BuildSnapshot(groups, path, backend, reconstructCylinders, onLog, cancellation, releaseTriangles: true);
                 return path;
             }
             string staged = path + ".pending";
             try
             {
-                PsCgrPipeline.BuildFile(groups, staged, backend, reconstructCylinders, onLog, cancellation);
+                PsCgrPipeline.BuildSnapshot(groups, staged, backend, reconstructCylinders, onLog, cancellation, releaseTriangles: true);
                 cancellation.ThrowIfCancellationRequested();
                 SysFile.Move(staged, path);
                 foreach (string suffix in new[] { ".holes.csv", ".cylinders.csv", ".cylinders.log" })
@@ -583,26 +767,52 @@ namespace TxTools.ExportByColor
             return generated;
         }
 
+        // Only detached identity and hierarchy cross the asynchronous JT boundary.
+        private sealed class JtResource
+        {
+            internal string Id;
+            internal bool Appearance;
+            internal DeviceData Data;
+        }
+
+        private static List<JtResource> SnapshotJtResources(ExportScene scene, List<ITxObject> picked,
+            bool includePsParents, Action<string> onLog, CancellationToken cancellation, bool allVisible)
+        {
+            scene.Ensure();
+            if (includePsParents) scene.CaptureFolders(onLog, cancellation);
+            if (allVisible) picked = SelectVisible(TxApplication.ActiveDocument.PhysicalRoot, scene.Folders, onLog, cancellation);
+            if (FindOpenJtModelingResources(picked).Count != 0)
+                throw new InvalidOperationException("选中的资源仍处于建模状态。请先点击「结束建模」，再开始 JT 导出。");
+            var result = new List<JtResource>();
+            foreach (var item in ExpandJtPicked(picked, onLog, cancellation, scene.Folders))
+            {
+                cancellation.ThrowIfCancellationRequested();
+                if (!item.IsValid() || string.IsNullOrEmpty(item.Id))
+                    throw new InvalidOperationException("JT 资源缺少有效标识，请重新选择");
+                var data = new DeviceData { Name = item.Name, PathKeys = new List<string>() };
+                if (includePsParents) data.Path = GetTreePath(item, onLog, data.PathKeys, scene.Folders);
+                result.Add(new JtResource { Id = item.Id, Appearance = AppearanceGeometrySource.IsAppearance(item), Data = data });
+            }
+            scene.Ensure();
+            return result;
+        }
+
         private sealed class PendingJtConversion
         {
             internal EncodedDevice Result;
             internal Task<EncodedDevice> Task;
             internal List<string> Logs;
-            internal ITxObject NativeFallback;
+            internal JtResource NativeFallback;
         }
 
-        private PendingJtConversion StartNativeJtConversion(ITxObject device, string name, string directory,
+        private PendingJtConversion StartNativeJtConversion(ExportScene scene, JtResource resource, string name, string directory,
             CgrBackend backend, bool reconstruct, TxTransformation originInverse, Action<string> onLog,
-            CancellationToken cancellation, bool includePsParents)
+            CancellationToken cancellation)
         {
-            var snapshot = new DeviceData { Name = name };
-            foreach (var data in CollectDeviceGroups(new List<ITxObject> { device }, null, onLog, true,
-                originInverseOverride: originInverse, cancellation: cancellation, preferPrimitiveColors: true,
-                includePsParents: includePsParents))
-            {
-                snapshot.Path = data.Path;
+            var snapshot = new DeviceData { Name = resource.Data.Name, Path = resource.Data.Path, PathKeys = resource.Data.PathKeys };
+            foreach (var data in CollectDeviceGroups(null, null, onLog, true, originInverseOverride: originInverse,
+                cancellation: cancellation, preferPrimitiveColors: true, scene: scene, jtId: resource.Id))
                 snapshot.Colors.AddRange(data.Colors);
-            }
             var result = new EncodedDevice { Device = snapshot, ExportName = name };
             var logs = new List<string>();
             var task = Task.Run(() =>
@@ -664,20 +874,16 @@ namespace TxTools.ExportByColor
 
         internal void RunJtToThreeDXmlAsync(List<ITxObject> picked, string output,
             bool reconstructCylinders, TxTransformation originLocation, Action<string> onLog,
-            Action<ExportProgressInfo> onProgress, Action<bool, string> onComplete, CancellationToken cancellation, bool includePsParents)
+            Action<ExportProgressInfo> onProgress, Action<bool, string> onComplete, CancellationToken cancellation, bool includePsParents, bool allVisible = false)
         {
+            var scene = OnPs(() => new ExportScene());
             var originInverse = originLocation == null ? null : new TxTransformation(originLocation).Inverse;
             Task.Run(() =>
             {
                 string workDir = null;
                 try
                 {
-                    var devices = OnPsJt(() =>
-                    {
-                        if (FindOpenJtModelingResources(picked).Count != 0)
-                            throw new InvalidOperationException("选中的资源仍处于建模状态。请先点击「结束建模」，再开始 JT 导出。");
-                        return ExpandJtPicked(picked, onLog, cancellation);
-                    }, cancellation);
+                    var devices = OnPsJt(() => SnapshotJtResources(scene, picked, includePsParents, onLog, cancellation, allVisible), cancellation);
                     if (devices.Count == 0) throw new InvalidOperationException("没有可转换的资源");
 
                     string decoder = null;
@@ -688,30 +894,19 @@ namespace TxTools.ExportByColor
                         foreach (var device in devices)
                         {
                             cancellation.ThrowIfCancellationRequested();
-                            string name = OnPsJt(() => device.Name, cancellation);
+                            string name = device.Data.Name;
                             int before = package.PartCount;
                             try
                             {
-                                (List<string> Path, List<string> Keys) paths = default;
-                                if (includePsParents) paths = OnPsJt(() =>
-                                {
-                                    var keys = new List<string>();
-                                    var path = GetTreePath(device, onLog, keys);
-                                    return (Path: path, Keys: keys);
-                                }, cancellation);
+                                var paths = device.Data;
                                 progress.Report(onProgress, "解析资源 JT 路径", name);
-                                bool appearance = OnPsJt(() => AppearanceGeometrySource.IsAppearance(device), cancellation);
+                                bool appearance = device.Appearance;
                                 JtThreeDXmlExport.DecodedAssembly assembly = null;
                                 if (!appearance)
                                 {
                                     try
                                     {
-                                        var source = OnPsJt(() =>
-                                        {
-                                            if (IsOpenForModeling(device))
-                                                throw new InvalidOperationException("资源仍处于建模状态，请先结束建模。");
-                                            return ReadJtSource(device, originInverse);
-                                        }, cancellation);
+                                        var source = OnPsJt(() => ReadJtSource(scene.ResolveJt(device.Id), originInverse), cancellation);
                                         SafeLog(onLog, "[JT] " + name + " ← " + source.Path + "（" + source.Trace + "）");
                                         decoder = decoder ?? JtCgrProcessBridge.ResolveDecoder(typeof(ExportByColorService).Assembly,
                                             requireCgrWorker: false);
@@ -729,19 +924,19 @@ namespace TxTools.ExportByColor
                                 progress.Report(onProgress, "编码 3DXML 线面", name);
                                 if (assembly != null)
                                 {
-                                    int offset = package.AppendResourceTree(assembly.Products, name, paths.Path, paths.Keys, isJt: true);
+                                    int offset = package.AppendResourceTree(assembly.Products, name, paths.Path, paths.PathKeys, isJt: true);
                                     JtThreeDXmlExport.AppendGeometry(package, assembly, offset, reconstructCylinders,
                                         message => DetailLog(onLog, "[" + name + "] " + message), cancellation);
                                 }
                                 else
                                 {
                                     workDir = workDir ?? TxToolsTemp.SessionDirectory("ExportByColor", "JT-3DXML");
-                                    var data = CollectDeviceGroups(new List<ITxObject> { device }, null, onLog, true,
-                                        originInverseOverride: originInverse, cancellation: cancellation,
-                                        preferPrimitiveColors: true, preserveHierarchy: true, includePsParents: false);
+                                    var data = CollectDeviceGroups(null, null, onLog, true,
+                                        originInverseOverride: originInverse, cancellation: cancellation, preferPrimitiveColors: true,
+                                        preserveHierarchy: true, scene: scene, jtId: device.Id);
                                     if (data.Count > 0)
                                     {
-                                        int offset = package.AppendResourceTree(data[0].Hierarchy, name, paths.Path, paths.Keys, isJt: false);
+                                        int offset = package.AppendResourceTree(data[0].Hierarchy, name, paths.Path, paths.PathKeys, isJt: false);
                                         foreach (var part in data)
                                         {
                                             var ticket = package.PrepareProductPart(offset + part.ProductIndex);
@@ -761,6 +956,8 @@ namespace TxTools.ExportByColor
                                 if (before == package.PartCount) throw new InvalidDataException("资源没有可导出的几何表示");
                                 SafeLog(onLog, "[完成] " + name + "：" + (package.PartCount - before) + " 个零件表示");
                             }
+                            catch (SceneChangedException) { throw; }
+                            catch (AppearanceGeometrySource.RestoreException) { throw; }
                             catch (Exception ex) when (!cancellation.IsCancellationRequested)
                             {
                                 failed++;
@@ -774,11 +971,12 @@ namespace TxTools.ExportByColor
                         }
                         if (failed != 0)
                             throw new InvalidOperationException(failed + " 个资源导出失败，未生成不完整的 3DXML。请查看日志。");
+                        OnPsJt(scene.CheckActive, cancellation);
                         package.Complete();
                         SafeComplete(onComplete, true, package.PartCount + " 个零件表示 → " + package.OutputPath);
                     }
                 }
-                catch (Exception) when (cancellation.IsCancellationRequested) { SafeComplete(onComplete, false, "导出已取消"); }
+                catch (Exception ex) when (cancellation.IsCancellationRequested && !(ex is AppearanceGeometrySource.RestoreException)) { SafeComplete(onComplete, false, "导出已取消"); }
                 catch (Exception ex) { SafeComplete(onComplete, false, ex.Message); }
                 finally
                 {
@@ -813,28 +1011,27 @@ namespace TxTools.ExportByColor
 
         internal void RunJtToCgrAsync(List<ITxObject> picked, Action<string> onLog,
             Action<ExportProgressInfo> onProgress, Action<bool, string> onComplete,
-            CgrBackend backend, bool reconstructRoundHoles, TxTransformation originLocation, CancellationToken cancellation, bool includePsParents)
+            CgrBackend backend, bool reconstructRoundHoles, TxTransformation originLocation, CancellationToken cancellation, bool includePsParents, bool allVisible = false)
         {
+            var scene = OnPs(() => new ExportScene());
             var selectedOriginInverse = originLocation == null ? null : new TxTransformation(originLocation).Inverse;
             var thread = new Thread(() =>
             {
                 int ok = 0, failed = 0;
                 var pending = new List<PendingJtConversion>();
-                string workDir = Path.Combine(Path.GetTempPath(),
-                    "TxTools_JT_CGR_" + DateTime.Now.ToString("yyyyMMdd_HHmmss") + "_" +
-                    Guid.NewGuid().ToString("N").Substring(0, 8));
+                string workDir = null;
+                var progress = new ExportProgressState(0);
                 try
                 {
                     cancellation.ThrowIfCancellationRequested();
-                    var devices = OnPsJt(() =>
-                    {
-                        cancellation.ThrowIfCancellationRequested();
-                        if (FindOpenJtModelingResources(picked).Count != 0)
-                            throw new InvalidOperationException("选中的资源仍处于建模状态。请先点击「结束建模」，再开始 JT 导出。");
-                        return ExpandJtPicked(picked, onLog, cancellation);
-                    }, cancellation);
+                    progress.StartTrace("JT → CGR", allVisible, includePsParents, onLog);
+                    progress.Trace("读取设备和目录");
+                    workDir = Path.Combine(Path.GetTempPath(), "TxTools_JT_CGR_" + Guid.NewGuid().ToString("N"));
+                    var devices = OnPsJt(() => SnapshotJtResources(scene, picked, includePsParents, onLog, cancellation, allVisible), cancellation);
+                    progress.Total = devices.Count;
+                    progress.Trace("准备输出");
                     if (devices.Count == 0) throw new InvalidOperationException("没有可转换的设备");
-                    string decoder = OnPsJt(() => devices.Exists(device => !AppearanceGeometrySource.IsAppearance(device)), cancellation)
+                    string decoder = devices.Exists(device => !device.Appearance)
                         ? JtCgrProcessBridge.ResolveDecoder(typeof(ExportByColorService).Assembly)
                         : null;
                     string error;
@@ -843,7 +1040,6 @@ namespace TxTools.ExportByColor
                     cancellation.ThrowIfCancellationRequested();
                     EnsureProductDocument(onLog);
                     Directory.CreateDirectory(workDir);
-                    var progress = new ExportProgressState(devices.Count);
                     int workers = JtDirectBridge.ConversionWorkers;
                     if (decoder != null) SafeLog(onLog, "[JT] 解码器：" + decoder);
                     progress.Report(onProgress, "JT 准备", null);
@@ -863,19 +1059,19 @@ namespace TxTools.ExportByColor
                                 var directError = result.Error;
                                 try
                                 {
-                                    if (OnPsJt(() => IsOpenForModeling(item.NativeFallback), cancellation))
-                                        throw new InvalidOperationException("资源仍处于建模状态，请先结束建模。");
                                     SafeLog(onLog, "[JT 兼容回退] " + result.ExportName + "："
                                         + directError.Message + "；尝试使用 PS 原生三角网格。");
                                     progress.Report(onProgress, "读取 PS 原生网格", result.ExportName);
-                                    var fallback = StartNativeJtConversion(item.NativeFallback, result.ExportName, workDir,
-                                        backend, reconstructRoundHoles, selectedOriginInverse, onLog, cancellation, includePsParents);
+                                    var fallback = StartNativeJtConversion(scene, item.NativeFallback, result.ExportName, workDir,
+                                        backend, reconstructRoundHoles, selectedOriginInverse, onLog, cancellation);
                                     var native = WaitForEncoding(fallback.Task, cancellation);
                                     foreach (string message in fallback.Logs) DetailLog(onLog, "[" + native.ExportName + "] " + message);
                                     if (native.Error != null) throw native.Error;
                                     result = native;
                                     SafeLog(onLog, "[JT 兼容回退] " + result.ExportName + "：已生成 PS 原生网格 CGR。");
                                 }
+                                catch (SceneChangedException) { throw; }
+                                catch (AppearanceGeometrySource.RestoreException) { throw; }
                                 catch (Exception ex) when (!cancellation.IsCancellationRequested)
                                 {
                                     result.Error = new InvalidOperationException("JT 直读失败：" + directError.Message
@@ -886,8 +1082,11 @@ namespace TxTools.ExportByColor
                             {
                                 SafeLog(onLog, "[圆柱 CGR] 内孔="+result.CylinderCounts[0]+"，外圆柱="+result.CylinderCounts[1]+"；圆柱壁与圆形端边已直接编码到单个 CGR；其余保留源网格");
                             }
+                            if (result.Error == null) OnPsJt(scene.CheckActive, cancellation);
                             FinishExport(result, "CGR", null, onLog, progress, onProgress, ref ok, ref failed, cancellation);
                         }
+                        catch (SceneChangedException) { throw; }
+                        catch (AppearanceGeometrySource.RestoreException) { throw; }
                         catch (Exception ex) when (!cancellation.IsCancellationRequested)
                         {
                             failed++; progress.Completed++; progress.Failed++;
@@ -908,44 +1107,29 @@ namespace TxTools.ExportByColor
                             // Appearances have no independent JT storage. Reading OriginPart's
                             // file would lose the appearance instance's current pose and colors.
                             // Collect on PS, then send only detached triangles to the encoder.
-                            bool appearance = OnPsJt(() =>
+                            name = names.Next(device.Data.Name);
+                            progress.Trace("JT 读取资源", name);
+                            if (device.Appearance)
                             {
-                                if (IsOpenForModeling(device))
-                                    throw new InvalidOperationException("资源仍处于建模状态。请先结束建模，再导出 JT。");
-                                return AppearanceGeometrySource.IsAppearance(device);
-                            }, cancellation);
-                            if (appearance)
-                            {
-                                name = names.Next(OnPsJt(() => device.Name, cancellation));
                                 progress.Report(onProgress, "外观三角面采集", name);
                                 SafeLog(onLog, "[外观→CGR] " + name + "：按需临时显示关联零件，读取三角面和设计色，再映射到外观世界位置");
-                                pending.Add(StartNativeJtConversion(device, name, workDir, backend, reconstructRoundHoles,
-                                    selectedOriginInverse, onLog, cancellation, includePsParents));
+                                pending.Add(StartNativeJtConversion(scene, device, name, workDir, backend, reconstructRoundHoles,
+                                    selectedOriginInverse, onLog, cancellation));
                                 progress.Collected++;
                                 progress.Report(onProgress, "外观 CGR 编码", name);
                                 continue;
                             }
-                            string jtPath = null, trace = null;
-                            double[] placement = null;
-                            name = names.Next(OnPsJt(() => device.Name, cancellation));
-                            var result = new EncodedDevice { ExportName = name, Path = Path.Combine(workDir, name + ".cgr") };
+                            var result = new EncodedDevice { Device = device.Data, ExportName = name, Path = Path.Combine(workDir, name + ".cgr") };
                             var logs = new List<string>();
                             Task<EncodedDevice> task;
                             try
                             {
-                                result.Device = OnPsJt(() =>
-                                {
-                                    if (IsOpenForModeling(device))
-                                        throw new InvalidOperationException("资源仍处于建模状态，请先结束建模。");
-                                    (jtPath, trace, placement) = ReadJtSource(device, selectedOriginInverse);
-                                    var data = new DeviceData { Name = name };
-                                    if (includePsParents) data.Path = GetTreePath(device, onLog);
-                                    return data;
-                                }, cancellation);
-                                result.SourcePath = jtPath;
-                                SafeLog(onLog, "[JT] " + name + " ← " + jtPath + "（" + trace + "）");
-                                task = StartJtConversion(result, workDir, decoder, placement, logs, backend, reconstructRoundHoles, cancellation);
+                                var source = OnPsJt(() => ReadJtSource(scene.ResolveJt(device.Id), selectedOriginInverse), cancellation);
+                                result.SourcePath = source.Path;
+                                SafeLog(onLog, "[JT] " + name + " ← " + source.Path + "（" + source.Trace + "）");
+                                task = StartJtConversion(result, workDir, decoder, source.Placement, logs, backend, reconstructRoundHoles, cancellation);
                             }
+                            catch (SceneChangedException) { throw; }
                             catch (Exception ex) when (!cancellation.IsCancellationRequested)
                             {
                                 result.Error = ex;
@@ -955,6 +1139,8 @@ namespace TxTools.ExportByColor
                             progress.Collected++;
                             progress.Report(onProgress, "JT 并行转码", name);
                         }
+                        catch (SceneChangedException) { throw; }
+                        catch (AppearanceGeometrySource.RestoreException) { throw; }
                         catch (Exception ex) when (!cancellation.IsCancellationRequested)
                         {
                             failed++; progress.Collected++; progress.Completed++; progress.Failed++;
@@ -969,8 +1155,9 @@ namespace TxTools.ExportByColor
                     SafeComplete(onComplete, ok > 0 && failed == 0,
                         ok + " 个资源已转换并插入 CATIA，" + failed + " 个失败；CGR 保留在 " + workDir);
                 }
-                catch (Exception) when (cancellation.IsCancellationRequested)
+                catch (Exception ex) when (cancellation.IsCancellationRequested && !(ex is AppearanceGeometrySource.RestoreException))
                 {
+                    progress.Trace("已取消");
                     SafeComplete(onComplete, false, "导出已取消");
                 }
                 catch (Exception ex)
@@ -981,6 +1168,7 @@ namespace TxTools.ExportByColor
                     foreach (var item in pending)
                         item.Task.ContinueWith(t => { if (t.IsFaulted) { var observed = t.Exception; }
                             SafeLog(onLog, "[JT 后台任务已结束] " + item.Result.ExportName); }, TaskScheduler.Default);
+                    progress.Trace("导出中止", ex.GetType().Name);
                     SafeLog(onLog, "[JT→CGR 详细错误] " + ex);
                     SafeComplete(onComplete, false, ex.Message + "；恢复目录: " + workDir);
                 }
@@ -1049,12 +1237,14 @@ namespace TxTools.ExportByColor
             var filter = new TxTypeFilter(typeof(ITxComponent));
             void Check(ITxObject candidate)
             {
+                if (candidate == null || !candidate.IsValid()) throw new InvalidOperationException("所选资源已失效，请重新选择");
                 if (candidate is ITxComponent && seenComponents.Add(ObjKey(candidate)) && IsOpenForModeling(candidate))
                     opened.Add(candidate);
             }
             foreach (var root in picked)
             {
-                if (root == null || !seenRoots.Add(ObjKey(root))) continue;
+                if (root == null || !root.IsValid()) throw new InvalidOperationException("所选资源已失效，请重新选择");
+                if (!seenRoots.Add(ObjKey(root))) continue;
                 Check(root);
                 if (root is ITxObjectCollection collection && !AppearanceGeometrySource.IsAppearance(root))
                     foreach (ITxObject descendant in collection.GetAllDescendants(filter))
@@ -1068,9 +1258,12 @@ namespace TxTools.ExportByColor
             // Use the native multi-selection command: PS owns library paths, save dialogs and reference preservation.
             const string nativeId = "{4BF568FB-D075-11D2-A454-00104B17FE93}";
             const string teamcenterId = "DnProcessSimulateCommands.CCoTcEndModelingCmd";
+            var scene = new ExportScene();
             var document = TxApplication.ActiveDocument;
             var selection = TxApplication.ActiveSelection;
-            var previous = selection.GetItems();
+            var previous = new List<string>();
+            foreach (ITxObject item in selection.GetItems())
+                if (item != null && item.IsValid() && !string.IsNullOrEmpty(item.Id)) previous.Add(item.Id);
             var targets = new TxObjectList();
             var targetIds = new List<string>();
             foreach (var resource in opened)
@@ -1111,14 +1304,14 @@ namespace TxTools.ExportByColor
 
                 // Some native commands return as soon as their dialog opens. Keep only the targets selected while it is pending.
                 restoreSelection = false;
-                if (!ReferenceEquals(document, TxApplication.ActiveDocument))
-                    throw new InvalidOperationException("PS 活动工程已切换，无法确认结束建模结果。");
+                scene.Ensure();
                 int remaining = 0;
                 int unavailable = 0;
                 foreach (string id in targetIds)
                 {
-                    if (!document.DoesObjectExist(id)) unavailable++;
-                    else if (IsOpenForModeling(document.GetObjectById(id))) remaining++;
+                    var current = document.DoesObjectExist(id) ? scene.Lookup(id) : null;
+                    if (current == null || !current.IsValid() || current.Id != id) unavailable++;
+                    else if (IsOpenForModeling(current)) remaining++;
                 }
                 restoreSelection = remaining == 0;
                 if (remaining > 0)
@@ -1130,17 +1323,29 @@ namespace TxTools.ExportByColor
             }
             finally
             {
-                if (restoreSelection && ReferenceEquals(document, TxApplication.ActiveDocument))
+                if (restoreSelection)
                 {
-                    try { selection.SetItems(previous); }
+                    try
+                    {
+                        scene.Ensure();
+                        var valid = new TxObjectList();
+                        foreach (var id in previous)
+                        {
+                            if (!document.DoesObjectExist(id)) continue;
+                            var current = scene.Lookup(id);
+                            if (current != null && current.IsValid() && current.Id == id) valid.Add(current);
+                        }
+                        scene.Ensure();
+                        TxApplication.ActiveSelection.SetItems(valid);
+                    }
                     catch (Exception ex) { SafeLog(onLog, "[PS] 恢复场景选择失败：" + ex.Message); }
                 }
             }
         }
 
-        private static List<ITxObject> ExpandJtPicked(IEnumerable<ITxObject> picked, Action<string> onLog, CancellationToken cancellation)
+        private static List<ITxObject> ExpandJtPicked(IEnumerable<ITxObject> picked, Action<string> onLog, CancellationToken cancellation, FolderIndex folders)
         {
-            var resources = JtBatchSafety.Expand(picked, ObjKey, IsJtContainer, obj => {
+            var resources = JtBatchSafety.Expand(picked, AppearanceGeometrySource.Key, IsJtContainer, obj => {
                 if (AppearanceGeometrySource.IsAppearance(obj)) return true;
                 string path, trace;
                 if (!JtResourceResolver.TryResolve(obj, out path, out trace)) return false;
@@ -1148,7 +1353,12 @@ namespace TxTools.ExportByColor
                     return true;
                 try { return SysFile.Exists(JtDirectBridge.ResolveFile(path)); }
                 catch { return false; }
-            }, obj => EnumerateJtKids(obj, onLog), (obj, ex) => SafeLog(onLog, "[JT 子项读取失败] " + ObjKey(obj) + ": " + ex.Message), cancellation);
+            }, obj =>
+            {
+                var kids = EnumerateJtKids(obj, onLog);
+                if (folders != null) foreach (var child in kids) folders.Record(obj, child);
+                return kids;
+            }, (obj, ex) => SafeLog(onLog, "[JT 子项读取失败] " + ObjKey(obj) + ": " + ex.Message), cancellation);
             SafeLog(onLog, "[JT 资源展开] EquipmentPrototype/无 JT 容器展开后=" + resources.Count + " 个；每个子项使用自身绝对放置");
             return resources;
         }
@@ -1223,69 +1433,52 @@ namespace TxTools.ExportByColor
         }
 
         private static List<ITxObject> ExpandPicked(ITxObject obj, Action<string> onLog)
+            => ExpandWithFolders(obj, onLog, null);
+
+        private static List<ITxObject> ExpandWithFolders(ITxObject obj, Action<string> onLog, FolderIndex folders)
         {
             var list = new List<ITxObject>();
-            if (obj == null) return list;
-            if (!IsDeviceLike(obj)) return list;
-
-            // 根对象：只递归展开子级，自身不导出
-            if (obj is TxPhysicalRoot)
+            var expanded = new Dictionary<string, bool>();
+            bool Visit(ITxObject item)
             {
-                foreach (var kid in EnumerateKids(obj))
-                    list.AddRange(ExpandPicked(kid, onLog));
-                return list;
-            }
-
-            // Appearance devices are also collections, but their child parts
-            // belong to this placed instance and must remain one export unit.
-            if (AppearanceGeometrySource.IsAppearance(obj))
-            {
-                list.Add(obj);
-                return list;
-            }
-
-            // 叶子设备：实现 ITxStorable → 直接加入，不再当容器展开
-            if (obj is ITxStorable)
-            {
-                list.Add(obj);
-                return list;
-            }
-
-            // 纯容器（无 ITxStorable 的 ITxObjectCollection）→ 递归展开子级
-            var coll = obj as ITxObjectCollection;
-            if (coll != null)
-            {
-                foreach (var kid in EnumerateKids(obj))
-                    list.AddRange(ExpandPicked(kid, onLog));
-                if (list.Count > 0)
+                System.Runtime.CompilerServices.RuntimeHelpers.EnsureSufficientExecutionStack();
+                if (item == null || !IsDeviceLike(item)) return false;
+                string key = AppearanceGeometrySource.Key(item);
+                if (expanded.TryGetValue(key, out bool hasUnits)) return hasUnits;
+                expanded.Add(key, false);
+                bool root = item is TxPhysicalRoot;
+                if (!root && (AppearanceGeometrySource.IsAppearance(item) || item is ITxStorable ||
+                    !(item is ITxObjectCollection)))
                 {
-                    SafeLog(onLog, "  组合展开: " + obj.Name + " → " + list.Count + " 个单元");
-                    return list;
+                    list.Add(item);
+                    expanded[key] = true;
+                    return true;
                 }
 
-                // 容器无子设备但自身含几何 → 整体导出（静态资源）
-                if (HasGeometry(obj))
+                int before = list.Count;
+                foreach (var child in EnumerateKids(item))
                 {
-                    list.Add(obj);
-                    SafeLog(onLog, "  静态资源整体导出: " + obj.Name);
+                    folders?.Record(item, child);
+                    hasUnits |= Visit(child);
                 }
-                else
+                if (!root && list.Count > before)
+                    SafeLog(onLog, "  组合展开: " + item.Name + " → " + (list.Count - before) + " 个单元");
+                else if (!root && !hasUnits && HasGeometry(item))
                 {
-                    SafeLog(onLog, "  skip(无几何): " + obj.Name);
+                    list.Add(item);
+                    hasUnits = true;
+                    SafeLog(onLog, "  静态资源整体导出: " + item.Name);
                 }
-                return list;
+                expanded[key] = hasUnits;
+                return hasUnits;
             }
-
-            // 其他非容器非几何 → 直接加入
-            list.Add(obj);
+            Visit(obj);
             return list;
         }
 
         /// <summary>
         /// 枚举对象的设备类直接子级（多路径兜底）。
-        /// 路径1：IEnumerable 枚举直接子级；
-        /// 路径2：GetAllDescendants(TxNoTypeFilter) 全后代（某些集合不实现 IEnumerable 时兜底，
-        ///        例如只有 ITxObjectCollection 的容器）。用 IsDeviceLike 过滤，仅收设备类。
+        /// 优先枚举直接子级，不支持时再回退到全部后代。
         /// </summary>
         private static List<ITxObject> EnumerateKids(ITxObject obj)
         {
@@ -1309,7 +1502,17 @@ namespace TxTools.ExportByColor
             }
             catch { }
 
-            // 路径2：GetAllDescendants 全后代兜底（防中间层容器不实现 IEnumerable 断链）
+            if (kids.Count == 0)
+            {
+                try
+                {
+                    var direct = coll.GetDirectDescendants(new TxNoTypeFilter());
+                    if (direct != null)
+                        foreach (ITxObject child in direct)
+                            if (child != null && IsDeviceLike(child)) kids.Add(child);
+                }
+                catch { }
+            }
             if (kids.Count == 0)
             {
                 try
@@ -1358,51 +1561,105 @@ namespace TxTools.ExportByColor
             return "ref:" + System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(o);
         }
 
-        /// <summary>
-        /// 沿父容器链向上收集设备所在目录树路径（父级容器名数组，根级容器止步）。
-        /// 用于在 CATIA 中按 PS 目录树归类导入的资源。
-        /// 需在 PS 主线程调用。
-        ///
-        /// 关键：ITxObject 没有 Parent 属性（v6.5 文档确认），正确取父是
-        ///   o.Collection（返回 ITxObjectCollection，即父容器）；多属性兜底
-        ///   OwningObject/Owner/Container 兼容不同 SDK 版本。
-        /// </summary>
-        private static List<string> GetTreePath(ITxObject dev, Action<string> onLog, List<string> pathKeys = null)
+        // Object-tree folders are logical containers. Their children can have
+        // PhysicalRoot as Collection, so capture the folder edges before any Reload.
+        private sealed class FolderIndex
         {
-            var path = new List<string>();
-            if (dev == null) return path;
-            try
+            private readonly Dictionary<string, (string Key, string Name)> parents =
+                new Dictionary<string, (string, string)>(StringComparer.Ordinal);
+            private readonly HashSet<string> visited = new HashSet<string>(StringComparer.Ordinal);
+
+            internal void Index(ITxFolder main, Action<string> log, CancellationToken cancellation)
             {
-                object cur = dev;
-                var guard = new HashSet<string>();
-                while (cur != null)
+                // Only enter user folders. Do not walk all model resources and
+                // their internal groups a second time to discover folder edges.
+                var roots = main.GetDirectDescendants(new TxTypeFilter(typeof(TxFolder)));
+                if (roots == null) return;
+                var pending = new Stack<ITxFolder>();
+                foreach (ITxObject root in roots)
+                    if (root is ITxFolder folderRoot && !(root is ITxMainFolder)) pending.Push(folderRoot);
+                while (pending.Count != 0)
                 {
-                    ITxObject curObj = cur as ITxObject;
-                    if (curObj == null) break;
-                    string key = ObjKey(curObj);
-                    if (!guard.Add(key)) break;               // 防环
-                    object parent = GetParentObject(curObj);
-                    if (parent == null) break;
-                    ITxObject pObj = parent as ITxObject;
-                    if (pObj == null) break;
-                    string pName = null;
-                    try { pName = pObj.Name; } catch { }
-                    if (string.IsNullOrEmpty(pName)) break;
-                    // 根级容器止步（PhysicalRoot/ResourceRoot/ComponentRoot 等顶层）
-                    string pType = null;
-                    try { pType = pObj.GetType().Name; } catch { }
-                    if (pType != null &&
-                        (pType.IndexOf("Root", StringComparison.OrdinalIgnoreCase) >= 0
-                         || pName == "PhysicalRoot" || pName == "ResourceRoot" || pName == "ComponentRoot"))
-                        break;
-                    path.Insert(0, pName);
-                    pathKeys?.Insert(0, ObjKey(pObj));
-                    cur = parent;
+                    cancellation.ThrowIfCancellationRequested();
+                    var folder = pending.Pop();
+                    try
+                    {
+                        if (!folder.IsValid()) continue;
+                        var folderKey = ObjKey(folder);
+                        if (!visited.Add(folderKey)) continue;
+                        string name = DirectoryName(folder);
+                        var children = folder.GetDirectDescendants(new TxNoTypeFilter());
+                        if (children == null) continue;
+                        foreach (ITxObject child in children)
+                        {
+                            cancellation.ThrowIfCancellationRequested();
+                            if (child == null || !child.IsValid()) continue;
+                            if (child is ITxFolder nested && !(child is ITxMainFolder)) pending.Push(nested);
+                            Record(folderKey, name, child);
+                        }
+                    }
+                    catch (Exception ex) when (!(ex is OperationCanceledException))
+                    {
+                        SafeLog(log, "[目录树] 文件夹枚举失败：" + ex.Message);
+                    }
                 }
             }
-            catch { }
-            if (path.Count > 0)
-                SafeLog(onLog, "  目录树: " + dev.Name + " → " + string.Join("/", path));
+
+            internal void Record(ITxObject parent, ITxObject child)
+            {
+                if (parent is ITxMainFolder || parent is ITxObjectRoot) return;
+                Record(ObjKey(parent), DirectoryName(parent), child);
+            }
+
+            private void Record(string key, string name, ITxObject child)
+            {
+                var childKey = ObjKey(child);
+                if (!parents.ContainsKey(childKey))
+                    parents.Add(childKey, (key, name));
+            }
+
+            internal void AppendParents(string key, HashSet<string> seen, List<string> names, List<string> keys)
+            {
+                while (parents.TryGetValue(key, out var parent) && seen.Add(parent.Key))
+                {
+                    names.Add(parent.Name);
+                    keys.Add(parent.Key);
+                    key = parent.Key;
+                }
+            }
+        }
+
+        private static string DirectoryName(ITxObject item)
+        {
+            string name = item.Name;
+            return string.IsNullOrWhiteSpace(name) ? "未命名层级" : name.Trim();
+        }
+
+        private static List<string> GetTreePath(ITxObject dev, Action<string> onLog, List<string> pathKeys, FolderIndex folders)
+        {
+            var path = new List<string>();
+            var seen = new HashSet<string>();
+            var current = dev;
+            while (current != null)
+            {
+                string key = AppearanceGeometrySource.Key(current);
+                if (!seen.Add(key)) break;
+                if (!ReferenceEquals(current, dev))
+                {
+                    path.Add(DirectoryName(current));
+                    pathKeys.Add(key);
+                }
+                var parent = GetParentObject(current) as ITxObject;
+                if (parent == null || parent is ITxObjectRoot || parent is ITxMainFolder)
+                {
+                    folders?.AppendParents(key, seen, path, pathKeys);
+                    break;
+                }
+                current = parent;
+            }
+            path.Reverse();
+            pathKeys.Reverse();
+            SafeLog(onLog, "[目录树] " + dev.Name + " → " + (path.Count == 0 ? "装配根节点" : string.Join("/", path)));
             return path;
         }
 
@@ -1458,34 +1715,34 @@ namespace TxTools.ExportByColor
         {
             internal readonly List<(int Parent, string Name)> Nodes = new List<(int, string)>();
             internal readonly Dictionary<string, int> GeometryOwners = new Dictionary<string, int>();
-            internal readonly List<TxLibraryStorage> UnitedStorages = new List<TxLibraryStorage>();
-
-            internal void BeforeReload(ITxObject node, TxLibraryStorage storage)
-            {
-                if (node is ITxComponent component && component.RepresentationType == TxRepresentationType.United)
-                    UnitedStorages.Add(storage);
-            }
         }
 
         private List<DeviceData> CollectDeviceGroups(List<ITxObject> picked, string originName, Action<string> onLog,
             bool expandedAlready = false, Action<DeviceData> streamSink = null, TxTransformation extraInverse = null,
             TxTransformation originInverseOverride = null, CancellationToken cancellation = default,
-            bool preferPrimitiveColors = false, bool preserveHierarchy = false, bool includePsParents = true,
-            bool readFaceMaterials = true)
+            bool preferPrimitiveColors = false, bool preserveHierarchy = false, DeviceData snapshot = null,
+            bool readFaceMaterials = true, ExportScene scene = null, string deviceKey = null, string jtId = null)
         {
             bool readPrimitiveColors = readFaceMaterials || preferPrimitiveColors ||
                 Environment.GetEnvironmentVariable("TXTOOLS_CGR_PRIMITIVE_COLORS") == "1";
             return OnPs(delegate()
             {
                 cancellation.ThrowIfCancellationRequested();
-                // 1) 展开设备（无去重）
+                scene = scene ?? new ExportScene();
+                scene.Ensure();
+                if (SceneUndoScope.HasActiveTransaction)
+                    throw new InvalidOperationException("场景事务进行中，无法重载导出几何");
                 var devices = new List<ITxObject>();
-                foreach (var o in picked)
+                if (jtId != null) devices.Add(scene.ResolveJt(jtId));
+                else if (deviceKey != null) devices.Add(GeometryEntityLoader.Resolve(null, deviceKey, scene.Lookup));
+                else
                 {
-                    var expanded = expandedAlready ? new List<ITxObject> { o } : ExpandPicked(o, onLog);
-                    if (expanded.Count == 0)
-                        SafeLog(onLog, "  skip(无可导出): " + (o != null ? o.Name : "null"));
-                    devices.AddRange(expanded);
+                    foreach (var selected in picked)
+                    {
+                        var o = GeometryEntityLoader.Resolve(selected, null, scene.Lookup);
+                        if (expandedAlready) devices.Add(o);
+                        else devices.AddRange(ExpandPicked(o, onLog));
+                    }
                 }
                 SafeLog(onLog, "[PS] 展开资源数: " + devices.Count);
                 if (devices.Count == 0) return new List<DeviceData>();
@@ -1511,28 +1768,28 @@ namespace TxTools.ExportByColor
                 foreach (var dev in devices)
                 {
                     cancellation.ThrowIfCancellationRequested();
-                    using var appearanceScope = new AppearanceReadScope(message => DetailLog(onLog, message));
-                    var dd = new DeviceData { Name = dev.Name };
-                    if (includePsParents)
+                    scene.Ensure();
+                    var appearanceScope = new AppearanceReadScope(message => DetailLog(onLog, message),
+                        ensureDocument: scene.Ensure, lookup: scene.Lookup);
+                    string deviceName = snapshot?.Name ?? dev.Name;
+                    var dd = new DeviceData { Name = deviceName };
+                    if (snapshot != null)
                     {
-                        dd.PathKeys = preserveHierarchy ? new List<string>() : null;
-                        dd.Path = GetTreePath(dev, onLog, dd.PathKeys);
+                        dd.Path = snapshot.Path;
+                        dd.PathKeys = snapshot.PathKeys;
                     }
                     var structure = preserveHierarchy ? new SceneStructure() : null;
-                    if (structure != null) structure.Nodes.Add((-1, dev.Name));
+                    if (structure != null) structure.Nodes.Add((-1, deviceName));
 
-                    TxLibraryStorage st = null;
                     try
                     {
-                        List<GeometryInstance> geoms = EnumDeviceGeometries(dev, ref st, onLog, appearanceScope, cancellation, structure);
+                        List<GeometryInstance> geoms = EnumDeviceGeometries(dev, onLog, appearanceScope, cancellation, structure);
+                        scene.Ensure();
                         if (geoms == null || geoms.Count == 0)
                         {
-                            // 区分：无几何（对象本身就不含几何） vs 枚举失败（有 StorageObject 但拿不到）
-                            bool hasAny = HasGeometry(dev);
-                            if (hasAny)
-                                SafeLog(onLog, "  " + dev.Name + ": 枚举几何失败(含几何但未解锁)，已跳过");
-                            else
-                                SafeLog(onLog, "  " + dev.Name + ": 无几何，已跳过");
+                            // Reload may have invalidated dev. Do not probe its old
+                            // wrapper again just to refine a diagnostic message.
+                            SafeLog(onLog, "  " + dd.Name + ": 未采集到可读取的几何，已跳过");
                             continue;
                         }
 
@@ -1549,9 +1806,10 @@ namespace TxTools.ExportByColor
                         long nativeTriangles = 0, paletteTriangles = 0;
                         int nativeFallbacks = 0;
                         int surfaceId = 0;
-                        foreach (var instance in geoms)
+                        foreach (var collected in geoms)
                         {
                             cancellation.ThrowIfCancellationRequested();
+                            var instance = collected.Resolve(scene.Lookup);
                             if (parts != null)
                             {
                                 int index = structure.GeometryOwners[instance.InstanceKey];
@@ -1567,9 +1825,9 @@ namespace TxTools.ExportByColor
                             byte r = gray, gg2 = gray, bb2 = gray;
                             try
                             {
-                                DetailLog(onLog, "[几何读取开始] " + dev.Name + "/" + surfaceId + "；" + ObjKey(g) + "；" + g.GetType().Name);
+                                DetailLog(onLog, "[几何读取开始] " + deviceName + "/" + surfaceId + "；" + instance.InstanceKey + "；" + g.GetType().Name);
                                 var a = g.Approximation;
-                                DetailLog(onLog, "[几何读取完成] " + dev.Name + "/" + surfaceId + "；" + ObjKey(g));
+                                DetailLog(onLog, "[几何读取完成] " + deviceName + "/" + surfaceId + "；" + instance.InstanceKey);
                                 var pts = a?.Points;
                                 if (pts == null || pts.Length < 3) continue;
                                 var primitives = a.Primitives;
@@ -1583,7 +1841,7 @@ namespace TxTools.ExportByColor
                                     catch (Exception ex) when (ex is InvalidDataException || ex is EntryPointNotFoundException ||
                                         ex is DllNotFoundException || ex is BadImageFormatException || ex is System.Runtime.InteropServices.SEHException)
                                     {
-                                        DetailLog(onLog, "[逐面颜色回退] " + ObjKey(g) + "；" + ex.Message);
+                                        DetailLog(onLog, "[逐面颜色回退] " + instance.InstanceKey + "；" + ex.Message);
                                     }
                                     if (materials == null) nativeFallbacks++;
                                     else
@@ -1639,7 +1897,7 @@ namespace TxTools.ExportByColor
                                         if (streamSink != null && bufferedTriangles >= streamBatchTriangles)
                                         {
                                             streamSink(dd);
-                                            dd = new DeviceData { Name = dev.Name, Path = dd.Path };
+                                            dd = new DeviceData { Name = deviceName, Path = dd.Path };
                                             colorIndex.Clear();
                                             bufferedTriangles = 0;
                                         }
@@ -1648,21 +1906,20 @@ namespace TxTools.ExportByColor
                             }
                             catch (Exception ex) when (!cancellation.IsCancellationRequested)
                             {
-                                throw new InvalidOperationException("几何读取失败：" + dev.Name + "/" + surfaceId + "；" + ObjKey(g) + "。该设备未通过完整性检查", ex);
+                                throw new InvalidOperationException("几何读取失败：" + deviceName + "/" + surfaceId + "；" + instance.InstanceKey + "。该设备未通过完整性检查", ex);
                             }
                         }
-                        SafeLog(onLog, "[采集] " + dev.Name + "：" + geoms.Count + " 个几何，" + totalTriangles + " 个三角面" +
+                        SafeLog(onLog, "[采集] " + deviceName + "：" + geoms.Count + " 个几何，" + totalTriangles + " 个三角面" +
                             (colorFallbacks == 0 ? "" : "，" + colorFallbacks + " 个使用默认灰色"));
                         if (nativeMaterials)
-                            SafeLog(onLog, "[逐面颜色] " + dev.Name + "：" + nativeTriangles + " 个原生材质三角面，其中 " +
+                            SafeLog(onLog, "[逐面颜色] " + deviceName + "：" + nativeTriangles + " 个原生材质三角面，其中 " +
                                 paletteTriangles + " 个来自面组调色板；SDK 颜色回退 " + nativeFallbacks + " 个几何");
                         if (AppearanceGeometrySource.IsAppearance(dev) && totalTriangles == 0)
-                            throw new InvalidOperationException("外观关联零件未提供有效三角面：" + dev.Name);
-                        appearanceScope.Dispose(); // restore before any storage reload can invalidate objects
+                            throw new InvalidOperationException("外观关联零件未提供有效三角面：" + deviceName);
                         if (streamSink != null && bufferedTriangles > 0)
                         {
                             streamSink(dd);
-                            dd = new DeviceData { Name = dev.Name, Path = dd.Path };
+                            dd = new DeviceData { Name = deviceName, Path = dd.Path };
                             colorIndex.Clear();
                         }
                         if (parts != null)
@@ -1674,23 +1931,10 @@ namespace TxTools.ExportByColor
                     }
                     finally
                     {
+                        bool restore = appearanceScope.HasLevelChanges;
+                        if (restore) SafeLog(onLog, "[PS restore] " + deviceName + "：开始恢复原始表示");
                         appearanceScope.Dispose();
-                        if (structure != null)
-                        {
-                            for (int i = structure.UnitedStorages.Count - 1; i >= 0; i--)
-                            {
-                                try { structure.UnitedStorages[i].Reload(TxRepresentationLevel.United); }
-                                catch (Exception ex) { SafeLog(onLog, "[PS restore] " + dev.Name + "：恢复表示失败：" + ex.Message); }
-                            }
-                        }
-                        else if(st!=null)
-                        {
-                            var restoreWatch=System.Diagnostics.Stopwatch.StartNew();
-                            SafeLog(onLog,"[PS restore] "+dev.Name+"：开始恢复 United 表示");
-                            try { st.Reload(TxRepresentationLevel.United); }
-                            catch(Exception restoreError){SafeLog(onLog,"[PS restore] 恢复失败："+restoreError.Message);}
-                            SafeLog(onLog,"[PS restore] "+dev.Name+"：恢复调用返回，用时 "+restoreWatch.Elapsed.TotalSeconds.ToString("F1")+" 秒");
-                        }
+                        if (restore) SafeLog(onLog, "[PS restore] " + deviceName + "：原始表示已恢复");
                     }
                 }
                 return result;
@@ -1732,33 +1976,29 @@ namespace TxTools.ExportByColor
                     yield return triangle;
         }
 
-        private static List<GeometryInstance> EnumDeviceGeometries(ITxObject dev, ref TxLibraryStorage st,
+        private static List<GeometryInstance> EnumDeviceGeometries(ITxObject dev,
             Action<string> onLog, AppearanceReadScope appearanceScope, CancellationToken cancellation, SceneStructure structure = null)
         {
             var list = new List<GeometryInstance>();
-            var rootStorable = dev as ITxStorable;
-            if (rootStorable != null)
-            {
-                try { st = rootStorable.StorageObject as TxLibraryStorage; }
-                catch (Exception ex) { SafeLog(onLog, "[Storage 读取失败] " + dev.Name + "：" + ex.Message); }
-            }
+            string name = dev.Name;
 
             // A prototype frequently consists of nested storable subsets.  A single
             // GetAllDescendants call made before their Detailed reload sees only its
             // coarse proxy (or no child at all), which was the EquipmentPrototype loss.
-            CollectGeometryChildren(dev, list, new HashSet<string>(), new HashSet<TxLibraryStorage>(), onLog,
+            CollectGeometryChildren(dev, list, new HashSet<string>(), onLog,
                 appearanceScope, cancellation, structure, isRoot: true);
-            DetailLog(onLog, "  " + dev.Name + ": 几何 " + list.Count + " 个（Detailed，去重后）");
+            DetailLog(onLog, "  " + name + ": 几何 " + list.Count + " 个（去重后）");
             return list;
         }
 
         private static void CollectGeometryChildren(ITxObject node, List<GeometryInstance> output,
-            HashSet<string> seen, HashSet<TxLibraryStorage> loaded, Action<string> onLog,
+            HashSet<string> seen, Action<string> onLog,
             AppearanceReadScope appearanceScope, CancellationToken cancellation, SceneStructure structure, int owner = 0,
             bool isRoot = false)
         {
+            System.Runtime.CompilerServices.RuntimeHelpers.EnsureSufficientExecutionStack();
             cancellation.ThrowIfCancellationRequested();
-            if (node == null || !seen.Add(ObjKey(node))) return;
+            if (node == null || !seen.Add(AppearanceGeometrySource.Key(node))) return;
             bool isAppearance = AppearanceGeometrySource.IsAppearance(node);
             if (structure != null && !isRoot &&
                 (isAppearance || node is ITxComponent || node is ITxDevice ||
@@ -1791,18 +2031,18 @@ namespace TxTools.ExportByColor
                 return;
             }
 
-            // Read modeling-state geometry as it currently exists in the scene.
-            if (structure == null || !(node is ITxComponent component) || component.RepresentationType != TxRepresentationType.Modeling)
-                GeometryEntityLoader.Load(node, loaded, message => DetailLog(onLog, message),
-                    structure == null ? (Action<ITxObject, TxLibraryStorage>)null : structure.BeforeReload);
+            node = appearanceScope.Load(node);
+            geometry = node as ITxGeometry;
 
-            var children = new List<ITxObject>();
+            var children = new List<(ITxObject Object, string Key)>();
             var childKeys = new HashSet<string>();
             Action<ITxObject> add = child =>
             {
-                if (child != null && childKeys.Add(ObjKey(child))) children.Add(child);
+                if (child == null) return;
+                string key = ObjKey(child);
+                if (childKeys.Add(key)) children.Add((child, key));
             };
-            if (structure != null && node is ITxObjectCollection directCollection)
+            if (node is ITxObjectCollection directCollection)
             {
                 try
                 {
@@ -1846,7 +2086,12 @@ namespace TxTools.ExportByColor
             }
 
             foreach (var child in children)
-                CollectGeometryChildren(child, output, seen, loaded, onLog, appearanceScope, cancellation, structure, owner);
+            {
+                cancellation.ThrowIfCancellationRequested();
+                if (seen.Contains(child.Key)) continue;
+                var current = appearanceScope.Resolve(child.Object, child.Key);
+                CollectGeometryChildren(current, output, seen, onLog, appearanceScope, cancellation, structure, owner);
+            }
             if (node is TxKinematicLink && children.Count == 0 && geometry != null)
             {
                 DetailLog(onLog, "[连杆回退] " + node.Name + " 无可枚举子项，保留整体网格");
@@ -1877,60 +2122,6 @@ namespace TxTools.ExportByColor
             foreach (object child in enumerable) add(child as ITxObject);
         }
 
-        /// <summary>递归遍历设备所有后代组件，无条件对每个对象 StorageObject.Reload(Detailed)。</summary>
-        private static void ReloadRecursive(ITxObject node, Action<string> onLog)
-        {
-            if (node == null) return;
-
-            // 当前节点 Reload(Detailed)
-            try
-            {
-                object so = null;
-                try { so = ((ITxStorable)node).StorageObject; } catch { }
-                var nodeSt = so as TxLibraryStorage;
-                if (nodeSt != null)
-                    try { nodeSt.Reload(TxRepresentationLevel.Detailed); } catch { }
-            }
-            catch { }
-
-            // 递归所有直接子组件（多路径：IEnumerable 或 GetAllDescendants 兜底）
-            try
-            {
-                var kids = new List<ITxObject>();
-                try
-                {
-                    foreach (object k in (System.Collections.IEnumerable)node)
-                    {
-                        var itx = k as ITxObject;
-                        if (itx != null) kids.Add(itx);
-                    }
-                }
-                catch { }
-                if (kids.Count == 0)
-                {
-                    var coll = node as ITxObjectCollection;
-                    if (coll != null)
-                    {
-                        try
-                        {
-                            var all = coll.GetAllDescendants(new TxNoTypeFilter());
-                            if (all != null)
-                                foreach (object o in all)
-                                {
-                                    var itx = o as ITxObject;
-                                    if (itx != null) kids.Add(itx);
-                                }
-                        }
-                        catch { }
-                    }
-                }
-                foreach (var kid in kids)
-                    if (kid != null)
-                        ReloadRecursive(kid, onLog);
-            }
-            catch { }
-        }
-
         // ── 写二进制 STL ────────────────────────────────────────────────
         private bool Connect(out string error)
         {
@@ -1953,6 +2144,8 @@ namespace TxTools.ExportByColor
         // ── 前置确定导入目标文档：无活动文档/非 Product 文档时新建 ──────
         private void EnsureProductDocument(Action<string> onLog)
         {
+            catiaFolderNames.Clear();
+            claimedFolders.Clear();
             _productDoc = null;
             Document activeDoc = null;
             try { activeDoc = _catia.ActiveDocument; } catch { }
@@ -1974,6 +2167,29 @@ namespace TxTools.ExportByColor
                     throw;
                 }
             }
+        }
+
+        // CATIA permits separate products for equally named PS folders. Claim
+        // existing children only once per parent and reuse the assigned part number.
+        private readonly Dictionary<string, string> catiaFolderNames = new Dictionary<string, string>();
+        private readonly HashSet<(string Parent, int Index)> claimedFolders = new HashSet<(string, int)>();
+
+        private Product GetCatiaFolder(Products current, string parentKey, string key, string segment)
+        {
+            bool known = catiaFolderNames.TryGetValue(key, out var partName);
+            if (!known) partName = SafeFileName(segment);
+            if (string.IsNullOrWhiteSpace(partName)) partName = "Folder";
+            int child = FindChildIndex(current, partName);
+            if (child <= 0 || (!known && claimedFolders.Contains((parentKey, child))))
+            {
+                partName = GetUniqueChildName(current, partName);
+                var product = current.AddNewProduct("");
+                product.set_PartNumber(partName);
+                child = current.Count;
+            }
+            catiaFolderNames[key] = partName;
+            claimedFolders.Add((parentKey, child));
+            return current.Item(child);
         }
 
         /// <summary>在 Products 集合里按名字找子 Product 的索引(1-based)；不存在返回 0。</summary>

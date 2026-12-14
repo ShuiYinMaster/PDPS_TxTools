@@ -143,7 +143,7 @@ namespace TxTools.WeldGunDefiner.Core
                 PointElement("C", _model.WorldC), PointElement("N", _model.PlaneNormal),
                 TransformElement("base", _model.BaseLocation),
                 TransformElement("device", (_model.TargetComponent as ITxLocatableObject)?.AbsoluteLocation));
-            links["fixed_link"].SetAttribute(new TxStringAttribute(SetupAttribute, root.ToString(SaveOptions.DisableFormatting)));
+            links["base_link"].SetAttribute(new TxStringAttribute(SetupAttribute, root.ToString(SaveOptions.DisableFormatting)));
         }
 
         public bool TryRestoreSetup(out string status)
@@ -152,9 +152,11 @@ namespace TxTools.WeldGunDefiner.Core
             try
             {
                 var links = RprrBuilder.GetOwnedLinks(_model.TargetKinematics);
-                foreach (var name in new[] { "fixed_link", "input_link", "coupler_link", "output_link", "dummy_link", "lnk1", "lnk2" })
+                if (!links.ContainsKey("base_link") && links.TryGetValue("fixed_link", out var legacyBase))
+                    links.Add("base_link", legacyBase);
+                foreach (var name in new[] { "base_link", "input_link", "coupler_link", "output_link", "dummy_link", "lnk1", "lnk2" })
                     if (!links.ContainsKey(name)) { status = "插件 Link 不完整，请完成第二步"; return false; }
-                var attribute = links["fixed_link"].GetAttribute(SetupAttribute) as TxStringAttribute;
+                var attribute = links["base_link"].GetAttribute(SetupAttribute) as TxStringAttribute;
                 if (attribute == null) { status = "已有 Link 缺少选点记录，请完成一次第二步"; return false; }
                 var root = XElement.Parse(attribute.Value);
                 ITxObject Resolve(string name)
@@ -182,7 +184,7 @@ namespace TxTools.WeldGunDefiner.Core
                     o = Transform(o, false); a = Transform(a, false); c = Transform(c, false); n = Transform(n, true);
                 }
                 var bodyLists = new List<ITxObject>[5];
-                var bodyNames = new[] { "fixed_link", "input_link", "coupler_link", "output_link", "lnk2" };
+                var bodyNames = new[] { "base_link", "input_link", "coupler_link", "output_link", "lnk2" };
                 for (int index = 0; index < 5; index++) bodyLists[index] = RprrBuilder.ReadLinkBodies(links[bodyNames[index]]);
                 double stroke = (double)root.Attribute("stroke"), gap = (double)root.Attribute("gap"), wear = (double)root.Attribute("wear");
                 var baseLocation = ReadTransform(root.Element("base"));
@@ -435,7 +437,7 @@ namespace TxTools.WeldGunDefiner.Core
                 builder.OpenAdaptationStarting = () =>
                 {
                     var links = RprrBuilder.GetOwnedLinks(_model.TargetKinematics);
-                    links["fixed_link"].RemoveAttribute(SetupAttribute);
+                    links["base_link"].RemoveAttribute(SetupAttribute);
                 };
                 string buildErr;
                 if (!builder.Build(out buildErr))

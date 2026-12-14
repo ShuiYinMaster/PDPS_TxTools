@@ -139,7 +139,7 @@ namespace TxTools.CatiaPartTree.Conversion
             for (int attempt = 0; attempt < 4; attempt++)
             {
                 if (File.Exists(output)) File.Delete(output);
-                scene.shapes = SimplifyAll(original, current);
+                SetOutputMeshes(scene, SimplifyAll(original, current));
                 Jt8Writer.Write(scene, output);
                 long size = new FileInfo(output).Length;
                 Console.WriteLine("targetkb=" + targetKb + " try=" + current + " size=" + (size / 1024) + "KB");
@@ -157,7 +157,7 @@ namespace TxTools.CatiaPartTree.Conversion
                 long reduced = (long)(current * (double)budget / size * 0.95);
                 current = (int)Math.Max(1000L, Math.Min(current - 500L, reduced));
             }
-            scene.shapes = original;
+            SetOutputMeshes(scene, original);
             if (File.Exists(output)) File.Delete(output);                 // 最终版本由调用方重新写出
             if (best > 0) return best;
             return current;
@@ -246,7 +246,7 @@ namespace TxTools.CatiaPartTree.Conversion
                     string name = Path.GetFileNameWithoutExtension(source);
                     var mesh = ReadCgr(data, name, source, digest, out string warning);
                     if (warning != null) Console.WriteLine("JT-WARNING " + warning);
-                    scene = new SourceMeshScene { name = name, sourceFile = source, sourceSha256 = digest, shapes = new[] { mesh } };
+                    scene = new SourceMeshScene { name = name, sourceFile = source, sourceSha256 = digest, shapes = mesh.SplitLeaves() };
                 }
                 else if (objFile != null) scene = ObjScene(objFile, args[0], args[2]);
                 else if (meshFile == null) scene = ReadPartWithWarning(args[0]);
@@ -263,8 +263,9 @@ namespace TxTools.CatiaPartTree.Conversion
                     {
                         var mesh = NativeCadReader.Mesh(data, name, "source/1", args[0], args[2], out string warning);
                         if (warning != null) Console.WriteLine("JT-WARNING " + warning);
-                        mesh = NativeCadReader.RemoveCollapsedFlaps(mesh);
-                        scene = new SourceMeshScene { name = name, fileName = fileName, sourceFile = args[0], sourceSha256 = args[2], shapes = new[] { mesh } };
+                        var leaves = mesh.SplitLeaves().Select(NativeCadReader.RemoveCollapsedFlaps).Where(m => m.triangles.Length != 0).ToArray();
+                        if (leaves.Length == 0) throw new InvalidDataException("缓存清理后没有可用的三角面。");
+                        scene = new SourceMeshScene { name = name, fileName = fileName, sourceFile = args[0], sourceSha256 = args[2], shapes = leaves };
                         Console.WriteLine("native-tessellation triangles=" + mesh.triangles.Length);
                     }
                     catch (Exception error) when (error is InvalidDataException || error is NotSupportedException)
@@ -352,9 +353,11 @@ namespace TxTools.CatiaPartTree.Conversion
                 Path.GetExtension(source).Equals(".catproduct", StringComparison.OrdinalIgnoreCase));
             // Shared definitions plus placement frames keep repeated geometry from
             // being copied per occurrence. Non-rigid frames need baked geometry.
-            if (structure.Root != null && structure.Parts.All(record => IsRigid(record.Frame)))
-                return ReadInstancedAssembly(structure, source, digest, skipHidden);
-            return ReadBakedAssembly(structure, source, digest, skipHidden);
+            var scene = structure.Root != null && structure.Parts.All(record => IsRigid(record.Frame))
+                ? ReadInstancedAssembly(structure, source, digest, skipHidden)
+                : ReadBakedAssembly(structure, source, digest, skipHidden);
+            SourceMeshScene.ExpandBodies(scene);
+            return scene;
         }
 
         private static bool IsRigid(double[] frame)
@@ -539,7 +542,7 @@ namespace TxTools.CatiaPartTree.Conversion
                         Console.WriteLine(warningPrefix + "已跳过 " + name + "（1 个实例）：装配坐标中的三角面全部退化。");
                         continue;
                     }
-                    instance.name = name;
+                    if (meshes.Length == 1) instance.name = name;
                     instance.instanceId = "source/" + (shapes.Count + 1);
                     shapes.Add(instance);
                     baked.Add(instance);
@@ -599,7 +602,7 @@ namespace TxTools.CatiaPartTree.Conversion
             using (var file = File.OpenRead(path)) file.Read(header, 0, header.Length);
             string magic = Encoding.ASCII.GetString(header);
             if (magic == "V5_CFV2\0" || magic == "V5_CFV3\0")
-                return new[] { ReadCgr(File.ReadAllBytes(path), name, source, digest, out warning) };
+                return ReadCgr(File.ReadAllBytes(path), name, source, digest, out warning).SplitLeaves();
             return ThreeDRepMeshReader.Read(path, name, source, digest, skipHidden, out warning);
         }
     }
@@ -672,6 +675,8 @@ namespace TxTools.CatiaPartTree.Conversion
             if (result.Count == 0) throw new NotSupportedException((skipHidden ? "3DXML 表示没有可导入的可见三角面：" :
                 "3DXML 表示没有可导入的三角面：") + name);
             warning = skippedFaces == 0 ? null : "已跳过 " + skippedFaces + " 个不可用的三角面，保留其余面。";
+            if (result.Count > 1)
+                for (int i = 0; i < result.Count; i++) result[i].name = "Rep_" + (i + 1).ToString("D4");
             return result.ToArray();
         }
 

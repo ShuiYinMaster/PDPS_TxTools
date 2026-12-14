@@ -184,11 +184,16 @@ namespace TxTools.Agent.UI
                 };
                 var assembly = typeof(RecipeQuickForm).Assembly;
                 var resource = assembly.GetManifestResourceNames().Single(n => n.EndsWith("recipe-quick.html", StringComparison.Ordinal));
+                // NavigateToString has no relative resource base. Inline the sidebar's embedded stylesheet.
+                var cssResource = assembly.GetManifestResourceNames().Single(n => n.EndsWith("recipe-sidebar.css", StringComparison.Ordinal));
                 using (var stream = assembly.GetManifestResourceStream(resource))
                 using (var reader = new StreamReader(stream, System.Text.Encoding.UTF8))
+                using (var cssReader = new StreamReader(assembly.GetManifestResourceStream(cssResource), System.Text.Encoding.UTF8))
                 {
+                    var html = reader.ReadToEnd().Replace("<link rel=\"stylesheet\" href=\"recipe-sidebar.css\">",
+                        "<style>" + cssReader.ReadToEnd() + "</style>");
                     _loadingHtml = true;
-                    _web.CoreWebView2.NavigateToString(TxTools.Common.PluginUiPolicy.PrepareWebDocument(reader.ReadToEnd()));
+                    _web.CoreWebView2.NavigateToString(TxTools.Common.PluginUiPolicy.PrepareWebDocument(html));
                 }
             }
             catch (Exception ex) { _loading.Text = "快捷配方界面加载失败：\n" + ex.Message; }

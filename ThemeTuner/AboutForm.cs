@@ -9,38 +9,36 @@ using TxTools.Common;
 
 namespace TxTools.ThemeTuner
 {
-    public partial class ThemeTunerForm
+    public sealed class AboutCmd : Tecnomatix.Engineering.TxButtonCommand
     {
-        private Control _themeBody, _themeActions, _aboutBody;
+        public override string Bitmap => "image.Small.ThemeTuner.bmp";
+        public override string LargeBitmap => "image.ThemeTuner.png";
+        public override string Name => "关于与更新";
+        public override string Category => "TxTools";
+        public override string Tooltip => "查看帮助文档、检查更新与清理缓存";
+        public override string Description => "查看版本、开源许可和诊断信息，管理转换缓存";
+        public override void Execute(object cmdParams) => new AboutForm().Show();
+    }
+
+    public sealed class AboutForm : Tecnomatix.Engineering.Ui.TxForm
+    {
+        private readonly Size _designSize = new Size(800, 640);
+        private bool _dpiApplied;
         private readonly CancellationTokenSource _aboutCancellation = new CancellationTokenSource();
         private Label _updateStatus;
 
-        private void BuildAboutNavigation()
+        public AboutForm()
         {
-            var nav = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 38, Padding = new Padding(6, 2, 0, 0), WrapContents = false };
-            var toggle = FormUiKit.MkFuncButton("关于与更新", FormUiKit.Theme.BtnMuted);
-            var title = new Label { AutoSize = true, Text = "TxTools · 主题设置", Font = FormUiKit.BoldFont, Margin = new Padding(6, 6, 0, 0) };
-            toggle.Click += (s, e) =>
-            {
-                if (_aboutBody == null)
-                {
-                    _aboutBody = BuildAboutBody();
-                    PluginUiPolicy.Prepare(_aboutBody);
-                    using (var graphics = CreateGraphics())
-                        _aboutBody.Scale(new SizeF(graphics.DpiX / 96f, graphics.DpiY / 96f));
-                    Controls.Add(_aboutBody);
-                    _aboutBody.BringToFront();
-                    nav.BringToFront();
-                }
-                bool about = _themeBody.Visible;
-                _themeBody.Visible = _themeActions.Visible = !about;
-                _aboutBody.Visible = about;
-                toggle.Text = about ? "返回主题设置" : "关于与更新";
-                title.Text = about ? "TxTools · 关于与更新" : "TxTools · 主题设置";
-            };
-            nav.Controls.Add(toggle); nav.Controls.Add(title);
-            Controls.Add(nav); nav.BringToFront();
+            SemiModal = false;
+            FormUiKit.InitStandardForm(this, "TxTools · 关于与更新", _designSize, new Size(680, 500), sizable: true);
+            Controls.Add(BuildAboutBody());
             FormClosed += (s, e) => _aboutCancellation.Cancel();
+        }
+
+        protected override void OnLoad(EventArgs e)
+        {
+            base.OnLoad(e);
+            FormUiKit.ApplyDpiScaling(this, ref _dpiApplied, _designSize);
         }
 
         private Control BuildAboutBody()
@@ -59,7 +57,7 @@ namespace TxTools.ThemeTuner
             AddLink(links, "项目主页", ReleaseChecker.ProjectUrl);
             AddLink(links, "发行版与下载", ReleaseChecker.ProjectUrl + "/releases");
             AddLink(links, "问题反馈", ReleaseChecker.ProjectUrl + "/issues");
-            AddLink(links, "使用文档", ReleaseChecker.ProjectUrl + "#readme");
+            AddLink(links, "帮助文档", "https://shuiyinmaster.github.io/");
             body.Controls.Add(links, 0, 1);
             var updates = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2 };
             updates.RowStyles.Add(new RowStyle(SizeType.Absolute, 32)); updates.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
@@ -99,7 +97,34 @@ namespace TxTools.ThemeTuner
                 try { Clipboard.SetText("TxTools: " + ReleaseChecker.BuildLabel + "\n.NET: " + Environment.Version + "\n进程: " + (Environment.Is64BitProcess ? "64" : "32") + " 位\n系统: " + Environment.OSVersion.VersionString + "\n项目: " + ReleaseChecker.ProjectUrl); _updateStatus.Text = "已复制版本与运行环境信息，不包含日志、路径、用户名或密钥。"; }
                 catch { _updateStatus.Text = "剪贴板暂不可用，请稍后重试。"; }
             };
-            footer.Controls.Add(licenses); footer.Controls.Add(diagnostics); body.Controls.Add(footer, 0, 5);
+            var clear = FormUiKit.MkFuncButton("清理缓存", FormUiKit.Theme.BtnMuted);
+            clear.Click += async (s, e) =>
+            {
+                clear.Enabled = false;
+                try
+                {
+                    var cache = await System.Threading.Tasks.Task.Run(ConversionCache.Scan);
+                    if (IsDisposed) return;
+                    if (cache.Count == 0)
+                    {
+                        MessageBox.Show(this, "未找到可清理的转换缓存。" + cache.Summary, "清理缓存");
+                        return;
+                    }
+                    if (MessageBox.Show(this, $"清理超过 24 小时的模型转换缓存？共 {cache.Count} 个目录，约 {cache.Megabytes:N2} MB。\\n请先结束模型转换。此操作无法撤销。",
+                        "清理缓存", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
+                    int removed = await System.Threading.Tasks.Task.Run(cache.Clear);
+                    if (!IsDisposed) MessageBox.Show(this, $"已清理 {removed} 个缓存目录。" + cache.Summary, "清理缓存");
+                }
+                catch (Exception ex)
+                {
+                    if (!IsDisposed) MessageBox.Show(this, ex.Message, "缓存清理失败");
+                }
+                finally { if (!IsDisposed) clear.Enabled = true; }
+            };
+            var sponsor = FormUiKit.MkFuncButton("赞助（待开放）", FormUiKit.Theme.BtnMuted);
+            sponsor.Enabled = false;
+            footer.Controls.AddRange(new Control[] { licenses, diagnostics, clear, sponsor });
+            body.Controls.Add(footer, 0, 5);
             return body;
         }
 
@@ -121,7 +146,7 @@ namespace TxTools.ThemeTuner
 
         private void ShowLicenseTexts()
         {
-            var assembly = typeof(ThemeTunerForm).Assembly;
+            var assembly = typeof(AboutForm).Assembly;
             string text = string.Join("\r\n\r\n", assembly.GetManifestResourceNames().Where(n => n.StartsWith("TxTools.Licenses.", StringComparison.Ordinal)).OrderBy(n => n)
                 .Select(n => { using (var stream = assembly.GetManifestResourceStream(n)) using (var reader = new StreamReader(stream)) return "===== " + n.Substring("TxTools.Licenses.".Length) + " =====\r\n" + reader.ReadToEnd(); }));
             using (var dialog = new Form { Text = "TxTools · 许可证与第三方声明", StartPosition = FormStartPosition.CenterParent, Size = new Size(700, 500), MinimizeBox = false, MaximizeBox = false, FormBorderStyle = FormBorderStyle.FixedDialog })

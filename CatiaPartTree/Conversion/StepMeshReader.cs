@@ -18,15 +18,51 @@ namespace TxTools.CatiaPartTree.Conversion
             var normals = new List<double[]>();
             var triangles = new List<int[]>();
             var colors = new List<byte[]>();
+            var bodies = new List<MeshShape>();
+            string bodyName = name;
+            int removed = 0;
+            void FinishBody()
+            {
+                if (triangles.Count != 0)
+                {
+                    var mesh = new MeshShape { name = bodyName, instanceId = "source/" + (bodies.Count + 1),
+                        sourceFile = source, sourceSha256 = digest, vertices = points.ToArray(), normals = normals.ToArray(),
+                        triangles = triangles.ToArray(), rgb = colors.ToArray(), nativeNormalBindings = normals.All(n => n != null) };
+                    var filtered = mesh.KeepUsableFaces(out int unusable);
+                    removed += unusable;
+                    if (filtered != null)
+                    {
+                        var ready = filtered.BakeInstanceForJt(Frame12.Identity, out int rounded);
+                        removed += rounded;
+                        if (ready != null)
+                        {
+                            ready.Validate();
+                            ready.FillMissingNormals();
+                            bodies.Add(ready);
+                        }
+                    }
+                }
+                points.Clear();
+                normals.Clear();
+                triangles.Clear();
+                colors.Clear();
+            }
             using (var file = File.OpenRead(path))
             using (var reader = new BinaryReader(file))
             {
-                if (Encoding.ASCII.GetString(reader.ReadBytes(8)) != "TXSTPM01")
+                string header = Encoding.ASCII.GetString(reader.ReadBytes(8));
+                if (header != "TXSTPM01" && header != "TXSTPM02")
                     throw new InvalidDataException("STEP 网格文件头无效。");
                 int vertices;
                 while ((vertices = reader.ReadInt32()) != 0)
                 {
                     int faces = reader.ReadInt32();
+                    if (header == "TXSTPM02" && vertices >= -3 && vertices <= -1 && faces > 0)
+                    {
+                        FinishBody();
+                        bodyName = (vertices == -1 ? "Solid_" : vertices == -2 ? "Shell_" : "Face_") + faces.ToString("D4");
+                        continue;
+                    }
                     if (vertices < 3 || faces < 1 || 3L + 48L * vertices + 12L * faces + 4 > file.Length - file.Position ||
                         vertices > int.MaxValue - points.Count || faces > int.MaxValue - triangles.Count)
                         throw new InvalidDataException("STEP 面网格范围无效。");
@@ -51,19 +87,11 @@ namespace TxTools.CatiaPartTree.Conversion
                 }
                 if (file.Position != file.Length) throw new InvalidDataException("STEP 网格存在额外数据。");
             }
-            if (triangles.Count == 0) throw new NotSupportedException("STEP 零件没有可转换的三角面。");
-            var mesh = new MeshShape { name = name, instanceId = "source/1", sourceFile = source, sourceSha256 = digest,
-                vertices = points.ToArray(), normals = normals.ToArray(), triangles = triangles.ToArray(), rgb = colors.ToArray(),
-                nativeNormalBindings = normals.All(n => n != null) };
-            var filtered = mesh.KeepUsableFaces(out int unusableFaces);
-            if (filtered == null) throw new NotSupportedException("STEP 零件的三角面均无效或退化。");
-            skippedFaces += unusableFaces;
-            var jtReady = filtered.BakeInstanceForJt(Frame12.Identity, out int roundedRemoved);
-            if (jtReady == null) throw new NotSupportedException("STEP 零件的三角面在 JT 精度下均退化。");
-            skippedFaces += roundedRemoved;
-            jtReady.Validate();
-            jtReady.FillMissingNormals();
-            return new SourceMeshScene { name = name, sourceFile = source, sourceSha256 = digest, shapes = new[] { jtReady } };
+            FinishBody();
+            skippedFaces += removed;
+            if (bodies.Count == 0) throw new NotSupportedException("STEP 零件没有可转换的三角面。");
+            if (bodies.Count == 1) bodies[0].name = name;
+            return new SourceMeshScene { name = name, sourceFile = source, sourceSha256 = digest, shapes = bodies.ToArray() };
         }
 
         private static double[] ReadVector(BinaryReader reader, bool isNormal = false)

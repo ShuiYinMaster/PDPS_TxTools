@@ -1,8 +1,11 @@
 # ThemeTuner — 主题调整与插件信息
 
-命令：`主题调整`（类别 `TxTools`）。窗口内分「主题设置」和「关于」两块内容区：主题设置支持预设、自定义颜色、扁平样式及日志显示开关，选择按 Windows 用户保存，重启宿主后保持。
+命令：`主题调整` 和「关于与更新」均位于 TxTools 类别。主题设置支持预设、自定义颜色、扁平样式及日志显示开关，选择按 Windows 用户保存，重启宿主后保持。
 
 ## 关于与更新
+
+- [帮助文档](https://shuiyinmaster.github.io/) 在默认浏览器打开。
+- 清理缓存仅处理系统临时目录中超过 24 小时的 TxTools 模型转换残留，执行前显示目录数量和大小。
 
 - 项目：<https://github.com/ShuiYinMaster/PDPS_TxTools>
 - 发行版：<https://github.com/ShuiYinMaster/PDPS_TxTools/releases>
@@ -21,7 +24,7 @@
 
 STEP 导入使用 Open CASCADE 7.9.2（LGPL 2.1 加 OCCT 附加例外）。地脚图转换器使用 ezdxf、NumPy、CPython，并通过 PyInstaller 打包。随附 Python 支持库，以及 OCCT 的 oneTBB、FreeType、FreeImage、FFmpeg、jemalloc、OpenVR 也列入鸣谢。随附组件不一定在每条转换路径中使用。对应版权、许可及例外原文保存在 `Licenses/Runtime`，构建时嵌入 DLL 供离线阅读。
 
-WebView2、Process Simulate SDK、CATIA COM 和 C1 控件使用各自专有许可，不适用本项目 MIT 许可。来源和用途清单位于 `ThemeTunerForm.About.cs`；更新请求和版本处理位于 `ReleaseChecker.cs`。
+WebView2、Process Simulate SDK、CATIA COM 和 C1 控件使用各自专有许可，不适用本项目 MIT 许可。来源和用途清单位于 `AboutForm.cs`；更新请求和版本处理位于 `ReleaseChecker.cs`。
 
 ## 许可证文件
 
@@ -40,5 +43,5 @@ WebView2、Process Simulate SDK、CATIA COM 和 C1 控件使用各自专有许�
 | --- | --- |
 | `ThemeTunerCmd.cs` | 命令注册与窗体启动 |
 | `ThemeTunerForm.cs` | 主题设置（预设、自定义色、扁平样式、日志开关） |
-| `ThemeTunerForm.About.cs` | 关于页、第三方组件清单、诊断信息复制 |
+| `AboutForm.cs` | 关于页、第三方组件清单、诊断信息复制 |
 | `ReleaseChecker.cs` | GitHub `releases/latest` 查询与版本比较 |

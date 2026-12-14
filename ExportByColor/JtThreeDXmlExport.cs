@@ -80,26 +80,34 @@ namespace TxTools.ExportByColor
         internal static void AppendGeometry(ThreeDXmlWriter package, DecodedAssembly assembly, int offset,
             bool reconstructCylinders, Action<string> progress, CancellationToken cancellation)
         {
-            var grouped = new List<JtDirectBridge.Triangle>[assembly.Products.Count];
-            foreach (var face in assembly.Mesh.Faces)
+            // Link face indices in reverse to preserve the decoder's order without
+            // allocating a second set of growable triangle lists in the PS process.
+            var source = assembly.Mesh.Faces;
+            var first = new int[assembly.Products.Count];
+            var next = new int[source.Count];
+            int total = 0;
+            for (int index = source.Count - 1; index >= 0; index--)
             {
-                if (face.Surface >= assembly.Owners.Length) throw new InvalidDataException("JT 网格缺少零件归属");
+                if ((index & 4095) == 0) cancellation.ThrowIfCancellationRequested();
+                var face = source[index];
+                if (face.Surface <= 0 || face.Surface >= assembly.Owners.Length) throw new InvalidDataException("JT 网格缺少零件归属");
                 int owner = assembly.Owners[face.Surface];
-                if (grouped[owner] == null) grouped[owner] = new List<JtDirectBridge.Triangle>();
-                grouped[owner].Add(face);
+                if (first[owner] == 0) total++;
+                next[index] = first[owner];
+                first[owner] = index + 1;
             }
-            int total = grouped.Count(faces => faces != null);
             int processed = 0;
             long removed = 0;
-            for (int i = 0; i < grouped.Length; ++i)
+            for (int i = 0; i < first.Length; ++i)
             {
                 cancellation.ThrowIfCancellationRequested();
-                if (grouped[i] == null) continue;
+                if (first[i] == 0) continue;
                 if (processed++ % 25 == 0) progress?.Invoke("处理零件线面几何 " + processed + "/" + total);
-                ReadPartMesh(assembly.Mesh.Vertices, grouped[i], assembly.MillimetersPerUnit, cancellation,
+                ReadPartMesh(assembly.Mesh.Vertices, source, first[i], next, assembly.MillimetersPerUnit, cancellation,
                     out var vertices, out var faces);
+                int originalCount = faces.Count;
                 faces = CgrWriter.FilterZeroArea(vertices, faces, null, cancellation, allowEmpty: true);
-                removed += grouped[i].Count - faces.Count;
+                removed += originalCount - faces.Count;
                 if (faces.Count == 0) continue;
                 CgrWriter.PrepareJtLineFaceWinding(vertices, faces, null, cancellation);
                 Dictionary<int, RoundHoleCgrMesh.Cylinder> cylinders = null;
@@ -129,15 +137,17 @@ namespace TxTools.ExportByColor
         }
 
         private static void ReadPartMesh(IList<float[]> allVertices, IList<JtDirectBridge.Triangle> triangles,
-            double scale, CancellationToken cancellation, out List<float[]> vertices, out List<CgrWriter.Face> faces)
+            int first, int[] next, double scale, CancellationToken cancellation, out List<float[]> vertices, out List<CgrWriter.Face> faces)
         {
             vertices = new List<float[]>();
-            faces = new List<CgrWriter.Face>(triangles.Count);
+            faces = new List<CgrWriter.Face>();
             var indexMap = new Dictionary<int, int>();
-            foreach (var triangle in triangles)
+            for (int index = first - 1; index >= 0; index = next[index] - 1)
             {
                 if ((faces.Count & 4095) == 0) cancellation.ThrowIfCancellationRequested();
-                var indices = new int[3];
+                var triangle = triangles[index];
+                triangles[index] = null; // AppendGeometry consumes the private decoded mesh.
+                var indices = triangle.Indices;
                 for (int i = 0; i < 3; i++)
                 {
                     int sourceIndex = triangle.Indices[i];

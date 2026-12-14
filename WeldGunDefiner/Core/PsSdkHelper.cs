@@ -579,7 +579,66 @@ namespace TxTools.WeldGunDefiner.Core
             catch (Exception ex) { error = "无法验证几何资源: " + ex.GetType().Name + " - " + ex.Message; return false; }
         }
 
-        // ── 收集 Component 下所有后代（保留兼容，但归属判断改用 IsDescendantOf）──
+        internal static List<ITxObject> UnassignedLinkBodies(ITxObject device, params IEnumerable<ITxObject>[] groups)
+        {
+            if (!(device is ITxObjectCollection root))
+                throw new InvalidOperationException("无法枚举目标设备的几何。");
+            var assigned = new HashSet<string>();
+            var split = new HashSet<string>();
+            void MarkParents(ITxObject body)
+            {
+                var parent = body.Collection as ITxObject;
+                while (parent != null && parent.Id != device.Id && split.Add(parent.Id))
+                    parent = parent.Collection as ITxObject;
+            }
+            foreach (var group in groups)
+                if (group != null)
+                    foreach (var item in group)
+                        if (item != null && item.IsValid() && assigned.Add(item.Id)) MarkParents(item);
+
+            // Keep whole unassigned parts together. Descend into mixed parts so a parent
+            // never takes a moving child or a nested device into the stationary link.
+            var candidates = new Dictionary<string, ITxObject>();
+            foreach (ITxObject item in root.GetAllDescendants(new TxTypeFilter(typeof(ITxObject))))
+            {
+                if (item == null || !item.IsValid() || item.Id == device.Id) continue;
+                if (item is ITxDevice) { MarkParents(item); continue; }
+                if (assigned.Contains(item.Id) || item is TxFrame || item is ITxFace || item is TxJoint ||
+                    item is TxKinematicLink || !(item is ITxKinematicLinkElement) ||
+                    (!(item is ITxGeometry) && !(item is ITxComponent)) || item.IsTransient) continue;
+                candidates[item.Id] = item;
+            }
+            var result = new List<ITxObject>();
+            foreach (var item in candidates.Values)
+            {
+                if (split.Contains(item.Id)) continue;
+                var parent = item.Collection as ITxObject;
+                var visited = new HashSet<string>();
+                while (parent != null && parent.Id != device.Id)
+                {
+                    if (!visited.Add(parent.Id) || parent is ITxDevice || assigned.Contains(parent.Id) ||
+                        (candidates.ContainsKey(parent.Id) && !split.Contains(parent.Id))) break;
+                    parent = parent.Collection as ITxObject;
+                }
+                if (parent != null && parent.Id == device.Id) result.Add(item);
+            }
+            return result;
+        }
+
+        internal static void BindLinkBody(TxKinematicLink link, ITxObject body)
+        {
+            try
+            {
+                if (body is ITxKinematicLinkElement element && link.CanAddElement(element))
+                {
+                    link.AddElements(new TxObjectList<ITxKinematicLinkElement> { element });
+                    return;
+                }
+            }
+            catch (TxNotImplementedException) { }
+            link.AddObject(body);
+        }
+
         public static System.Collections.Generic.HashSet<ITxObject> CollectDescendants(ITxComponent comp)
         {
             var set = new System.Collections.Generic.HashSet<ITxObject>();

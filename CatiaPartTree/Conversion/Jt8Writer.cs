@@ -19,6 +19,7 @@ namespace TxTools.CatiaPartTree.Conversion
         sealed class Piece { public MeshShape Mesh;public int[] Faces;public byte[] Color;public Guid Segment;public int ShapeId,MaterialId,LateId,VertexRecords; }
         sealed class Part
         {
+            public bool IsBody;
             public readonly List<Piece> Pieces = new List<Piece>();
             public string Name;
             public int EntityId, RootId, NodeId, LodId, GroupId;
@@ -115,8 +116,8 @@ namespace TxTools.CatiaPartTree.Conversion
             MetaString(w,"JT_PROP_ORIGINATING_BREPTYPE","None");
             MetaString(w,"AdvCompressLODLevel::","0.000000 0.000000 0.000000");
             w.Write(0);}));}
-        static byte[] PartNode(int id,int lod){return Element(new Guid("ce357244-38fb-11d1-a506-006097bdc6e1"),1,Build(w=>{
-            BaseNode(w,id);w.Write(1);w.Write(lod);w.Write((ushort)1);w.Write((ushort)1);
+        static byte[] PartNode(int id,int lod,params int[] attributes){return Element(new Guid("ce357244-38fb-11d1-a506-006097bdc6e1"),1,Build(w=>{
+            BaseNode(w,id,attributes);w.Write(1);w.Write(lod);w.Write((ushort)1);w.Write((ushort)1);
             w.Write(99); // Part empty field as written by the native JT reference.
         }));}
         static byte[] RangeLodNode(int id,int child){return Element(Type("10dd104c"),1,Build(w=>{
@@ -346,7 +347,7 @@ namespace TxTools.CatiaPartTree.Conversion
         {
             scene.Validate();
             if(scene.instances!=null)WriteInstanced(scene,output);
-            else WriteCore(scene.name,scene.FileName,"CadDrop.SourceFrame",scene.shapes,scene.structure,scene.partShapes,output);
+            else WriteCore(scene.name,scene.FileName,"CadDrop.SourceFrame",scene.shapes,scene.structure,scene.partShapes,output,true);
         }
         // Instanced assemblies write each source definition once in local
         // coordinates. Occurrence nodes carry only the placement transform and
@@ -364,7 +365,7 @@ namespace TxTools.CatiaPartTree.Conversion
             public int Definition=-1;
             public double[] Frame;
             public readonly List<InstancedNode> Children=new List<InstancedNode>();
-            public int Id,NameId,EntityId,RootId,NodeId,LodId,TransformId,EntityNameId,RootNameId,PartNameId;
+            public int Id,NameId,NodeId,LodId,TransformId,PartNameId;
         }
         static void WriteInstanced(SourceMeshScene scene,string output)
         {
@@ -391,8 +392,6 @@ namespace TxTools.CatiaPartTree.Conversion
             }
             foreach(var occurrence in occurrences)
             {
-                occurrence.EntityId=id++;
-                occurrence.RootId=id++;
                 occurrence.NodeId=id++;
                 occurrence.LodId=id++;
                 occurrence.TransformId=id++;
@@ -406,8 +405,6 @@ namespace TxTools.CatiaPartTree.Conversion
             int simplifierKey=id++,simplifierValue=id++,simplifyParamsKey=id++,simplifyParamsValue=id++;
             foreach(var occurrence in occurrences)
             {
-                occurrence.EntityNameId=id++;
-                occurrence.RootNameId=id++;
                 occurrence.PartNameId=id++;
             }
             foreach(var piece in pieces)piece.LateId=id++;
@@ -450,7 +447,7 @@ namespace TxTools.CatiaPartTree.Conversion
             }
             int totalFaces=pieces.Sum(p=>p.Faces.Length);
             var metaStream=MetaDataElement(scene.name);var metaSegment=Stable("jt8-metadata-v1/"+Digest(metaStream));
-            int descendantCount=1+assemblies.Count+occurrences.Count*4+definitions.Count(item=>item!=null&&item.GroupId!=0)+pieces.Count;
+            int descendantCount=1+assemblies.Count+occurrences.Count*2+definitions.Count(item=>item!=null&&item.GroupId!=0)+pieces.Count;
             var graph=Build(w=>{
                 w.Write(Element(Type("10dd103e"),1,Build(b=>{BaseNode(b,0);b.Write(1);b.Write(metaId);
                     b.Write(1);String(b,scene.FileName+".jt");Bounds(b,allLo,allHi);b.Write(F(pieces.Sum(p=>Area(p))));
@@ -480,22 +477,18 @@ namespace TxTools.CatiaPartTree.Conversion
                 for(int i=0;i<occurrences.Count;i++)
                 {
                     var occurrence=occurrences[i];
-                    w.Write(PropertyString(occurrence.EntityNameId,ProductNodeName(occurrence.Name+"\\\\"+occurrence.Name,"asm",i)));
-                    w.Write(PropertyString(occurrence.RootNameId,ProductNodeName("Root","asm",i)));
                     w.Write(PropertyString(occurrence.PartNameId,ProductNodeName(occurrence.Name,"part",i)));
                 }
                 foreach(var piece in pieces)w.Write(LateRef(piece.LateId,piece.Segment,7));
                 End(w);
                 w.Write((short)1);
-                w.Write(2+assemblies.Count+occurrences.Count*3+pieces.Count);
+                w.Write(2+assemblies.Count+occurrences.Count+pieces.Count);
                 NodeProperties(w,0,partTypeKey,partTypeValue,nameKey,assemblyName,frameKey,frameValue);
                 NodeProperties(w,metaId,unitKey,unitValue,metaKey,metaLate);
                 foreach(var assembly in assemblies)
                     NodeProperties(w,assembly.Id,nameKey,assembly.NameId,partTypeKey,partTypeValue,unitKey,unitValue);
                 foreach(var occurrence in occurrences)
                 {
-                    NodeProperties(w,occurrence.EntityId,nameKey,occurrence.EntityNameId,unitKey,unitValue);
-                    NodeProperties(w,occurrence.RootId,nameKey,occurrence.RootNameId,unitKey,unitValue);
                     NodeProperties(w,occurrence.NodeId,nameKey,occurrence.PartNameId,unitKey,unitValue);
                 }
                 foreach(var piece in pieces)
@@ -523,14 +516,12 @@ namespace TxTools.CatiaPartTree.Conversion
             if(!ReferenceEquals(node,root))assemblies.Add(node);
             foreach(var child in node.Children)CollectInstanced(child,root,assemblies,occurrences);
         }
-        static int EntryId(InstancedNode node){return node.Part?node.EntityId:node.Id;}
+        static int EntryId(InstancedNode node){return node.Part?node.NodeId:node.Id;}
         static void WriteInstancedNodes(BinaryWriter w,InstancedNode node,Definition[] definitions)
         {
             if(node.Part)
             {
-                w.Write(MetaDataNode(node.EntityId,new[]{node.RootId},node.TransformId));
-                w.Write(MetaDataNode(node.RootId,new[]{node.NodeId}));
-                w.Write(PartNode(node.NodeId,node.LodId));
+                w.Write(PartNode(node.NodeId,node.LodId,node.TransformId));
                 w.Write(RangeLodNode(node.LodId,definitions[node.Definition].SharedChild));
                 return;
             }
@@ -617,6 +608,7 @@ namespace TxTools.CatiaPartTree.Conversion
                 var meshes=partShapes[source.PartIndex];
                 if(meshes==null||meshes.Length==0)return;
                 var part=CreatePart(meshes,name,pieces,roundedCache);
+                if(part!=null)part.IsBody=true;
                 if(part!=null)parent.Children.Add(new SceneNode{Name=part.Name,Part=part});
                 return;
             }
@@ -630,15 +622,18 @@ namespace TxTools.CatiaPartTree.Conversion
             if(!ReferenceEquals(node,root))assemblies.Add(node);
             foreach(var child in node.Children)Collect(child,root,parts,assemblies);
         }
-        static int EntryId(SceneNode node){return node.Part==null?node.Id:node.Part.EntityId;}
+        static int EntryId(SceneNode node){return node.Part==null?node.Id:node.Part.IsBody?node.Part.NodeId:node.Part.EntityId;}
         static void WriteNodes(BinaryWriter w,SceneNode node)
         {
             if(node.Part!=null)
             {
                 var part=node.Part;
                 // Match the entity and Root assembly nodes of the PS library.
-                w.Write(MetaDataNode(part.EntityId, new[] { part.RootId }));
-                w.Write(MetaDataNode(part.RootId, new[] { part.NodeId }));
+                if (!part.IsBody)
+                {
+                    w.Write(MetaDataNode(part.EntityId, new[] { part.RootId }));
+                    w.Write(MetaDataNode(part.RootId, new[] { part.NodeId }));
+                }
                 w.Write(PartNode(part.NodeId, part.LodId));
                 int lodChild = part.GroupId == 0 ? part.Pieces[0].ShapeId : part.GroupId;
                 w.Write(RangeLodNode(part.LodId, lodChild));
@@ -654,7 +649,7 @@ namespace TxTools.CatiaPartTree.Conversion
         // Build the output tree. A source assembly manifest keeps its containers;
         // a single part or a legacy flat manifest becomes one level under the root.
         static void WriteCore(string sceneName,string fileName,string frameProperty,MeshShape[] shapes,AssemblyStructureNode structure,
-            MeshShape[][] partShapes,string output)
+            MeshShape[][] partShapes,string output,bool directParts=false)
         {
             var pieces=new List<Piece>();
             // float32 取整与校验每个 mesh 只做一次，各颜色分组共享同一份，避免
@@ -666,6 +661,7 @@ namespace TxTools.CatiaPartTree.Conversion
                 foreach(var mesh in shapes)
                 {
                     var part=CreatePart(new[]{mesh},string.IsNullOrWhiteSpace(mesh.name)?sceneName:mesh.name,pieces,roundedCache);
+                    if(part!=null)part.IsBody=directParts;
                     if(part!=null)root.Children.Add(new SceneNode{Name=part.Name,Part=part});
                 }
             }
@@ -686,8 +682,11 @@ namespace TxTools.CatiaPartTree.Conversion
             }
             foreach (var part in parts)
             {
-                part.EntityId = id++;
-                part.RootId = id++;
+                if (!part.IsBody)
+                {
+                    part.EntityId = id++;
+                    part.RootId = id++;
+                }
                 part.NodeId = id++;
                 part.LodId = id++;
                 if (part.Pieces.Count > 1) part.GroupId = id++;
@@ -698,8 +697,11 @@ namespace TxTools.CatiaPartTree.Conversion
             int simplifierKey = id++, simplifierValue = id++, simplifyParamsKey = id++, simplifyParamsValue = id++;
             foreach (var part in parts)
             {
-                part.EntityNameId = id++;
-                part.RootNameId = id++;
+                if (!part.IsBody)
+                {
+                    part.EntityNameId = id++;
+                    part.RootNameId = id++;
+                }
                 part.NameId = id++;
             }
             foreach (var piece in pieces) piece.LateId = id++;
@@ -711,7 +713,7 @@ namespace TxTools.CatiaPartTree.Conversion
             var allHi=new[]{double.MinValue,double.MinValue,double.MinValue};
             foreach(var piece in pieces)Extents(piece,allLo,allHi);
             var metaStream=MetaDataElement(sceneName);var metaSegment=Stable("jt8-metadata-v1/"+Digest(metaStream));
-            int descendantCount = 1 + assemblies.Count + parts.Count * 4 + parts.Count(part => part.GroupId != 0) + pieces.Count;
+            int descendantCount = 1 + assemblies.Count + parts.Sum(item => item.IsBody ? 2 : 4) + parts.Count(part => part.GroupId != 0) + pieces.Count;
             var graph=Build(w=>{
                 w.Write(Element(Type("10dd103e"),1,Build(b=>{BaseNode(b,0);b.Write(1);b.Write(metaId);
                     b.Write(1);String(b,fileName+".jt");Bounds(b,allLo,allHi);b.Write(F(pieces.Sum(p=>Area(p))));
@@ -737,23 +739,29 @@ namespace TxTools.CatiaPartTree.Conversion
                 for(int i=0;i<parts.Count;i++)
                 {
                     var part=parts[i];
-                    string entityPath = part.Name + "\\\\" + part.Name;
-                    w.Write(PropertyString(part.EntityNameId, ProductNodeName(entityPath, "asm", i)));
-                    w.Write(PropertyString(part.RootNameId, ProductNodeName("Root", "asm", i)));
+                    if (!part.IsBody)
+                    {
+                        string entityPath = part.Name + "\\\\" + part.Name;
+                        w.Write(PropertyString(part.EntityNameId, ProductNodeName(entityPath, "asm", i)));
+                        w.Write(PropertyString(part.RootNameId, ProductNodeName("Root", "asm", i)));
+                    }
                     w.Write(PropertyString(part.NameId, ProductNodeName(part.Name, "part", i)));
                 }
                 foreach (var piece in pieces) w.Write(LateRef(piece.LateId, piece.Segment, 7));
                 End(w);
                 w.Write((short)1);
-                w.Write(2 + assemblies.Count + parts.Count * 3 + pieces.Count);
+                w.Write(2 + assemblies.Count + parts.Sum(item => item.IsBody ? 1 : 3) + pieces.Count);
                 NodeProperties(w, 0, partTypeKey, partTypeValue, nameKey, assemblyName, frameKey, frameValue);
                 NodeProperties(w, metaId, unitKey, unitValue, metaKey, metaLate);
                 foreach (var assembly in assemblies)
                     NodeProperties(w, assembly.Id, nameKey, assembly.NameId, partTypeKey, partTypeValue, unitKey, unitValue);
                 foreach (var part in parts)
                 {
-                    NodeProperties(w, part.EntityId, nameKey, part.EntityNameId, unitKey, unitValue);
-                    NodeProperties(w, part.RootId, nameKey, part.RootNameId, unitKey, unitValue);
+                    if (!part.IsBody)
+                    {
+                        NodeProperties(w, part.EntityId, nameKey, part.EntityNameId, unitKey, unitValue);
+                        NodeProperties(w, part.RootId, nameKey, part.RootNameId, unitKey, unitValue);
+                    }
                     NodeProperties(w, part.NodeId, nameKey, part.NameId, unitKey, unitValue);
                 }
                 foreach (var piece in pieces)

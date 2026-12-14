@@ -657,7 +657,7 @@ namespace TxTools.WeldGunDefiner.UI
             linkGrid.RowCount = 3;
             linkGrid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
-            AddLinkCell("Fixed Link 固定枪体", ref _gridFixedLink, _model.FixedLinkBodies, 0, 0, PsSdkHelper.ColorFixed);
+            AddLinkCell("base_link 固定枪体（未选自动归入）", ref _gridFixedLink, _model.FixedLinkBodies, 0, 0, PsSdkHelper.ColorFixed);
             AddLinkCell("Input Link 活塞缸体", ref _gridInputLink, _model.InputLinkBodies, 1, 0, PsSdkHelper.ColorInput);
             AddLinkCell("Coupler Link 活塞杆/连杆", ref _gridCouplerLink, _model.CouplerLinkBodies, 0, 1, PsSdkHelper.ColorCoupler);
             AddLinkCell("Output Link 动臂", ref _gridOutputLink, _model.OutputLinkBodies, 1, 1, PsSdkHelper.ColorOutput);

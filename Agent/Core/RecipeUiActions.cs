@@ -49,6 +49,7 @@ namespace TxTools.Agent.Core
                         ["name"] = p.Name, ["label"] = p.Label, ["kind"] = p.Kind,
                         ["typeHint"] = p.TypeHint, ["required"] = p.Required,
                         ["def"] = p.Default, ["help"] = p.Help, ["objectFilter"] = p.ObjectFilter,
+                        ["multiline"] = p.Multiline,
                         ["objectTypes"] = new JArray(), ["objectTypesLoaded"] = !p.ObjectFilter,
                         ["choices"] = JArray.FromObject(p.Choices ?? new List<RecipeChoice>())
                     }))

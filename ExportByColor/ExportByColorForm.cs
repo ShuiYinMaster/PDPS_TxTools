@@ -534,8 +534,10 @@ namespace TxTools.ExportByColor
         {
             var route = _exportTabs.SelectedIndex == 0 ? _cgrMode : _meshFormat;
             string format = route.Format;
-            if (!TryGetExportResources(out var picked)) return;
-            if (route.UsesJt)
+            bool allVisible = _chkAllVisible.Checked;
+            List<ITxObject> picked = null;
+            if (!allVisible && !TryGetExportResources(out picked)) return;
+            if (!allVisible && route.UsesJt)
             {
                 try
                 {
@@ -596,7 +598,7 @@ namespace TxTools.ExportByColor
             _progress.Value = 0;
             _lastProgressBucket = -1;
             Log("=== 开始导出 " + format + " ===");
-            Log("资源: " + picked.Count + " 个, 原点: " + (origin.Length > 0 ? origin : "世界坐标"));
+            Log("资源: " + (allVisible ? "全部可见" : picked.Count + " 个") + ", 原点: " + (origin.Length > 0 ? origin : "世界坐标"));
             if (!includePsParents) Log("[无层级导出] 导出资源直接置于输出装配根节点。");
             if (reconstructCylinders && route.Backend != cgrBackend)
                 Log("[CGR] 内外圆柱重建已启用，使用支持圆柱面和圆边的线面编码。");
@@ -624,18 +626,18 @@ namespace TxTools.ExportByColor
                 if (format == "JT_3DXML")
                 {
                     _svc.RunJtToThreeDXmlAsync(picked, output, reconstructCylinders, originLocation,
-                        Log, SetProgress, complete, cancellation.Token, includePsParents);
+                        Log, SetProgress, complete, cancellation.Token, includePsParents, allVisible);
                 }
                 else if (format == "JT_CGR")
                 {
                     Log("JT 模式：从资源解析 JT 文件生成 CGR；外观读取关联零件三角面并变换到外观位置，再插入 CATIA。");
                     _svc.RunJtToCgrAsync(picked, Log, SetProgress, complete, cgrBackend, reconstructCylinders, originLocation,
-                        cancellation.Token, includePsParents);
+                        cancellation.Token, includePsParents, allVisible);
                 }
                 else
                 {
                     _svc.RunAsync(picked, origin, format, output, _exportTabs.SelectedIndex == 1 && _mergeMeshes.Checked,
-                        Log, SetProgress, complete, cgrBackend, reconstructCylinders, originLocation, cancellation.Token, includePsParents);
+                        Log, SetProgress, complete, cgrBackend, reconstructCylinders, originLocation, cancellation.Token, includePsParents, allVisible);
                 }
             }
             catch (Exception ex)
