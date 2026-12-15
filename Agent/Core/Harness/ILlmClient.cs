@@ -19,13 +19,7 @@ namespace TxAgent.Core
         public LlmRequest()
         {
             Temperature = 0.2;
-            // 【别设成 4096】推理模型的 reasoning_content 计入输出预算,
-            // 一段 7000 字的思考链就要 5000+ token —— 4096 会让模型思考到一半被截断,
-            // 返回 content 和 tool_calls 全空,表现为"任务未正常结束",极难定位。
-            //
-            // 输出预算过高时，重复生成会占用更多 token。
-            // 12k 对思考链够用,而退化时能早点被掐掉。
-            MaxTokens = 12288;
+            MaxTokens = 0; // 省略 max_tokens，使用服务端默认值。
         }
     }
 

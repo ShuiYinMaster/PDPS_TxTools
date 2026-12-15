@@ -28,10 +28,7 @@ namespace TxAgent.Core
         public int MaxLlmRetries { get; set; }
 
         /// <summary>
-        /// 单次响应的输出预算(max_tokens)。
-        /// 【推理模型的 reasoning_content 计入这个预算】—— 给小了会在思考中途被截断，
-        /// 返回空 content 且无 tool_calls，表现为任务莫名其妙结束。
-        /// 给大不花钱：只按实际生成量计费，这只是上限。
+        /// 单次响应的输出预算，0 表示使用服务端默认值。
         /// </summary>
         public int MaxTokens { get; set; }
 
@@ -53,7 +50,7 @@ namespace TxAgent.Core
             MaxConsecutiveToolFailures = 6;
             FailureHintThreshold = 3;
             MaxLlmRetries = 2;
-            MaxTokens = 16384;
+            MaxTokens = 0;
             ReadOnlyPhase = false;
             AutoRestorePoint = true;
             EnableStreaming = true;
@@ -247,8 +244,8 @@ namespace TxAgent.Core
                 }
 
                 if (response.Truncated)
-                    _host.Log("warn", "本轮输出被 max_tokens 截断 (completion="
-                        + response.CompletionTokens + ", limit=" + _options.MaxTokens + ")");
+                    _host.Log("warn", "本轮达到输出或上下文上限 (completion="
+                        + response.CompletionTokens + ", limit=" + (_options.MaxTokens > 0 ? _options.MaxTokens.ToString() : "服务端默认") + ")");
 
                 // 本轮内容已经或即将入会话，缓冲作废
                 _partial.Length = 0;
@@ -317,10 +314,7 @@ namespace TxAgent.Core
                     if (hasPayload)
                         result.StopReason = "正常结束";
                     else if (response.Truncated)
-                        result.StopReason = "模型输出预算(max_tokens=" + _options.MaxTokens
-                            + ")在思考阶段就耗尽了，没能产出回答。"
-                            + "推理模型的思考链计入输出预算 —— 调大 AgentLoopOptions.MaxTokens，"
-                            + "或换用非思考模式";
+                        result.StopReason = "思考阶段已达到输出或上下文上限，未能生成回答。请缩短上下文或拆分任务。";
                     else
                         result.StopReason = "模型返回空响应(无内容也无工具调用)"
                             + (string.IsNullOrEmpty(response.FinishReason)
@@ -402,7 +396,7 @@ namespace TxAgent.Core
                     // 否则模型会以为格式写错了，原样重发一遍再次被截断。
                     if (response.Truncated && !string.IsNullOrEmpty(call.ArgumentsJson))
                     {
-                        _host.Log("warn", "本轮被 max_tokens 截断，工具 "
+                        _host.Log("warn", "本轮达到输出或上下文上限，工具 "
                             + call.Name + " 的参数可能不完整");
                     }
 
@@ -588,7 +582,7 @@ namespace TxAgent.Core
                 {
                     Messages = new List<ChatMessage>(session.Messages),
                     Tools = tools,
-                    MaxTokens = _options.MaxTokens > 0 ? _options.MaxTokens : 16384
+                    MaxTokens = _options.MaxTokens
                 };
 
                 try

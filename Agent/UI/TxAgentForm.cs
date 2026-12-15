@@ -2176,7 +2176,15 @@ namespace TxTools.Agent.UI
                 finally { if (!_sessionClosed) TxTools.Agent.TxAgentCommand.SetPetState("thinking"); }
             };
             var harnessLoop = loop as TxTools.Agent.Harness.HarnessAgentLoop;
-            if (harnessLoop != null) harnessLoop.HostConfirmationRequest = AskHostConfirmation;
+            if (harnessLoop != null)
+            {
+                harnessLoop.HostConfirmationRequest = AskHostConfirmation;
+                var providerId = _currentProviderId;
+                harnessLoop.ModelReported += (model, fingerprint) => PostJs(new
+                {
+                    type = "modelReported", providerId, requested = options.Model, model, fingerprint
+                });
+            }
             loop.AskUserRequest = (question, kind, choices) =>
             {
                 if (_sessionClosed) return null;

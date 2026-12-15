@@ -34,7 +34,7 @@ namespace TxTools.Agent.Core
         public string ProviderId { get; set; }
         public string Model { get; set; }
         /// <summary>Official DeepSeek V4: low / high / max. Other providers keep their defaults.</summary>
-        public string ReasoningEffort { get; set; } = "low";
+        public string ReasoningEffort { get; set; }
         public string ApprovalMode { get; set; }
         /// <summary>启用的工具组(ToolGate)。null/空 = 用代码默认值。</summary>
         public List<string> EnabledToolGroups { get; set; }

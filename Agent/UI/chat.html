@@ -1733,6 +1733,10 @@ window.dispatchMessage = function (json) {
     catch (e) { console.error("dispatchMessage parse:", e); return; }
 
     switch (msg.type) {
+        case "modelReported":
+            state.modelReport = msg;
+            refreshModelPicker();
+            break;
         case "modelList":
             onModelList(msg.items, msg.current, msg.providers, msg.currentProvider);
             if (document.getElementById("settings-modal").classList.contains("show"))
@@ -1797,6 +1801,7 @@ document.getElementById("model-select").addEventListener("change", (e) => {
     const providerId = opt.dataset.providerId || state.currentProviderId;
     const model = opt.dataset.model || opt.value;
 
+    state.modelReport = null;
     state.currentProviderId = providerId;
     refreshModelPicker();
     closeModelPicker(true);
@@ -2114,6 +2119,24 @@ function openModelPicker() {
     if (selected) selected.focus();
 }
 
+function modelDisplay(option, report) {
+    const id = option.dataset.model || option.value;
+    const provider = option.dataset.providerId;
+    const details = [id];
+    let label = option.textContent;
+    // https://api-docs.deepseek.com/updates/ — 公告快照，不能从指纹推算版本。
+    if (provider === 'deepseek' && id === 'deepseek-flash') {
+        label = 'V4.1 Flash · 1214（公告）';
+        details.push('2026-12-14 官方公告：DeepSeek-V4.1-Flash-1214（别名可能更新）');
+    }
+    if (report && report.providerId === provider && report.requested === id) {
+        if (report.model && report.model !== id) label = report.model;
+        details.push('最近响应模型：' + (report.model || '未提供'));
+        if (report.fingerprint) details.push('后端指纹：' + report.fingerprint);
+    }
+    return { label, title: details.join('\n') };
+}
+
 function refreshModelPicker() {
     const sel = document.getElementById('model-select');
     const trigger = document.getElementById('model-trigger');
@@ -2125,7 +2148,8 @@ function refreshModelPicker() {
     if (selected) trigger.appendChild(createModelLogo(selected.dataset.model || selected.value, providerFor(selected)));
     const label = document.createElement('span');
     label.className = 'model-label';
-    label.textContent = selected ? selected.textContent : '暂无可用模型';
+    const display = selected && modelDisplay(selected, state.modelReport);
+    label.textContent = display ? display.label : '暂无可用模型';
     trigger.appendChild(label);
     const chevron = document.createElement('span');
     chevron.className = 'model-chevron';
@@ -2133,7 +2157,7 @@ function refreshModelPicker() {
     chevron.setAttribute('aria-hidden', 'true');
     trigger.appendChild(chevron);
     const provider = selected && providerFor(selected);
-    trigger.title = selected ? (provider ? provider.displayName + ' / ' : '') + label.textContent : label.textContent;
+    trigger.title = selected ? (provider ? provider.displayName + ' / ' : '') + display.title : label.textContent;
     trigger.setAttribute('aria-label', '选择模型：' + trigger.title);
 
     menu.innerHTML = '';
@@ -2149,9 +2173,10 @@ function refreshModelPicker() {
         button.appendChild(createModelLogo(option.dataset.model || option.value, providerFor(option)));
         const text = document.createElement('span');
         text.className = 'model-label';
-        text.textContent = option.textContent;
+        const display = modelDisplay(option, state.modelReport);
+        text.textContent = display.label;
         button.appendChild(text);
-        button.title = option.textContent;
+        button.title = display.title;
         const check = document.createElement('span');
         check.className = 'model-check';
         check.textContent = option.selected ? '✓' : '';

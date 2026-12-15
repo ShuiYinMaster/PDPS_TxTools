@@ -275,6 +275,7 @@ namespace TxTools.Agent.Core
                     var reasoning = new StringBuilder();
                     var toolAcc = new SortedDictionary<int, ToolCallAcc>();
                     TokenUsage lastUsage = null;
+                    string responseModel = null, fingerprint = null, finishReason = null;
 
                     // 部分第三方代理端点(如阿里百炼代理的 deepseek 系列)不把思考放进
                     // reasoning_content 字段,而是把 <think>...</think> 原样塞在 content 里。
@@ -306,6 +307,10 @@ namespace TxTools.Agent.Core
                             JObject chunk;
                             try { chunk = JObject.Parse(data); } catch { continue; }
 
+                            // 最后的用量分片可能没有 choices。
+                            responseModel = chunk["model"]?.Value<string>() ?? responseModel;
+                            fingerprint = chunk["system_fingerprint"]?.Value<string>() ?? fingerprint;
+
                             // 顶层 usage（DeepSeek 在末尾 chunk 带回，需 stream_options.include_usage）
                             var usageTok = chunk["usage"];
                             if (usageTok != null && usageTok.Type == JTokenType.Object)
@@ -315,6 +320,7 @@ namespace TxTools.Agent.Core
 
                             var choices = chunk["choices"] as JArray;
                             if (choices == null || choices.Count == 0) continue;
+                            finishReason = choices[0]["finish_reason"]?.Value<string>() ?? finishReason;
                             var delta = choices[0]["delta"] as JObject;
                             if (delta == null) continue;
 
@@ -444,6 +450,9 @@ namespace TxTools.Agent.Core
                         }
                         if (calls.Count > 0) message.ToolCalls = calls;
                     }
+                    message.ResponseModel = responseModel;
+                    message.SystemFingerprint = fingerprint;
+                    message.FinishReason = finishReason;
                     return message;
                 }
             }

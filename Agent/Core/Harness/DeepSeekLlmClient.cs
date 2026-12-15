@@ -27,7 +27,8 @@ namespace TxTools.Agent.Harness
         private readonly DeepSeekClient _client;
 
         public string ModelId { get; private set; }
-        public string ReasoningEffort { get; set; } = "low";
+        public string ReasoningEffort { get; set; }
+        public event Action<string, string> ModelReported;
 
         /// <summary>
         /// 是否启用流式。默认 true;若某个 provider 的流式有问题,把它置 false 即可
@@ -54,6 +55,7 @@ namespace TxTools.Agent.Harness
                 if (resp == null || resp.Choices == null || resp.Choices.Count == 0)
                     return LlmResponse.Error("API 返回空响应(无 choices)。");
 
+                ModelReported?.Invoke(resp.Model, resp.SystemFingerprint);
                 var msg = resp.Choices[0].Message;
                 var outResp = BuildResponse(msg, false);
                 outResp.FinishReason = resp.Choices[0].FinishReason;
@@ -108,17 +110,19 @@ namespace TxTools.Agent.Harness
                 if (msg == null)
                     return LlmResponse.Error("流式返回空消息。");
 
+                ModelReported?.Invoke(msg.ResponseModel, msg.SystemFingerprint);
                 var outResp = BuildResponse(msg, true);
+                outResp.FinishReason = msg.FinishReason;
                 outResp.RepetitionHint = repetitionHint;
                 if (usage != null)
                 {
                     outResp.PromptTokens = usage.PromptTokens;
                     outResp.CompletionTokens = usage.CompletionTokens;
 
-                    // SendStreamAsync 只回聚合后的 ChatMessage,拿不到 finish_reason。
+                    // 兼容未返回 finish_reason 的代理。
                     // 用量贴着上限 + 没有任何产出 ⇒ 基本可判定是被 max_tokens 截断。
                     bool empty = string.IsNullOrWhiteSpace(outResp.Content) && !outResp.HasToolCalls;
-                    if (empty && req.MaxTokens > 0
+                    if (string.IsNullOrEmpty(msg.FinishReason) && empty && req.MaxTokens > 0
                         && usage.CompletionTokens >= req.MaxTokens - 32)
                         outResp.FinishReason = "length";
                 }
@@ -170,7 +174,7 @@ namespace TxTools.Agent.Harness
             var req = new ChatRequest
             {
                 Model = ModelId,
-                MaxTokens = Math.Max(1, request.MaxTokens),
+                MaxTokens = Math.Max(0, request.MaxTokens),
                 Temperature = request.Temperature,
                 Stream = stream,
                 Messages = TranslateMessages(request.Messages),
@@ -182,7 +186,8 @@ namespace TxTools.Agent.Harness
             if (_client.IsOfficialDeepSeek && (ModelId == LlmProviders.DeepSeekFlash
                 || ModelId.StartsWith("deepseek-v4", StringComparison.OrdinalIgnoreCase)))
             {
-                req.ReasoningEffort = ReasoningEffort == "high" || ReasoningEffort == "max" ? ReasoningEffort : "low";
+                if (ReasoningEffort == "low" || ReasoningEffort == "high" || ReasoningEffort == "max")
+                    req.ReasoningEffort = ReasoningEffort;
                 if (tools != null && tools.Count > 0)
                     for (int i = 0; i < req.Messages.Count; i++)
                     {

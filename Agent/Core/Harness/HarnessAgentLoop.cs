@@ -39,6 +39,11 @@ namespace TxTools.Agent.Harness
         private readonly PsAgentHost _host;
         private TxAgent.Core.ToolRegistry _harnessReg;
         private readonly DeepSeekLlmClient _llm;
+        public event Action<string, string> ModelReported
+        {
+            add { _llm.ModelReported += value; }
+            remove { _llm.ModelReported -= value; }
+        }
 
         private List<ChatMessage> _fullHistory = new List<ChatMessage>();
         private List<ChatMessage> _workingMemory = new List<ChatMessage>();
@@ -346,7 +351,7 @@ namespace TxTools.Agent.Harness
                 var loopOptions = new AgentLoopOptions
                 {
                     MaxIterations = Math.Max(0, _options.MaxIterations),
-                    MaxTokens = OutputBudgetFor(_options.Model),
+                    MaxTokens = _options.MaxTokens,
                     ReadOnlyPhase = false,
                     AutoRestorePoint = true,
                     EnableStreaming = true
@@ -711,28 +716,6 @@ namespace TxTools.Agent.Harness
                     return first + " " + content.Substring(nl + 1, nl2 - nl - 1).Trim();
             }
             return first;
-        }
-
-        /// <summary>
-        /// 单次响应的输出预算。
-        ///
-        /// 推理模型的思考链计入这个预算 —— 实测一次 7000 字的手工矩阵推导就要 5000+ token。
-        /// 给小了会在思考中途被截断,返回 content 和 tool_calls 全空,
-        /// 表现为"任务未正常结束",而真正的原因(finish_reason=length)完全看不出来。
-        /// 给大不花钱:只按实际生成量计费,预算只是上限。
-        /// 【别贪大】模型陷入重复循环时,预算有多大就烧多少 ——
-        /// 实测 32768 让一次退化烧掉一万多 token。12k 对思考链已经够用。
-        /// </summary>
-        private static int OutputBudgetFor(string model)
-        {
-            var m = (model ?? "").ToLowerInvariant();
-
-            // 支持超长输出的新一代模型
-            if (m == LlmProviders.DeepSeekFlash || m.Contains("deepseek-v4")) return 12288;
-            if (m.Contains("kimi-k3") || m.Contains("kimi-k2")) return 12288;
-            if (m.Contains("qwen3")) return 12288;
-
-            return 8192;
         }
 
         // ── 会话 <-> 历史 互转 ──

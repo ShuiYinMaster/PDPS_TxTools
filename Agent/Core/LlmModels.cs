@@ -18,7 +18,7 @@ namespace TxTools.Agent.Core
         [JsonProperty("tools", NullValueHandling = NullValueHandling.Ignore)]
         public List<ToolDef> Tools { get; set; }
 
-        [JsonProperty("max_tokens")] public int MaxTokens { get; set; }
+        [JsonProperty("max_tokens", DefaultValueHandling = DefaultValueHandling.Ignore)] public int MaxTokens { get; set; }
         [JsonProperty("temperature")] public double? Temperature { get; set; }
         [JsonProperty("stream")] public bool Stream { get; set; }
 
@@ -83,6 +83,11 @@ namespace TxTools.Agent.Core
     /// </summary>
     public sealed class ChatMessage
     {
+        // 仅用于本次流式响应，不回传给模型。
+        [JsonIgnore] internal string ResponseModel { get; set; }
+        [JsonIgnore] internal string SystemFingerprint { get; set; }
+        [JsonIgnore] internal string FinishReason { get; set; }
+
         [JsonProperty("role")] public string Role { get; set; }
 
         /// <summary>
@@ -283,6 +288,7 @@ namespace TxTools.Agent.Core
     {
         [JsonProperty("id")] public string Id { get; set; }
         [JsonProperty("model")] public string Model { get; set; }
+        [JsonProperty("system_fingerprint")] public string SystemFingerprint { get; set; }
         [JsonProperty("choices")] public List<Choice> Choices { get; set; }
         [JsonProperty("usage")] public TokenUsage Usage { get; set; }
     }
