@@ -24,6 +24,11 @@ namespace TxTools.Agent.Core
         string Execute(JObject input);
     }
 
+    internal interface ICancellableSceneTool
+    {
+        string Execute(JObject input, System.Threading.CancellationToken token);
+    }
+
     /// <summary>可选基类，默认只读、空参数表。</summary>
     public abstract class TxAgentToolBase : ITxAgentTool
     {

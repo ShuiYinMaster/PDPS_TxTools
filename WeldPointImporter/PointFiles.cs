@@ -11,12 +11,14 @@ namespace TxTools.WeldPointImporter
 {
     internal static class PointTableFile
     {
-        internal static PointReadResult Read(string path)
+        internal static PointReadResult Read(string path, bool requireName = false)
         {
             var result = new PointReadResult { SourceName = Path.GetFileNameWithoutExtension(path) };
-            var rows = Path.GetExtension(path).Equals(".xlsx", StringComparison.OrdinalIgnoreCase)
-                ? XlsxReader.Read(path).Primary?.Rows
-                : ReadDelimited(path);
+            var workbook = Path.GetExtension(path).Equals(".xlsx", StringComparison.OrdinalIgnoreCase)
+                ? XlsxReader.Read(path) : null;
+            if (requireName && workbook != null && workbook.Warnings.Count > 0)
+                throw new InvalidDataException("工作簿读取不完整：" + string.Join("；", workbook.Warnings.Take(3)));
+            var rows = workbook == null ? ReadDelimited(path) : workbook.Primary?.Rows;
             if (rows == null) return result;
             int heading = rows.FindIndex(row => row.Any(value => !string.IsNullOrWhiteSpace(value)));
             if (heading < 0) return result;
@@ -51,6 +53,7 @@ namespace TxTools.WeldPointImporter
                         default: throw new InvalidDataException("不支持坐标单位 " + unit);
                     }
                     string name = At(row, nameColumn);
+                    if (requireName && name.Length == 0) throw new InvalidDataException("智能体导入必须提供点名。");
                     if (name.Length == 0) name = "Point_" + (index - heading);
                     string confidence = At(row, confidenceColumn).ToLowerInvariant();
                     string method = At(row, methodColumn).ToLowerInvariant();

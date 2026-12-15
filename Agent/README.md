@@ -184,3 +184,97 @@ C#、Python 及相关工程写工具使用场景撤销分组；开启失败阻�
 输出包含实际网格最低点、支撑几何 ID、支撑面倾角、世界 X/Y 方向高差、共面误差以及校正计划。资源发生旋转时，X/Y 方向高差是世界轴方向，不代表资源的前后左右。`aligned` 只在写入后重新读取网格及位姿复查通过时返回；`verification_failed` 表示场景可能已变更，需检查结果或在当前 PS 工程 Ctrl+Z。实体重载在位姿撤销事务之外进行，位姿修改使用一个撤销分组，部分失败不自动回滚。
 
 最低点与支撑分析针对当前模型的三角化表示，精度受模型表示影响。底部候选识别采用保守规则，复杂底座可能需要明确支撑几何。它不修改各支脚的几何或装配尺寸。
+
+## 插件调用接口
+
+内置智能体和 MCP 共用 ToolRegistry。先查目录，再按具体工具的参数调用。MCP 客户端应使用 tools/list 返回的实际名称。工具组关闭后，对应工具不出现在插件详情中。目录只列与插件有关的工具，完整列表仍由注册表提供。
+
+| 工具 | 示例输入 | 结果 |
+| --- | --- | --- |
+| `list_txtools_plugins` | `{}` 或 `{"query":"焊点"}` | 查看 ID、标题、可否打开窗口、相关工具与读写属性 |
+| `list_txtools_plugins` | `{"exact_id":"linkage"}` | 额外返回工具说明和输入参数结构 |
+| `inspect_selected_linkage` | `{}` | 读取唯一选中设备的关节、Link 和从动公式 |
+| `preview_weld_duplicates` | `{"points":[[0,0,0],[0,0,1],[0,0,3]],"tolerance_mm":1}` | 预检同坐标系点，示例保留第 0、2 项，第 1 项与第 0 项重复 |
+| `open_txtools_plugin` | `{"id":"weld_import"}` | 仅请求打开交互窗口，按写工具策略控制，后续操作由用户在窗口中完成 |
+
+查重按传入顺序处理，距离等于容差也算重复。一次最多 2000 点，最多返回 100 条明细，完整计数见 duplicate_count。预检不读取场景，也不会刷新 MFG 焊点。窗口调用只接受 can_open 为 true 的 ID。open_requested 表示已发出打开请求，未验证窗口状态。
+
+扩展时在 Agent/Tools/PluginTools.cs 的 PluginEntry.All 中登记插件。窗口入口只绑定已审核的交互命令。需要自动处理数据时实现独立的 TxAgentToolBase，声明读写属性及输入结构，再把工具名关联到目录。不要在只读查询中分派写操作。
+
+使用 Windows PowerShell 5.1 执行 `Agent/maintenance/Test-PluginTools.ps1 -Bin <Release目录> -Sdk <eMPower目录>` 可离线检查目录、参数验证和查重。
+
+### 焊点工程导入
+
+先调用 `preview_weld_import`。输入为当前对话上传的 CSV、TSV、XLSX 文件 ID 或具名点数组，两者只能选一项。XLSX 读取首表。文件需要名称和 X、Y、Z 列，可用 Unit 指定 mm、cm、m、in，默认毫米。所有坐标都须在世界坐标系中。每批 1 至 2000 点，缺名、批内重名、坏行或非有限坐标都会阻止整批导入。
+
+```json
+{"mode":"validate","points":[{"name":"P01","xyz_mm":[100,220,80]},{"name":"P02","xyz_mm":[100,220,80.05]}],"tolerance_mm":0.1}
+```
+
+- `validate` 仅校验输入、统计范围和近点，不访问工程，不生成写入计划。
+- `new_only` 仅新增，跳过同名 MFG 焊点。若全部跳过，返回 `nothing_to_create`。
+- `refresh_all` 保留已有点的姿态，更新同名 MFG 位置和所有关联投影，同时新增其余点。目标工程存在多个同名匹配时停止。近点不会自动合并。
+
+例如 `{"mode":"new_only","operation":"Weld_01","file_id":"实际上传编号"}` 会预检工程。新增点需要未占用的根操作名。向用户说明预检结果，确认范围后将返回的 `plan_id`、`operation`、`mode`、`create`、`refresh`、`near_count`、`affected_projections` 七个字段原样提交给 `apply_weld_import`。只提交最近一次预检生成的计划，10 分钟内有效，限用一次。提交使用预检时的点数据快照，表格变更后需重新预检。
+
+提交前检查对话、工程、目标身份、位置和投影。写入使用原焊点导入插件的撤销分组，完成后读回位置（各轴容差 0.001 mm）与投影关联。检查 `complete` 和 `verified`，部分失败不会自动回滚。先复查场景，必要时在原工程按 Ctrl+Z，不要自动重试。内置智能体按写工具策略审批，外部 MCP 沿用远程写权限设置。
+
+### 连杆运动学接口
+
+先用 `inspect_selected_linkage` 读取唯一选中的设备。结果包含设备 ID、建模状态、Link 与几何 ID、关节 ID、父子关系、轴线、当前值、限位和公式。旋转关节 R 用度，直线关节 P 用毫米，公式使用 PS 原生单位。
+
+以下示例只校验结构，不访问场景。通过 `preview_linkage` 传入。
+
+```json
+{
+  "mode":"validate",
+  "joints":[
+    {"name":"A","parent":"base","type":"R","pivot_mm":[0,0,0],"axis":[0,0,1],"limits":[-45,90],"body_ids":["body1"]},
+    {"name":"B","parent":"A","type":"R","pivot_mm":[120,0,0],"axis":[0,0,1],"driver":"A","ratio":-2,"body_ids":["body2"]}
+  ]
+}
+```
+
+- 新建时改为 `create` 并加上 `device_id`。先在 PS 中开启运动学建模，使用实际零位世界坐标、单位轴向和真实几何 ID。按父级在前的顺序给出 1 至 32 个关节。每个关节建立一个运动 Link。未分配的可绑定几何自动归入基座。已有机构不会被清空。
+- 调整驱动软限位可用 `{"mode":"limits","device_id":"设备ID","joint_id":"关节ID","limits":[-30,60]}`。范围必须包含当前值，不得越过固定硬限位。不会改写硬限位。
+- 替换已有从动公式可用 `{"mode":"ratio","device_id":"设备ID","joint_id":"从动ID","driver_id":"驱动ID","ratio":-2}`。只允许同类型的驱动与从动轴，公式为驱动值乘非零比例。原公式会被整体替换。
+
+向用户说明预检返回的变更。获得授权后，将 `plan_id` 和完整的 `change` 对象传给 `apply_linkage`。只保留最近一次预检，10 分钟有效，限用一次。目标、姿态或关联几何变化后需重新预检。提交后检查 `complete` 和 `state`。异常时停止重试，检查原工程，必要时按 Ctrl+Z 撤销。
+
+接口创建 PS 原生机构，不生成工作台草图或预设姿态。结构检查不包含闭环求解、干涉检查或全行程仿真。修改已有机构后应复查原有姿态和工作台定义。
+
+### 焊接工程流程接口
+
+内置智能体和 MCP 共用 `preview_weld_workflow`、`apply_weld_workflow` 和 `weld_workflow_result`。先用 `find_operations` 或焊点导入结果中的 `operation_ids` 确认焊接操作，用 `find_objects` 获取机器人和其他对象 ID。每批传入 1 至 16 个焊接操作，每个操作都要有可读的焊点绑定和位姿。已有过渡点的操作可以检查、用于准备干涉集或作为映射参考，不能直接重排或重复规划。
+
+例如，以下请求预检两道未分配工序，锁定首尾各一个焊点。调用 `preview_weld_workflow` 前将示例 ID 换成实际工程的 ID。
+
+```json
+{
+  "mode": "assign_path",
+  "operation_ids": ["工序A的ID", "工序B的ID"],
+  "robot_ids": ["机器人1的ID", "机器人2的ID"],
+  "lock_first": 1,
+  "lock_last": 1
+}
+```
+
+| mode | 适用范围和附加参数 |
+| --- | --- |
+| group | 将焊点按绑定零件组合分组到复合操作 `target_id`。也可同时给出 `part_root_id` 和 `station_ids` 按结构分组。待定点留在原处。 |
+| map | 按 `reference_ids` 中的参考轨迹与新点一一匹配，写入副本。传入正数 `tolerance_mm`，最大 1000 mm，默认 `same_name=true`。参考与目标不能重叠。 |
+| audit | 只读检查已分配工序的可达性和静态干涉。查看 `details.checks` 和 `details.blockers`，无需提交。 |
+| collision_sets | 为 `robot_ids` 中缺少干涉集的机器人创建集合。核对检查对象数、障碍物数和是否开启全局碰撞检查。保留已有集合。提交后重新预检路径。 |
+| assign | 针对未分配工序，从 `robot_ids` 中选取整道工序全点可达且静态检查通过的机器人，按本批焊点数均衡负载。 |
+| order | 优化已分配工序的焊序。仅采用估算时间更短的顺序。 |
+| path | 保留焊序，规划路径并验证整段回放。 |
+| order_path | 对已分配工序先优化焊序，再规划和回放。 |
+| assign_path | 使用 `robot_ids` 分配机器人、复核、优化焊序、规划和回放。 |
+
+`robot_ids` 支持 1 至 8 台机器人。含排序的模式每道工序最多 300 个焊点，`lock_first` 至少为 1，`lock_last` 可为 0，默认各锁 1 点。节拍估算仅计相邻焊点间的 PTP 运动，不含焊接和过渡时间。分配和排序不保证全局最优。
+
+预检可能临时改变仿真姿态并在检查后恢复。先核对 `scope` 和 `details`。只有 `can_apply=true` 且已获授权时，才将返回的 `plan_id` 和完整原样的 `scope` 两个字段传给 `apply_weld_workflow`。新预检会替换旧计划，计划在当前对话和工程内 10 分钟有效，只能提交一次。提交前重新核对场景、检查结果和变更范围。
+
+静态检查无法证明运动全程无干涉。含路径的模式需要可用的干涉集，提交时才会执行动态规划，可能写入机器人配置、过渡点和外部轴。检查返回的 `complete` 及各工序 `reports`，只有整段回放验证通过才算路径完成。
+
+若连接超时，用原计划号调用 `weld_workflow_result`，例如 `{"plan_id":"原计划号"}`。仅在内存中保留本工具实例最近一次进入写入阶段的记录。取消、失败或部分完成时可能保留已写入内容，先核对工程和全局碰撞检查状态，必要时用 Ctrl+Z 撤销。结果不明确时不要自动重试。

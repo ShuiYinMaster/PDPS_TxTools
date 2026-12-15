@@ -311,6 +311,12 @@
     <Compile Include="Agent\Tools\RunPythonTool.cs" />
     <Compile Include="Agent\Tools\SnippetTools.cs" />
     <Compile Include="Agent\Tools\Vision\VisionTools.cs" />
+    <Compile Include="Agent\Tools\PluginTools.cs" />
+    <Compile Include="Agent\Tools\WeldScheduling.cs" />
+    <Compile Include="Agent\Tools\WeldWorkflow.cs" />
+    <Compile Include="Agent\Tools\WeldWorkflowTools.cs" />
+    <Compile Include="Agent\Tools\LinkageTools.cs" />
+    <Compile Include="Agent\Tools\WeldImportTools.cs" />
     <Compile Include="Agent\TxAgentCommand.cs" />
     <Compile Include="Agent\Core\AgentLoop.cs" />
     <Compile Include="Agent\Core\AuditLog.cs" />

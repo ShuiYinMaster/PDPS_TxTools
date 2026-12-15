@@ -418,6 +418,20 @@ namespace TxTools.AutoPathPlanner
             return svc;
         }
 
+        internal static void PreviewMembers(TxRobot robot, IEnumerable<ITxObject> customObstacles,
+            out List<ITxObject> checks, out List<ITxObject> obstacles)
+        {
+            using (var service = new CollisionSetService(null) { _robot = robot })
+                service.BuildRobotVsWorldLists(null, customObstacles, out checks, out obstacles);
+        }
+
+        internal bool MatchesNewPair(IEnumerable<ITxObject> checks, IEnumerable<ITxObject> obstacles)
+        {
+            return _ownedPair && _pair != null && _pair.Active &&
+                new HashSet<string>(checks.Select(o => o.Id)).SetEquals(_pair.FirstList.Cast<ITxObject>().Select(o => o.Id)) &&
+                new HashSet<string>(obstacles.Select(o => o.Id)).SetEquals(_pair.SecondList.Cast<ITxObject>().Select(o => o.Id));
+        }
+
         /// <summary>轻量场景签名：结构、位姿和组成员变化时使窗口缓存失效。</summary>
         public static string ScopeFingerprint(TxRobot robot)
         {

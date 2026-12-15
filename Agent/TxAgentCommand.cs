@@ -332,6 +332,17 @@ namespace TxTools.Agent
             var reg = new ToolRegistry();
 
             // 1) 原子工具 (能力的基本积木；越细，配方能组合出的解法越多)
+            reg.Register(new PluginCatalogTool(reg));
+            var workflow = new PreviewWeldWorkflowTool();
+            reg.Register(workflow);
+            reg.Register(new ApplyWeldWorkflowTool(workflow));
+            reg.Register(new WeldWorkflowResultTool(workflow));
+            var linkagePreview = new PreviewLinkageTool();
+            reg.Register(linkagePreview);
+            reg.Register(new ApplyLinkageTool(linkagePreview));
+            var weldPreview = new PreviewWeldImportTool();
+            reg.Register(weldPreview);
+            reg.Register(new ApplyWeldImportTool(weldPreview));
             reg.Register(new SceneQueryTool());     // 只读：查询选中对象 / 当前文档
             reg.Register(new CountObjectsTool());    // 只读：全场景按类型统计/枚举(数机器人等)
             reg.Register(new ListChildrenTool());    // 只读：展开组件数子对象(数 CD_L 下设备)

@@ -39,6 +39,7 @@ namespace TxTools.RobotReachabilityChecker.Services
         public InterferenceSession InterferenceSession { get; set; }
         public Action<string> InterferenceStage { get; set; }
         public bool ApplyLocationExternalAxes { get; set; }
+        public System.Threading.CancellationToken Cancellation { get; set; }
         public TxRobot PlanningRobot { get; set; }
         public RobotBrand UserSelectedBrand   { get; set; } = RobotBrand.Auto;
     }
@@ -171,6 +172,7 @@ namespace TxTools.RobotReachabilityChecker.Services
 
                 foreach (ITxRoboticLocationOperation loc in locs)
                 {
+                    options.Cancellation.ThrowIfCancellationRequested();
                     if (options.ApplyLocationExternalAxes)
                     {
                         foreach (var axis in savedAxes) axis.Key.CurrentValue = axis.Value;

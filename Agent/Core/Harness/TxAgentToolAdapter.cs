@@ -27,12 +27,14 @@ namespace TxTools.Agent.Harness
         private readonly ITxAgentTool _tool;
         private readonly Func<string> _getConvId; // [P3] 供 AutoGotcha 落库时取 convId
         private readonly bool _offUiThread;
+        private readonly System.Threading.CancellationToken _cancellation;
 
-        public TxAgentToolAdapter(ITxAgentTool tool, IAgentHost host, Func<string> getConvId = null)
+        public TxAgentToolAdapter(ITxAgentTool tool, IAgentHost host, Func<string> getConvId = null, System.Threading.CancellationToken cancellation = default)
         {
             _tool = tool ?? throw new ArgumentNullException(nameof(tool));
             Host = host;
             _getConvId = getConvId;
+            _cancellation = cancellation;
             _offUiThread = tool is ITxOffUiThreadTool;
         }
 
@@ -119,7 +121,8 @@ namespace TxTools.Agent.Harness
                 else
                 {
                     // 封送回 PS 主线程执行,期间可安全调用 Tecnomatix.Engineering
-                    output = host.Invoke(() => _tool.Execute(input));
+                    output = host.Invoke(() => _tool is ICancellableSceneTool cancellable
+                        ? cancellable.Execute(input, _cancellation) : _tool.Execute(input));
                 }
 
                 output = output ?? string.Empty;
@@ -330,7 +333,7 @@ namespace TxTools.Agent.Harness
                     var value = JObject.Parse(text);
                     if ((value["ok"] != null && value["ok"].Type == JTokenType.Boolean && !(bool)value["ok"]) ||
                         (value["success"] != null && value["success"].Type == JTokenType.Boolean && !(bool)value["success"])) return "tool";
-                    if ((toolName == "check_reachability" || toolName == "export_weld_screenshots") && (bool?)value["complete"] == false) return "partial";
+                    if ((toolName == "apply_weld_workflow" || toolName == "apply_linkage" || toolName == "apply_weld_import" || toolName == "check_reachability" || toolName == "export_weld_screenshots") && (bool?)value["complete"] == false) return "partial";
                     if (toolName == "correct_robot_base" && value["failures"] is JArray && ((JArray)value["failures"]).Count > 0) return "partial";
                     if (toolName == "scan_devices_z" || toolName == "align_devices_z") {
                         var summary = value["summary"] as JObject;

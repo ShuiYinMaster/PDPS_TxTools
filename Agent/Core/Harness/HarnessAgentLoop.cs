@@ -219,7 +219,7 @@ namespace TxTools.Agent.Harness
         /// BuildLoop 只在填 Key/切模型时才重跑,不能指望它。
         /// 两次重建之间工具集没变时,生成的 ToolDefs 完全一致,prompt 前缀缓存不受影响。
         /// </summary>
-        private void RebuildHarnessRegistry(ITool turnTool = null)
+        private void RebuildHarnessRegistry(ITool turnTool = null, CancellationToken cancellation = default)
         {
             var reg = new TxAgent.Core.ToolRegistry();
             foreach (var t in _tools.Tools)
@@ -231,7 +231,7 @@ namespace TxTools.Agent.Harness
                         "[TxAgent.Harness] 工具被 ToolGate 挡下(组未启用): " + (t.Name ?? "?"));
                     continue;
                 }
-                var adapter = new TxAgentToolAdapter(t, _host, () => _currentConvId); // [P3] 传入 convId 供 AutoGotcha
+                var adapter = new TxAgentToolAdapter(t, _host, () => _currentConvId, cancellation); // [P3] 传入 convId 供 AutoGotcha
                 try { reg.Register(adapter); }
                 catch (Exception ex)
                 {
@@ -328,7 +328,7 @@ namespace TxTools.Agent.Harness
             try
             {
                 // 会话中途 save/delete 的配方在这里生效(见方法注释)
-                RebuildHarnessRegistry(webSearch && _client.IsOfficialDeepSeek ? new DeepSeekSearchTool(_client, ct) : null);
+                RebuildHarnessRegistry(webSearch && _client.IsOfficialDeepSeek ? new DeepSeekSearchTool(_client, ct) : null, ct);
 
                 // [P5] 历史压缩:超轮数时把旧消息压缩为摘要
                 CompressHistory();

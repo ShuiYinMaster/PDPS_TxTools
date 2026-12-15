@@ -11,7 +11,7 @@ namespace TxTools.WeldPointImporter
 {
     internal sealed class PointWriteResult
     {
-        internal string OperationName, Error;
+        internal string OperationName, OperationId, Error;
         internal int Created, Updated, Skipped;
         internal bool SceneMayHaveChanged;
     }
@@ -79,6 +79,7 @@ namespace TxTools.WeldPointImporter
                     var operation = added > 0 ? root.CreateWeldOperation(operationData) : null;
                     if (added > 0 && operation == null) throw new InvalidOperationException("SDK 未返回焊接操作。");
                     result.OperationName = operation?.Name;
+                    result.OperationId = operation?.Id;
                     foreach (var point in points)
                     {
                         step = "创建焊点 “" + point.Name + "”";

@@ -347,7 +347,7 @@ namespace TxTools.LinkageKinematics
             return true;
         }
 
-        private static Dictionary<string, List<ITxObject>> Validate(LinkagePlan plan, ITxKinematicsModellable target,
+        internal static Dictionary<string, List<ITxObject>> Validate(LinkagePlan plan, ITxKinematicsModellable target,
             IReadOnlyDictionary<string, List<ITxObject>> bindings)
         {
             if (plan?.Links == null || plan.Joints == null || plan.Formulas == null || plan.Joints.Count == 0)

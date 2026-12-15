@@ -19,6 +19,7 @@ namespace TxTools.LinkageKinematics
         private readonly List<TxJoint> _joints;
         private readonly List<TxKinematicLink> _links;
         private readonly string _revision;
+        internal string Revision => _revision;
         private readonly int _poses;
 
         internal ExistingKinematics(ITxKinematicsModellable target)
