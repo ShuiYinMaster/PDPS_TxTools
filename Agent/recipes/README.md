@@ -27,6 +27,7 @@
 - [复合资源与复合操作创建探测](复合资源与复合操作创建探测.md) 可手动导入。对照三类节点的创建数据：`TxCompoundResourceCreationData` 与 `TxCompoundPartCreationData` 有可写 `TypeName`（创建时可指定类型，但为自由字符串，SDK 不提供候选清单），`TxCompoundOperationCreationData` 只有 `Name`/`Duration`/`Description`，没有类型字段。实测建节点并读 `eMSType` 与类型相关属性，可逐个试候选类型名；建完默认删除。
 - [强制结束建模](强制结束建模.md) 可手动导入。无参数、单按钮：对当前选择集调用 `ITxComponent.EndModeling`，**只强制目标文件名为 ASCII**（`<名>_<hash8>.cojt`），目录不限制。实测中文目录不影响，中文文件名必报 `TxComponentSaveAsFailedException`；原因在 `ComponentOperations.CopyComponentToLibrary` 内部把文件名转窄字符（ANSI），而 `path` 本身走宽字符 BSTR。目标目录优先库内 `_TxToolsEM`，不可写时退 `ProgramData`；`AppFuncCompatibility` 补丁可用时调用在补丁内执行。
 - [导出操作坐标](导出操作坐标.md) 可手动导入。导出所选操作的 X/Y/Z（mm）与 RX/RY/RZ，位置取 `ITxLocatableObject.AbsoluteLocation.Translation`，姿态取 `TxTransformation.RotationRPY_ZYX`（弧度，按参数换算度或保持弧度）。复合操作可递归收集子操作，只收 `ITxOperation`，焊点与几何不混入。保存为 `.xlsx`（复用 `XlsxWriter.Write`），保存路径由 `SaveFileDialog` 选出（反射调用，配方不引用 WinForms）；同时输出 Markdown 表格。
+- [还原焊点位置](还原焊点位置.md) 可手动导入。对选中操作（含复合操作子操作）的焊点位置施加 `逆(参考系) × 当前`，使参考系落到世界原点、姿态与世界系对齐；参考系取 `TxFrame` / 设备 / 资源的 `AbsoluteLocation`（未绑定时提示），参考系对象本身不动。先预览表格，`apply=true` 才写回 `ITxLocatableObject.AbsoluteLocation`。
 
 ## 验证范围
 
