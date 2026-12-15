@@ -139,14 +139,15 @@ namespace TxTools.WeldPointImporter
 
     internal sealed class ImportCurve
     {
-        internal readonly string Name;
+        internal readonly string OriginalName;
+        internal string Name;
         internal readonly bool IsLine;
         internal readonly IReadOnlyList<double[]> Vertices;
         internal readonly double Length;
 
         internal ImportCurve(string name, bool isLine, IEnumerable<double[]> vertices)
         {
-            Name = name;
+            OriginalName = Name = name;
             IsLine = isLine;
             var points = new List<double[]>();
             foreach (var point in vertices)

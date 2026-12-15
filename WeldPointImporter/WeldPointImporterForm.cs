@@ -59,6 +59,9 @@ namespace TxTools.WeldPointImporter
         private bool _showCurves;
         private string _curveSourceName = "连续特征", _curvePath;
         private PointNaming _naming = new PointNaming();
+        private PointNaming _curveNaming = new PointNaming { Main = "Seam" };
+        private NamingMode _curveNamingMode;
+        private readonly Label _thresholdLabel;
         private NamingMode _namingMode;
 
         internal WeldPointImporterForm(bool designer = false)
@@ -88,11 +91,14 @@ namespace TxTools.WeldPointImporter
             _biwSource.SelectedIndexChanged += (s, e) => ConfigureSource();
             _xmlMode.SelectedIndexChanged += (s, e) => ConfigureSource();
             _xmlSource.SelectedIndexChanged += (s, e) => ConfigureSource();
-            _namingRow.Controls.AddRange(new Control[] { Label("重复阈值 (mm)", _threshold), _threshold, _filter });
+            _thresholdLabel = Label("重复阈值 (mm)", _threshold);
+            _namingRow.Controls.AddRange(new Control[] { _thresholdLabel, _threshold, _filter });
             AddButton(_namingRow, "原始名称", () => Rename(NamingMode.Original));
             AddButton(_namingRow, "自动重命名", () => Rename(NamingMode.Standard));
             AddButton(_namingRow, "自定义命名", CustomizeNames);
-            AddButton(_namingRow, "移除所选点", RemoveSelected);
+            AddButton(_namingRow, "移除所选", RemoveSelected);
+            _grid.KeyDown += ListKeyDown;
+            _preview.KeyDown += ListKeyDown;
             _threshold.ValueChanged += (s, e) => Recheck(false);
             _filter.SelectedIndexChanged += (s, e) => RefreshRows(false);
             _skip.CheckedChanged += (s, e) => UpdateTarget();
@@ -202,8 +208,14 @@ namespace TxTools.WeldPointImporter
             };
             _grid.CellValuePushed += (s, e) =>
             {
-                if (!_showCurves && e.ColumnIndex == 0 && e.RowIndex >= 0 && e.RowIndex < _visible.Length)
-                    _points[_visible[e.RowIndex]].Name = Convert.ToString(e.Value)?.Trim() ?? "";
+                if (e.ColumnIndex != 0 || e.RowIndex < 0) return;
+                string name = Convert.ToString(e.Value)?.Trim();
+                if (_showCurves && e.RowIndex < _curves.Count)
+                {
+                    if (!string.IsNullOrEmpty(name)) _curves[e.RowIndex].Name = name;
+                }
+                else if (!_showCurves && e.RowIndex < _visible.Length)
+                    _points[_visible[e.RowIndex]].Name = name ?? "";
             };
             _grid.CellFormatting += (s, e) =>
             {
@@ -281,7 +293,7 @@ namespace TxTools.WeldPointImporter
                     text = "在 CATIA 中激活 CATPart 或 CATProduct，读取可测量实体的重心，请在预览中移除非焊点实体。";
                     break;
                 case Source.Curves:
-                    text = "读取 CATIA 图形集中的直线和曲线后，在 PS 中核对路径、JT 位置和关联操作，再创建连续特征。";
+                    text = "读取 CATIA 图形集中的直线和曲线。双击名称或按 F2 修改，Del 移除所选项。核对路径、JT 位置和关联操作后创建。";
                     break;
                 default:
                     text = "在 CATIA 中激活 CATPart 或 CATProduct，读取几何点。双击列表名称可单独修改。";
@@ -296,7 +308,8 @@ namespace TxTools.WeldPointImporter
             bool showCurves = source == Source.Curves;
             _curveDestinationRow.Visible = showCurves;
             _curveSummary.Visible = showCurves;
-            _statistics.Visible = _namingRow.Visible = !showCurves;
+            _statistics.Visible = !showCurves;
+            _thresholdLabel.Visible = _threshold.Visible = _filter.Visible = !showCurves;
             _read.Text = showCurves ? "读取线特征" : "读取点位";
             if (!_designer)
             {
@@ -309,7 +322,6 @@ namespace TxTools.WeldPointImporter
             _showCurves = showCurves;
             var headers = showCurves ? new[] { "特征名称", "类型", "长度 (mm)", "采样点" } : new[] { "点名称", "X (mm)", "Y (mm)", "Z (mm)" };
             for (int index = 0; index < headers.Length; index++) _grid.Columns[index].HeaderText = headers[index];
-            _grid.Columns[0].ReadOnly = showCurves;
             RefreshRows(true);
         }
 
@@ -401,7 +413,9 @@ namespace TxTools.WeldPointImporter
                     if (_lastRead.Curves.Count > 0)
                     {
                         if (!append) _curves.Clear();
+                        int firstCurve = _curves.Count;
                         _curves.AddRange(_lastRead.Curves);
+                        ApplyCurveNames(firstCurve);
                         _curveSourceName = _lastRead.SourceName ?? "连续特征";
                         RefreshRows(true);
                     }
@@ -516,6 +530,15 @@ namespace TxTools.WeldPointImporter
 
         private void Rename(NamingMode mode)
         {
+            if (_showCurves)
+            {
+                if (_curves.Count == 0 || !_grid.EndEdit()) return;
+                _curveNamingMode = mode;
+                ApplyCurveNames(0);
+                _grid.Invalidate();
+                SetStatus(PointStatus.Success, "已更新 " + _curves.Count + " 条线特征的名称。");
+                return;
+            }
             if (_points.Count == 0 || !_grid.EndEdit()) return;
             _namingMode = mode;
             ApplyNames(0);
@@ -539,24 +562,69 @@ namespace TxTools.WeldPointImporter
             }
         }
 
+        private void ApplyCurveNames(int first)
+        {
+            var used = new HashSet<string>(_curves.Take(first).Select(c => c.Name), StringComparer.OrdinalIgnoreCase);
+            int sequence = first;
+            for (int i = first; i < _curves.Count; i++)
+            {
+                var curve = _curves[i];
+                if (_curveNamingMode == NamingMode.Original) curve.Name = curve.OriginalName;
+                else
+                {
+                    do
+                    {
+                        curve.Name = _curveNamingMode == NamingMode.Custom ? _curveNaming.At(sequence)
+                            : (curve.IsLine ? "Line_" : "Curve_") + (sequence + 1).ToString("D3");
+                        sequence++;
+                    } while (!used.Add(curve.Name));
+                }
+            }
+        }
+
         private void CustomizeNames()
         {
-            if (_points.Count == 0) return;
-            using (var dialog = new PointNamingDialog(_naming))
+            if ((_showCurves ? _curves.Count : _points.Count) == 0) return;
+            using (var dialog = new PointNamingDialog(_showCurves ? _curveNaming : _naming))
             {
+                if (_showCurves) dialog.Text = "自定义线特征名称";
                 if (dialog.ShowDialog(this) != DialogResult.OK) return;
-                _naming = dialog.Value;
+                if (_showCurves) _curveNaming = dialog.Value;
+                else _naming = dialog.Value;
                 Rename(NamingMode.Custom);
             }
+        }
+
+        private void ListKeyDown(object sender, KeyEventArgs e)
+        {
+            if (_busy || _grid.IsCurrentCellInEditMode || _grid.RowCount == 0) return;
+            if (e.KeyData == Keys.Delete) RemoveSelected();
+            else if (e.KeyData == (Keys.Control | Keys.A)) _grid.SelectAll();
+            else if (e.KeyData == Keys.F2 && _grid.CurrentCell != null)
+            {
+                _grid.Focus();
+                _grid.CurrentCell = _grid[0, _grid.CurrentCell.RowIndex];
+                _grid.BeginEdit(true);
+            }
+            else return;
+            e.SuppressKeyPress = true;
         }
 
         private void RemoveSelected()
         {
             if (!_grid.EndEdit()) return;
-            var indexes = _grid.SelectedRows.Cast<DataGridViewRow>().Select(row => _visible[row.Index]).OrderByDescending(index => index).ToArray();
+            var indexes = _grid.SelectedRows.Cast<DataGridViewRow>().Select(row => _showCurves ? row.Index : _visible[row.Index]).OrderByDescending(index => index).ToArray();
+            if (indexes.Length == 0) return;
+            if (_showCurves)
+            {
+                foreach (var index in indexes) _curves.RemoveAt(index);
+                RefreshRows(true);
+                SetStatus(PointStatus.Success, "已移除 " + indexes.Length + " 条线特征。");
+                return;
+            }
             foreach (var index in indexes) _points.RemoveAt(index);
             Recheck(true);
-            if (indexes.Length > 0) SetStatus(PointStatus.Success, "已移除 " + indexes.Length + " 个点。");
+            SetStatus(PointStatus.Success, "已移除 " + indexes.Length + " 个点。");
         }
 
         private void ReadTarget()
@@ -632,20 +700,68 @@ namespace TxTools.WeldPointImporter
                     SetStatus(PointStatus.Success, "已准备 " + pending.Length + " 个 MFG 焊点。请在导入窗口执行导入。");
                     return;
                 }
-                var result = PsPointWriter.Create(_document, _generation, _operation.Text.Trim(), pending, _createMfg.Checked);
+                var result = PsPointWriter.Create(_document, _generation, _operation.Text.Trim(), pending, _createMfg.Checked, ChooseConflict);
+                if (result == null)
+                {
+                    SetStatus(PointStatus.Notice, "已取消导入，工程未修改。");
+                    return;
+                }
                 ReportCreation(result, pending.Length, "个焊点");
             }
             catch (Exception error) { SetStatus(PointStatus.Error, error.Message); }
         }
 
+        private PsPointWriter.ConflictChoice ChooseConflict(int existing, int added)
+        {
+            using (var dialog = new Form
+            {
+                Text = "发现同名 MFG 焊点", Font = FormUiKit.BaseFont, BackColor = FormUiKit.WinBg,
+                StartPosition = FormStartPosition.CenterParent, FormBorderStyle = FormBorderStyle.FixedDialog,
+                MinimizeBox = false, MaximizeBox = false, ShowInTaskbar = false,
+                AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink
+            })
+            {
+                var layout = new FlowLayoutPanel { AutoSize = true, FlowDirection = FlowDirection.TopDown, WrapContents = false, Padding = new Padding(14) };
+                layout.Controls.Add(new Label { AutoSize = true, Margin = new Padding(3, 3, 3, 12),
+                    Text = $"同名 {existing} 个    新增 {added} 个\n\n全部导入将刷新同名 MFG 和所有关联投影的位置，保留姿态。\n仅导入新增将跳过同名焊点，保留原位置。" });
+                var buttons = Row();
+                buttons.WrapContents = false;
+                var all = FormUiKit.MkButton("刷新位置并全部导入", false);
+                var onlyNew = FormUiKit.MkButton("仅导入新增焊点", true);
+                var cancel = FormUiKit.MkButton("取消", false);
+                all.DialogResult = DialogResult.Yes;
+                onlyNew.DialogResult = DialogResult.No;
+                cancel.DialogResult = DialogResult.Cancel;
+                buttons.Controls.AddRange(new Control[] { all, onlyNew, cancel });
+                layout.Controls.Add(buttons);
+                dialog.Controls.Add(layout);
+                dialog.CancelButton = cancel;
+                dialog.ActiveControl = onlyNew;
+                switch (dialog.ShowDialog(this))
+                {
+                    case DialogResult.Yes: return PsPointWriter.ConflictChoice.RefreshAll;
+                    case DialogResult.No: return PsPointWriter.ConflictChoice.NewOnly;
+                    default: return PsPointWriter.ConflictChoice.Cancel;
+                }
+            }
+        }
+
         private void ReportCreation(PointWriteResult result, int requested, string unit)
         {
+            if (result.Updated + result.Skipped > 0 && result.Error == null)
+            {
+                string created = result.Created > 0 ? $"在“{result.OperationName}”新增 {result.Created} 个，" : "";
+                string changed = result.Updated > 0 ? $"刷新 {result.Updated} 个同名焊点。" : $"跳过 {result.Skipped} 个同名焊点。";
+                SetStatus(result.SceneMayHaveChanged ? PointStatus.Success : PointStatus.Notice, created + changed +
+                    (result.SceneMayHaveChanged ? "可在 PS 中按 Ctrl+Z 撤销。" : "没有新增焊点，工程未修改。"));
+                return;
+            }
             if (result.Error == null)
                 SetStatus(PointStatus.Success, "已在 “" + result.OperationName + "” 创建 " + result.Created + " " + unit + "。可在 PS 中按 Ctrl+Z 撤销。");
             else
             {
                 string undo = result.SceneMayHaveChanged ? " 如需撤销本批次，请在 PS 中按 Ctrl+Z。" : "";
-                SetStatus(PointStatus.Error, "已确认创建 " + result.Created + "/" + requested + " " + unit + "。" + result.Error + undo);
+                SetStatus(PointStatus.Error, $"已处理 {result.Created + result.Updated}/{requested - result.Skipped} {unit}。" + result.Error + undo);
             }
         }
 
