@@ -621,6 +621,7 @@
     </Compile>
     <Compile Include="WeldGunDefiner\WeldGunDefinerCommand.cs" />
     <Compile Include="LinkageKinematics\LinkageBuilder.cs" />
+    <Compile Include="LinkageKinematics\ExistingKinematics.cs" />
     <Compile Include="LinkageKinematics\LinkageDefinition.cs" />
     <Compile Include="LinkageKinematics\LinkageCommand.cs" />
     <Compile Include="LinkageKinematics\LinkageForm.cs">

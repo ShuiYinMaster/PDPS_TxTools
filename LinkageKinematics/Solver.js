@@ -37,7 +37,7 @@
   const sub = (a, b) => expression("-", a, b);
   const mul = (a, b) => expression("*", a, b);
   const div = (a, b) => expression("/", a, b);
-  const square = term => expression("pow", term, constant(2));
+  const square = term => term.op === "sqrt" ? term.terms[0] : expression("pow", term, constant(2));
   const sin = term => expression("sin", term);
   const cos = term => expression("cos", term);
   const acos = term => expression("acos", term);
@@ -266,6 +266,11 @@
       }
     }
     for (const member of members) {
+      if (member.third && (member.type !== "rigid" || !byNode.has(member.third) ||
+          [member.a, member.b].includes(member.third) || byNode.get(member.third).type !== "free"))
+        throw new Error(member.name + " 的第三铰点须为独立的活动点。");
+      if (member.type === "cylinder" && !Number.isFinite(member.pinOffset ?? 0))
+        throw new Error(member.name + " 的侧铰偏置必须是有限数值。");
       if (typeof member.name !== "string" || !member.name.trim() || !MEMBER_TYPES.includes(member.type) ||
           !byNode.has(member.a) || !byNode.has(member.b) || member.a === member.b ||
           ![member.length, member.angle, member.value, member.gain].every(Number.isFinite) ||
@@ -301,6 +306,8 @@
     const poses = new Map();
     const inputs = Object.create(null);
     const lengths = new Map();
+    const axialLengths = new Map();
+    const corrections = new Map();
     const translations = new Map();
     const directions = new Map();
     const solvedAngles = new Map();
@@ -327,20 +334,30 @@
         travel = { source: travel, movement: member.id };
         translations.set(member.id, travel);
       }
-      lengths.set(member.id, ["linear", "cylinder"].includes(member.type)
-        ? add(constant(member.length), travel) : constant(member.length));
+      const length = ["linear", "cylinder"].includes(member.type)
+        ? add(constant(member.length), travel) : constant(member.length);
+      lengths.set(member.id, length);
+      if (member.type === "cylinder" && member.pinOffset) {
+        // B - A = L*u - e*perp(u). Intersections use the pin span, joints use u.
+        const e = constant(member.pinOffset);
+        axialLengths.set(member.id, length);
+        lengths.set(member.id, expression("sqrt", add(square(length), square(e))));
+        corrections.set(member.id, atan(e, length));
+      }
       if (["rotary", "linear"].includes(member.type)) {
         const angle = add(constant(member.angle * DEG), member.type === "rotary" ? travel : ZERO);
         directions.set(member.id, angle);
       }
     }
 
+    // Never substitute an exported barrel rotation for a pin-to-pin angle.
+    const chordFrame = member => corrections.has(member.id) ? undefined : member.id;
     function memberAngle(member) {
       if (!solvedAngles.has(member.id)) {
         const span = direction(member);
-        solvedAngles.set(member.id, { frame: member.id, source: atan(span.y, span.x) });
+        solvedAngles.set(member.id, { frame: chordFrame(member), source: atan(span.y, span.x) });
       }
-      return solvedAngles.get(member.id);
+      return add(solvedAngles.get(member.id), corrections.get(member.id) || ZERO);
     }
 
     function drivenAngle(member) {
@@ -371,9 +388,15 @@
 
     function saveIntersectionAngle(circle, node, angle) {
       if (circle.member.a === node.id) angle = add(angle, constant(Math.PI));
-      const frame = { frame: circle.member.id, source: angle };
+      const frame = { frame: chordFrame(circle.member), source: angle };
       solvedAngles.set(circle.member.id, frame);
       return frame;
+    }
+
+    function recordTravel(cylinder, minSpan, maxSpan) {
+      const endpoints = [minSpan, maxSpan].map(span =>
+        (Math.sqrt(Math.max(0, span ** 2 - (cylinder.pinOffset || 0) ** 2)) - cylinder.length) / cylinder.gain);
+      travelLimits.push({ driver: cylinder.driver, endpoints: endpoints.sort((a, b) => a - b) });
     }
 
     function intersect(node, first, second) {
@@ -384,7 +407,10 @@
         const initial = point(node);
         const normal = perpendicular(unit);
         const span = minus(origin, initial);
-        const ratio = div(dot(span, normal), r);
+        const gap = dot(span, normal);
+        if (first.member.type === "cylinder" && isConstant(gap))
+          recordTravel(first.member, Math.abs(gap.value), Infinity);
+        const ratio = div(gap, r);
         const foot = plus(initial, scale(unit, dot(span, unit)));
         const height = mul(r, sin(acos(ratio)));
         const side = choose(node, foot, height, unit, ratio, first.member.name + " 与导轨");
@@ -408,9 +434,7 @@
           : second.member.type === "cylinder" && isConstant(r) ? second.member : null;
         if (cylinder) {
           const fixedRadius = cylinder === first.member ? s.value : r.value;
-          const endpoints = [Math.abs(distance.value - fixedRadius), distance.value + fixedRadius]
-            .map(length => (length - cylinder.length) / cylinder.gain).sort((a, b) => a - b);
-          travelLimits.push({ driver: cylinder.driver, endpoints });
+          recordTravel(cylinder, Math.abs(distance.value - fixedRadius), distance.value + fixedRadius);
         }
         // Preserve the RPRR dependency pattern: solve the actuator angle, then the local joint angle.
         if (cylinder === first.member) {
@@ -436,7 +460,8 @@
       const pivot = { source: pivotAngle, alternative: mul(side, fromBaseline) };
       const sine = sin(pivot);
       const projection = div(add(sub(square(s), distanceSquared), square(r)), mul(constant(2), r));
-      const relative = mul(side, triangleAngle(mul(distance, sine), projection));
+      const relative = add(mul(side, triangleAngle(mul(distance, sine), projection)),
+        sub(corrections.get(second.member.id) || ZERO, corrections.get(first.member.id) || ZERO));
       relativeAngles.set(first.member.id + ":" + second.member.id, relative);
       relativeAngles.set(second.member.id + ":" + first.member.id, mul(constant(-1), relative));
 
@@ -454,6 +479,11 @@
       return true;
     }
 
+    const thirdPins = new Map();
+    for (const m of members.filter(m => m.third)) {
+      if (thirdPins.has(m.third)) throw new Error("第三铰点只能由一根刚性杆确定。");
+      thirdPins.set(m.third, m);
+    }
     let progressed;
     do {
       progressed = false;
@@ -474,6 +504,19 @@
       }
       for (const node of nodes) {
         if (poses.has(node.id)) continue;
+        // A ternary link carries the third pin in its own rigid coordinate frame.
+        const link = thirdPins.get(node.id);
+        if (link) {
+          if (!poses.has(link.a) || !poses.has(link.b)) continue;
+          const a = byNode.get(link.a), b = byNode.get(link.b);
+          const angle = Math.atan2(node.y - a.y, node.x - a.x) - Math.atan2(b.y - a.y, b.x - a.x);
+          const radius = Math.hypot(node.x - a.x, node.y - a.y);
+          if (Math.min(radius, Math.hypot(node.x - b.x, node.y - b.y)) <= .05)
+            throw new Error(link.name + " 的第三铰点与端点过近。");
+          poses.set(node.id, plus(poses.get(link.a), scale(axis(add(memberAngle(link), constant(angle))), constant(radius))));
+          progressed = true;
+          continue;
+        }
         const circles = [];
         for (const member of members) {
           if (directions.has(member.id)) continue;
@@ -505,7 +548,7 @@
       const length = lengths.get(member.id);
       if (member.type === "cylinder") {
         constraints.push({
-          terms: [length],
+          terms: [axialLengths.get(member.id) || length],
           check: ([value]) => value > 0,
           message: member.name + " 的缸长必须大于零。"
         });

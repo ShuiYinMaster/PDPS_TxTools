@@ -13,10 +13,35 @@
   const unit = a => scale(a, 1 / Math.hypot(...a));
   const pointKey = id => "point:" + id;
   const axisKey = id => "axis:" + id;
+  const cylinderAxisKey = id => "caxis:" + id;
   const bodyKey = id => "body:" + id;
   const barrelKey = id => "barrel:" + id;
   const sliderKey = id => "slider:" + id;
   const direction = (a, b) => Math.atan2(b.y - a.y, b.x - a.x);
+
+  // Positive e puts the barrel pin A to the left of the axis pointing toward B.
+  function cylinderAxis(a, b, e = 0) {
+    const span = Math.hypot(b.x - a.x, b.y - a.y);
+    if (span <= Math.abs(e)) return null;
+    const length = Math.sqrt((span - Math.abs(e)) * (span + Math.abs(e)));
+    const angle = direction(a, b) + Math.atan2(e, length);
+    const x = Math.cos(angle), y = Math.sin(angle);
+    return { length, angle, x, y, foot: { x: a.x + e * y, y: a.y - e * x } };
+  }
+
+  // C is a point on the zero-position axis, not a joint. It can be on either side of B.
+  function measureAxis(member, a, b, c) {
+    const dx = b.x - c.x, dy = b.y - c.y;
+    const span = Math.hypot(dx, dy);
+    if (!(span > tolerance)) throw new Error(member.name + " 的轴向参考点 C 与杆端投影重合，请沿中心线另选一点。");
+    const abX = b.x - a.x, abY = b.y - a.y;
+    const sign = abX * dx + abY * dy < 0 ? -1 : 1;
+    const x = sign * dx / span, y = sign * dy / span;
+    const length = abX * x + abY * y;
+    if (!(length > tolerance)) throw new Error(member.name + " 的轴向长度过小，请检查缸体铰点、杆端和轴向参考点 C。");
+    const offset = abX * y - abY * x;
+    return { offset: Math.abs(offset) < 1e-9 ? 0 : offset, length, station: length - sign * span };
+  }
 
   function projectionAnchor(model, loop = xgunLoop(model)) {
     return loop ? model.nodes.find(node => node.id === loop.a)
@@ -77,7 +102,7 @@
 
   function bindingChecklist(sketch) {
     const physical = sketch.requirePhysicalBindings === true;
-    const tasks = [{ key: BASE, caption: "机架（未选自动归入）", required: false, tone: "base" }];
+    const tasks = [{ key: BASE, caption: "BASE 机架（未选自动归入）", required: false, tone: "base" }];
     const anchor = projectionAnchor(sketch);
     const fixed = new Set(sketch.nodes.filter(node => node.type === "fixed").map(node => node.id));
     for (const node of sketch.nodes) {
@@ -91,6 +116,8 @@
     const showMember = sketch.members.filter(member => member.type === "cylinder").length > 1;
     for (const member of sketch.members) {
       if (member.type === "cylinder") {
+        if (!sketch.xgun) tasks.push({ key: cylinderAxisKey(member.id),
+          caption: "轴向参考点 C" + (showMember ? " · " + member.name : ""), required: false });
         tasks.push({ key: barrelKey(member.id), caption: (showMember ? member.name + " " : "") + "缸体几何",
           required: physical, tone: "barrel", color: member.barrelColor });
       }
@@ -103,7 +130,7 @@
     return tasks;
   }
 
-  function project(model, frames) {
+  function project(model, frames, previewXY) {
     const missing = model.nodes.filter(node => !frames[pointKey(node.id)]);
     if (missing.length) throw new Error("回到当前 PS 工程，拾取节点坐标：" + missing.map(node => node.name).join("、"));
     const loop = xgunLoop(model);
@@ -131,9 +158,20 @@
           cross(oa, subtract(frames[axisKey(node.id)].point, frames[pointKey(node.id)].point))));
       }
     }
+    // In the absence of a hinge plane, the side pin and the cylinder axis can define it.
+    if (Math.hypot(...reference) <= 1e-6 && !anchor.normal && !model.xgun) {
+      const fixed = new Set(model.nodes.filter(n => n.type === "fixed").map(n => n.id));
+      reference = longest(model.members.filter(m => m.type === "cylinder" && frames[cylinderAxisKey(m.id)]).map(m => {
+        const [a, b] = cylinderEnds(m, fixed);
+        const end = frames[pointKey(b)].point;
+        return cross(subtract(end, frames[pointKey(a)].point), subtract(end, frames[cylinderAxisKey(m.id)].point));
+      }));
+    }
     const hasReference = Math.hypot(...reference) > 1e-6;
     let normal;
-    if (anchor.normal && Math.hypot(...anchor.normal) > 0.5) {
+    if (previewXY) {
+      normal = [0, 0, 1];
+    } else if (anchor.normal && Math.hypot(...anchor.normal) > 0.5) {
       normal = unit(anchor.normal);
       if (hasReference && dot(normal, reference) < 0) normal = scale(normal, -1);
     } else {
@@ -141,7 +179,7 @@
       normal = unit(reference);
     }
     const up = Math.abs(normal[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0];
-    const x = unit(cross(up, normal));
+    const x = previewXY ? [1, 0, 0] : unit(cross(up, normal));
     if (![...x, ...normal].every(Number.isFinite)) throw new Error("铰点法向无效，请重新拾取 " + anchorNode.name + "。");
     const y = cross(normal, x);
     const toPlane = vector => ({ x: dot(vector, x), y: dot(vector, y) });
@@ -161,6 +199,20 @@
     });
     const byNode = new Map(nodes.map(node => [node.id, node]));
     const fixed = new Set(nodes.filter(node => node.type === "fixed").map(node => node.id));
+    const axes = new Map();
+    const measurements = new Map();
+    for (const member of model.members.filter(m => m.type === "cylinder")) {
+      const [a, b] = cylinderEnds(member, fixed);
+      const referencePoint = !model.xgun && frames[cylinderAxisKey(member.id)];
+      if (referencePoint) {
+        const c = toPlane(subtract(referencePoint.point, origin));
+        measurements.set(member.id, measureAxis(member, byNode.get(a), byNode.get(b), c));
+      }
+      const axis = cylinderAxis(byNode.get(a), byNode.get(b), measurements.get(member.id)?.offset ?? member.pinOffset);
+      if (!axis || axis.length <= tolerance)
+        throw new Error(member.name + " 的侧铰偏置绝对值须小于投影铰距，轴向长度须大于 0.05 mm。");
+      axes.set(member.id, axis);
+    }
     const members = model.members.map(member => {
       const [aId, bId] = cylinderEnds(member, fixed);
       const a = byNode.get(aId);
@@ -168,13 +220,39 @@
       const ref = member.ref && model.members.find(item => item.id === member.ref);
       const length = Math.hypot(b.x - a.x, b.y - a.y);
       if (length <= tolerance) throw new Error(member.name + " 投影后的端点间距须大于 0.05 mm。");
-      const angle = direction(a, b) - (ref ? direction(byNode.get(ref.a), byNode.get(ref.b)) : 0);
-      return { ...member, a: aId, b: bId, length, angle: angle / DEG };
+      const axis = axes.get(member.id);
+      const angle = (axis?.angle ?? direction(a, b)) -
+        (ref ? axes.get(ref.id)?.angle ?? direction(byNode.get(ref.a), byNode.get(ref.b)) : 0);
+      return { ...member, a: aId, b: bId, length: axis?.length ?? length, angle: angle / DEG,
+        pinOffset: measurements.get(member.id)?.offset ?? member.pinOffset };
     });
     return {
-      model: { nodes, members, outputs: [] }, normal, origin, xgunAnchor: loop?.a, anchorName: anchorNode.name, vectorToWorld,
+      model: { nodes, members, outputs: [] }, axes, measurements, normal, origin, xgunAnchor: loop?.a, anchorName: anchorNode.name, vectorToWorld,
       toWorld: point => add(origin, vectorToWorld(point.x, point.y))
     };
+  }
+
+  // The sketch can show a measured axis before the rest of the mechanism is solvable.
+  // Never use this local preview to construct PS joints.
+  function previewAxis(member, frames, model) {
+    const fixed = new Set(model.nodes.filter(n => n.type === "fixed").map(n => n.id));
+    const [start, end] = cylinderEnds(member, fixed);
+    const a = frames[pointKey(start)]?.point, b = frames[pointKey(end)]?.point;
+    const c = frames[cylinderAxisKey(member.id)]?.point;
+    if (!a || !b || !c) return null;
+    const ab = subtract(b, a), cb = subtract(b, c);
+    const picked = frames[pointKey(projectionAnchor(model)?.id)]?.normal;
+    const normal = picked && Math.hypot(...picked) > .5 ? unit(picked) : null;
+    const projectVector = v => normal ? subtract(v, scale(normal, dot(normal, v))) : v;
+    const axis = projectVector(cb);
+    if (Math.hypot(...axis) <= tolerance) return null;
+    const u = unit(axis);
+    const directed = dot(ab, u) < 0 ? scale(u, -1) : u;
+    const length = dot(ab, directed);
+    if (length <= tolerance) return null;
+    const side = cross(projectVector(ab), directed);
+    return { length, offset: normal ? dot(side, normal) : Math.hypot(...side),
+      station: length - dot(cb, directed), provisional: true };
   }
 
   function estimateCylinderLimits(member, frames, compiled, model) {
@@ -187,7 +265,13 @@
       const n = unit(picked);
       delta = subtract(delta, scale(n, dot(delta, n)));
     }
-    const length = compiled?.lengths[member.id] ?? Math.hypot(...delta);
+    const c = frames[cylinderAxisKey(member.id)]?.point;
+    let length = compiled?.lengths[member.id];
+    if (length == null && c) {
+      length = previewAxis(member, frames, model || { nodes: [], members: [member] })?.length;
+      if (length == null) return null;
+    }
+    length ??= Math.sqrt(dot(delta, delta) - (member.pinOffset || 0) ** 2);
     if (!Number.isFinite(length) || length <= tolerance) return null;
     // Two pin centers establish the installed length, not the physical stroke.
     const range = length * 0.1 / Math.abs(member.gain);
@@ -199,10 +283,14 @@
     return { low, high, length };
   }
 
-  function compile(sketch, frames, strict = false) {
+  function compile(sketch, frames, strict = false, onProjection, previewXY = false) {
+    if (sketch.xgun && sketch.members.some(m => m.type === "cylinder" && m.pinOffset))
+      throw new Error("完整 X 枪向导仅支持同轴气缸，请使用通用连杆模式设置侧铰偏置。");
     const { byMember: sketchMembers } = validate({ ...sketch, outputs: [] });
     if (!sketchMembers.size) throw new Error("请在画布上添加连杆。");
-    const projection = project(sketch, frames);
+    const projection = project(sketch, frames, previewXY);
+    // A measured C remains drawable even if a downstream loop is underconstrained.
+    onProjection?.(projection.measurements);
     const model = projection.model;
     const { byNode, byMember } = validate(model);
     const drivers = model.members.filter(isDrive);
@@ -280,6 +368,7 @@
       if (fixed(member.a) && fixed(member.b)) {
         if (isDrive(member)) throw new Error(member.name + " 的两端都是固定点，无法驱动。");
         links[0].bindings.push(bodyKey(member.id));
+        if (member.third) attached[0].anchors.push(member.third);
       } else {
         pending.push(member);
       }
@@ -297,12 +386,14 @@
         if (!parent) continue;
         const pivot = world(ends.find(id => parent.anchors.includes(id)));
         const anchors = member.type === "linear" || member.type === "cylinder" ? [member.b] : [member.a, member.b];
+        if (member.third) anchors.push(member.third);
         const child = addLink("link_" + member.id, bodyKey(member.id), anchors, orientation(member.id), [bodyKey(member.id)]);
         if (member.type === "cylinder") {
           const barrel = addLink("barrel_" + member.id, barrelKey(member.id), [member.a], member.id, [barrelKey(member.id)]);
           const name = jointName("j_barrel_" + member.id);
           addJoint(parent, barrel, name, "R", pivot, normal, output(name, "angle", member.id, parent.orientation));
-          driven(barrel, child, member, "P", pivot, worldAxis(member.a, member.b));
+          const axis = projection.axes.get(member.id);
+          driven(barrel, child, member, "P", projection.toWorld(axis.foot), projection.vectorToWorld(axis.x, axis.y));
           attached.push(barrel);
         } else if (member.type === "rotary" || member.type === "linear") {
           const rotating = member.type === "rotary";
@@ -339,12 +430,15 @@
     }
     function validateLimits() {
       for (const member of drivers) {
+        if (member.type === "cylinder" && member.length + Math.min(member.low * member.gain, member.high * member.gain) <= 0)
+          throw new Error(member.name + " 的限位会使轴向长度降至零或反向，请缩小行程。");
         const travel = result.travelLimits.find(item => item.driver === member.driver);
         if (sketch.requirePhysicalBindings && travel) {
           const [low, high] = travel.endpoints;
           if (member.low <= low || member.high >= high) {
-            throw new Error(member.name + " 的上下限须严格位于几何行程内（" +
-              low.toFixed(3) + " ～ " + high.toFixed(3) + " mm）。两端为奇异位形。");
+            const range = !Number.isFinite(low) ? "小于 " + high.toFixed(3) :
+              !Number.isFinite(high) ? "大于 " + low.toFixed(3) : "严格位于 " + low.toFixed(3) + " ～ " + high.toFixed(3);
+            throw new Error(member.name + " 的上下限须" + range + " mm，避开几何行程边界。");
           }
         }
         for (const value of [member.low, member.low / 2, member.high / 2, member.high]) {
@@ -361,10 +455,11 @@
     const plane = { origin: projection.origin, normal, xgunAnchor: projection.xgunAnchor, anchorName: projection.anchorName };
     plane.offsets = Object.fromEntries(sketch.nodes.map(node =>
       [node.id, dot(subtract(frames[pointKey(node.id)].point, plane.origin), normal)]));
-    return { plan: { links, joints, formulas }, lengths, result, plane, validateLimits };
+    const guideAngles = Object.fromEntries(model.nodes.filter(n => n.type === "guide").map(n => [n.id, n.axis * DEG]));
+    return { plan: { links, joints, formulas }, measurements: projection.measurements, lengths, guideAngles, result, plane, validateLimits };
   }
 
-  const api = { compile, estimateCylinderLimits, bindingChecklist, cylinderEnds, xgunLoop, xgunReferencePlan, pointKey, axisKey, bodyKey, barrelKey, sliderKey };
+  const api = { compile, estimateCylinderLimits, bindingChecklist, cylinderEnds, cylinderAxis, cylinderAxisKey, previewAxis, xgunLoop, xgunReferencePlan, pointKey, axisKey, bodyKey, barrelKey, sliderKey };
   if (typeof module === "undefined") root.LinkagePlan = api;
   else module.exports = api;
 })(globalThis);

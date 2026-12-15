@@ -21,6 +21,7 @@ namespace TxTools.LinkageKinematics
         public Dictionary<string, string> Joints { get; set; }
         public Dictionary<string, string> Functions { get; set; }
         [JsonIgnore] internal string Revision;
+        [JsonIgnore] internal readonly Dictionary<string, double[]> DriverLimits = new Dictionary<string, double[]>();
 
         internal bool SameMechanism(LinkageDefinition next)
         {
@@ -28,7 +29,8 @@ namespace TxTools.LinkageKinematics
             JArray Shape(JObject model) => new JArray(
                 model["nodes"].Select(n => new JArray(n["id"], n["type"])),
                 model["members"].Select(m => new JArray(m["id"], m["type"], m["a"], m["b"],
-                    m["driver"], (double)m["gain"], (string)m["ref"] ?? "")));
+                    m["driver"], (double)m["gain"], (string)m["ref"] ?? "",
+                    (double?)m["pinOffset"] ?? 0d, (string)m["third"] ?? "")));
             return JToken.DeepEquals(Shape(Model), Shape(next.Model)) &&
                 Frames.Count == next.Frames.Count && Frames.All(pair =>
                     next.Frames.TryGetValue(pair.Key, out var frame) &&
@@ -68,12 +70,17 @@ namespace TxTools.LinkageKinematics
             Revision = text;
         }
 
+        internal static bool HasSketch(ITxKinematicsModellable target)
+            => target.Links.Cast<TxKinematicLink>().Any(link => link.GetAttribute(AttributeName) is TxStringAttribute);
+
         internal static LinkageDefinition Read(ITxKinematicsModellable target)
         {
             foreach (TxKinematicLink link in target.Links)
             {
                 if (!(link.GetAttribute(AttributeName) is TxStringAttribute attribute)) continue;
                 var setup = JsonConvert.DeserializeObject<LinkageDefinition>(attribute.Value);
+                if (setup?.Model == null)
+                    throw new InvalidOperationException("已保存的连杆定义缺少草图数据，无法载入。");
                 if (setup?.Device != target.Id || setup.Links["base"] != link.Id ||
                     !new HashSet<string>(setup.Links.Values).SetEquals(target.Links.Cast<ITxObject>().Select(x => x.Id)) ||
                     !new HashSet<string>(setup.Joints.Values).SetEquals(target.Joints.Cast<ITxObject>().Select(x => x.Id)))
@@ -84,7 +91,24 @@ namespace TxTools.LinkageKinematics
                 setup.Revision = attribute.Value;
                 return setup;
             }
-            throw new InvalidOperationException("设备没有本插件保存的连杆定义，已有机构保持不变。");
+            throw new InvalidOperationException("此机构没有保存草图。点「编辑关节」可直接修改已有 PS 关节，或在新草图中选取原 Link 复用几何。");
+        }
+
+        internal void ReadDriverLimits(ITxKinematicsModellable target)
+        {
+            var joints = target.Joints.Cast<TxJoint>().ToDictionary(j => j.Id);
+            foreach (var m in Model["members"].OfType<JObject>())
+            {
+                var name = (string)m["driver"];
+                if (!new[] { "linear", "rotary", "cylinder" }.Contains((string)m["type"]) || string.IsNullOrEmpty(name) ||
+                    !Joints.TryGetValue(name, out string id) || !joints.TryGetValue(id, out var joint)) continue;
+                DriverLimits[name] = new[] { joint.LowerSoftLimit, joint.UpperSoftLimit };
+                double factor = joint.Type == TxJoint.TxJointType.Revolute ? 180 / Math.PI : 1;
+                m["low"] = joint.LowerSoftLimit * factor;
+                m["high"] = joint.UpperSoftLimit * factor;
+                m["value"] = 0;
+                if ((string)m["type"] == "cylinder") m["autoLimits"] = false;
+            }
         }
 
         internal Dictionary<string, List<ITxObject>> ResolveBodies(ITxKinematicsModellable target)

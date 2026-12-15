@@ -56,7 +56,7 @@ namespace TxTools.LinkageKinematics
         internal static void RequireEmpty(ITxKinematicsModellable device)
         {
             if (device.Links.Count != 0 || device.Joints.Count != 0)
-                throw new InvalidOperationException("目标已有 Link 或 Joint。请选择未定义运动学的设备，或在 PS 中移除已有定义后再创建。");
+                throw new InvalidOperationException("目标已有运动学，请编辑已有机构，或选择清理后重建。");
         }
 
         internal static bool ValidateBody(ITxObject body, ITxKinematicsModellable target, out string reason)
@@ -71,7 +71,7 @@ namespace TxTools.LinkageKinematics
 
         internal static string Create(TxDocument document, ITxKinematicsModellable target,
             LinkagePlan plan, IReadOnlyDictionary<string, List<ITxObject>> bindings, bool createPoses = false,
-            LinkageDefinition definition = null)
+            LinkageDefinition definition = null, ExistingKinematics replacement = null)
         {
             var geometry = Validate(plan, target, bindings);
             var remaining = PsSdkHelper.UnassignedLinkBodies(target, geometry.Values.SelectMany(items => items));
@@ -84,11 +84,18 @@ namespace TxTools.LinkageKinematics
             bool writing = false;
             try
             {
-                using (var undo = SceneUndoScope.Begin(document, "创建连杆运动学"))
+                using (var undo = SceneUndoScope.Begin(document, replacement == null ? "创建连杆运动学" : "清理并重建连杆运动学"))
                 {
                     undo.EnsureDocument();
                     if (!target.IsOpenForKinematicsModeling)
                         throw new InvalidOperationException("设备未开启运动学建模，请在插件中重新启用建模。");
+                    if (replacement != null)
+                    {
+                        writing = true;
+                        replacement.DetachAndRemove(target, undo);
+                        foreach (var body in geometry.Values.SelectMany(items => items))
+                            if (!ValidateBody(body, target, out var error)) throw new InvalidOperationException(error);
+                    }
                     RequireEmpty(target);
 
                     var links = new Dictionary<string, TxKinematicLink>();
@@ -169,7 +176,7 @@ namespace TxTools.LinkageKinematics
             var geometry = Validate(plan, target, bindings);
             var links = target.Links.Cast<TxKinematicLink>().ToDictionary(link => link.Id);
             var joints = target.Joints.Cast<TxJoint>().ToDictionary(joint => joint.Id);
-            const string changed = "只支持原机构的限位更新。轴线、结构、倍率或几何有变化时请在空设备上创建。";
+            const string changed = "轴线、结构、倍率或几何发生变化。请核对方案后选择「清理后重建」。";
             if (!live.SameMechanism(next) || links.Count != plan.Links.Count || joints.Count != plan.Joints.Count)
                 throw new InvalidOperationException(changed);
             foreach (var spec in plan.Links)
@@ -191,7 +198,20 @@ namespace TxTools.LinkageKinematics
                 if (!joint.IsDependent && Math.Abs(joint.CurrentValue) > 1e-6)
                     throw new InvalidOperationException("请在 PS 中将驱动轴回到零位再更新限位。");
             }
-            var drivers = plan.Joints.Where(j => j.Limits != null).ToList();
+            var drivers = new List<LinkagePlan.Joint>();
+            foreach (var spec in plan.Joints.Where(j => j.Limits != null))
+            {
+                var joint = joints[live.Joints[spec.Name]];
+                if (!original.DriverLimits.TryGetValue(spec.Name, out var previous) ||
+                    Math.Abs(previous[0] - joint.LowerSoftLimit) > 1e-6 || Math.Abs(previous[1] - joint.UpperSoftLimit) > 1e-6)
+                    throw new InvalidOperationException("限位已在外部变化，请重新载入草图。");
+                if (Math.Abs(spec.Limits[0] - previous[0]) <= 1e-9 && Math.Abs(spec.Limits[1] - previous[1]) <= 1e-9) continue;
+                if (!(joint.HardLimits is TxJointConstantHardLimits hard) ||
+                    Math.Abs(hard.LowerLimit - previous[0]) > 1e-6 || Math.Abs(hard.UpperLimit - previous[1]) > 1e-6)
+                    throw new InvalidOperationException(joint.Name + " 的软硬限位不同，请通过「编辑关节」分别修改。");
+                drivers.Add(spec);
+            }
+            if (drivers.Count == 0) return "驱动限位未变化。";
             using (var undo = SceneUndoScope.Begin(document, "更新连杆限位"))
             {
                 try
@@ -205,6 +225,7 @@ namespace TxTools.LinkageKinematics
                     live.Save(links[live.Links["base"]]);
                     original.Revision = live.Revision;
                     original.Model = next.Model;
+                    foreach (var spec in drivers) original.DriverLimits[spec.Name] = spec.Limits;
                 }
                 catch (Exception ex) { throw new InvalidOperationException(ex.Message + " 如有部分变更，可在 PS 按 Ctrl+Z 撤销。", ex); }
             }
@@ -317,7 +338,7 @@ namespace TxTools.LinkageKinematics
                 if (!actual.Contains(body.Id)) throw new InvalidOperationException(link.Name + " 无法回读几何 " + body.Name);
         }
 
-        private static bool SameLocation(TxTransformation first, TxTransformation second)
+        internal static bool SameLocation(TxTransformation first, TxTransformation second)
         {
             if (second == null) return false;
             for (int row = 0; row < 3; row++)
