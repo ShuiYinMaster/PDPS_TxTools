@@ -634,6 +634,7 @@
       <SubType>Form</SubType>
     </Compile>
     <EmbeddedResource Include="LinkageKinematics\Workbench.html" />
+    <EmbeddedResource Include="LinkageKinematics\DeviceSketch.js" />
     <EmbeddedResource Include="MechArena\Arena.html" />
     <EmbeddedResource Include="LinkageKinematics\Workbench.js" />
     <EmbeddedResource Include="LinkageKinematics\Solver.js" />

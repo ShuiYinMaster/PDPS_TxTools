@@ -5,6 +5,7 @@ using System.Globalization;
 using System.Linq;
 using System.Windows.Forms;
 using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
 using Tecnomatix.Engineering;
 using Tecnomatix.Engineering.DataTypes;
 using TxTools.Common;
@@ -34,8 +35,7 @@ namespace TxTools.LinkageKinematics
                 joints = _joints.Select(j => new {
                     j.Id, j.Name, j.Type, parent = j.ParentLink?.Id, child = j.ChildLink?.Id,
                     j.KinematicsFunction, j.IsDependent, j.IsLocked, j.IsPositionCoupled, j.CurrentValue, j.LowerSoftLimit, j.UpperSoftLimit,
-                    axis = new[] { j.Axis.FromPoint.X, j.Axis.FromPoint.Y, j.Axis.FromPoint.Z,
-                        j.Axis.ToPoint.X, j.Axis.ToPoint.Y, j.Axis.ToPoint.Z },
+                    axis = Axis(j),
                     hard = j.HardLimits?.GetType().Name, low = (j.HardLimits as TxJointConstantHardLimits)?.LowerLimit,
                     high = (j.HardLimits as TxJointConstantHardLimits)?.UpperLimit
                 })
@@ -51,15 +51,36 @@ namespace TxTools.LinkageKinematics
 
         internal string Summary => $"{_target.Name} · {_links.Count} 个 Link · {_joints.Count} 个关节 · {_poses} 个姿态";
 
-        internal string Describe()
+        private static double[] Axis(TxJoint joint)
         {
-            var lines = new List<string> { Summary };
-            foreach (var link in _links)
-                lines.Add($"Link  {link.Name} · {RprrBuilder.ReadLinkBodies(link).Count(o => o is ITxGeometry || o is ITxComponent)} 件几何");
-            foreach (var j in _joints)
-                lines.Add($"{j.Name}  {j.Type} · {j.ParentLink?.Name} → {j.ChildLink?.Name} · " +
-                    (j.IsDependent ? j.KinematicsFunction : "驱动"));
-            return string.Join(Environment.NewLine, lines);
+            try
+            {
+                var axis = joint.Axis;
+                var a = axis.FromPoint;
+                var b = axis.ToPoint;
+                return new[] { a.X, a.Y, a.Z, b.X, b.Y, b.Z };
+            }
+            catch (Exception) { return null; }
+        }
+
+        internal static object CaptureSketch(ITxKinematicsModellable target)
+        {
+            var drivers = target is ITxDevice device
+                ? new HashSet<string>(device.DrivingJoints.Cast<ITxObject>().Select(j => j.Id)) : null;
+            return new {
+                target.Name,
+                links = target.Links.Cast<TxKinematicLink>().Select(l => new {
+                    l.Id, l.Name, count = RprrBuilder.ReadLinkBodies(l).Count(o => o is ITxGeometry || o is ITxComponent)
+                }).ToArray(),
+                joints = target.Joints.Cast<TxJoint>().Select(j => new {
+                    j.Id, j.Name, type = j.Type.ToString(), parent = j.ParentLink?.Id, child = j.ChildLink?.Id,
+                    drive = !j.IsDependent, formula = j.IsDependent ? j.KinematicsFunction : "驱动",
+                    value = j.CurrentValue, low = j.LowerSoftLimit, high = j.UpperSoftLimit,
+                    enabled = !j.IsDependent && !j.IsLocked && !j.IsPositionCoupled &&
+                        (drivers == null || drivers.Contains(j.Id)),
+                    axis = Axis(j)
+                }).ToArray()
+            };
         }
 
         internal bool ConfirmReplacement(IWin32Window owner, LinkagePlan plan)
@@ -167,8 +188,9 @@ namespace TxTools.LinkageKinematics
             return value / factor;
         }
 
-        internal bool Edit(IWin32Window owner, TxDocument document)
+        internal JArray Edit(IWin32Window owner, JArray draft)
         {
+            var staged = new JArray();
             using (var dialog = new Form { Text = "编辑已有运动学 · " + Summary, Font = FormUiKit.BaseFont,
                 StartPosition = FormStartPosition.CenterParent, ClientSize = new Size(960, 440),
                 MinimumSize = new Size(680, 340), Padding = new Padding(10), ShowInTaskbar = false })
@@ -212,7 +234,7 @@ namespace TxTools.LinkageKinematics
                 var originals = table.Rows.Cast<DataGridViewRow>().ToDictionary(r => r, r =>
                     r.Cells.Cast<DataGridViewCell>().Select(cell => cell.Value).ToArray());
                 var cancel = FormUiKit.MkFuncButton("取消", FormUiKit.Theme.BtnSecondary);
-                var apply = FormUiKit.MkFuncButton("应用修改", FormUiKit.Theme.BtnPrimary);
+                var apply = FormUiKit.MkFuncButton("暂存并返回", FormUiKit.Theme.BtnPrimary);
                 var restore = FormUiKit.MkFuncButton("还原本行", FormUiKit.Theme.BtnSecondary);
                 var takeHigh = FormUiKit.MkFuncButton("当前值作上限", FormUiKit.Theme.BtnSecondary);
                 var takeLow = FormUiKit.MkFuncButton("当前值作下限", FormUiKit.Theme.BtnSecondary);
@@ -243,6 +265,30 @@ namespace TxTools.LinkageKinematics
                     if (!cell.ReadOnly) cell.Style.BackColor = Equals(cell.Value, originals[row][cell.ColumnIndex])
                         ? SystemColors.Window : Color.FromArgb(218, 242, 236);
                 };
+                if (draft != null && draft.Count > 0)
+                {
+                    var rows = table.Rows.Cast<DataGridViewRow>().ToDictionary(r => ((TxJoint)r.Tag).Id);
+                    int applied = 0;
+                    foreach (var change in draft.OfType<JObject>())
+                    {
+                        if (!rows.TryGetValue((string)change["id"], out var row)) continue;
+                        if (change["formula"] != null && !row.Cells[8].ReadOnly)
+                            row.Cells[8].Value = (string)change["formula"];
+                        else if (change["low"] != null && !row.Cells[3].ReadOnly)
+                        {
+                            row.Cells[3].Value = Number((double)change["low"]);
+                            row.Cells[4].Value = Number((double)change["high"]);
+                            if (change["min"] != null && !row.Cells[5].ReadOnly)
+                            {
+                                row.Cells[5].Value = Number((double)change["min"]);
+                                row.Cells[6].Value = Number((double)change["max"]);
+                            }
+                        }
+                        else continue;
+                        if (++applied == 1) dialog.Shown += (s, e) => table.FirstDisplayedScrollingRowIndex = row.Index;
+                    }
+                    hint.Text = $"已带入草图修改 {applied}/{draft.Count} 项，请核对高亮的限位和公式。未带入的项目不会写入。";
+                }
                 UpdateTools();
                 cancel.DialogResult = DialogResult.Cancel;
                 dialog.CancelButton = cancel;
@@ -254,25 +300,18 @@ namespace TxTools.LinkageKinematics
                     {
                         if (!table.EndEdit()) return;
                         Check(_target);
-                        var changes = new List<Action>();
-                        foreach (DataGridViewRow row in table.Rows) QueueChanges(row, changes);
-                        if (changes.Count == 0) { hint.Text = "没有待写入的修改。"; return; }
-                        if (MessageBox.Show(dialog, $"将原位修改 {changes.Count} 个关节，保留现有 Link 和几何。确定应用？",
-                            "编辑已有运动学", MessageBoxButtons.OKCancel, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.OK) return;
-                        Check(_target);
-                        using (var undo = SceneUndoScope.Begin(document, "编辑已有运动学"))
-                        {
-                            foreach (var change in changes) { undo.EnsureDocument(); change(); }
-                        }
+                        staged.Clear();
+                        foreach (DataGridViewRow row in table.Rows) Stage(row, staged);
+                        PrepareChanges(staged);
                         dialog.DialogResult = DialogResult.OK;
                     }
-                    catch (Exception ex) { MessageBox.Show(dialog, ex.Message + "\r\n若已部分写入，请关闭窗口并在 PS 按 Ctrl+Z 撤销。", "未完成修改"); }
+                    catch (Exception ex) { MessageBox.Show(dialog, ex.Message, "未暂存修改"); }
                 };
-                return dialog.ShowDialog(owner) == DialogResult.OK;
+                return dialog.ShowDialog(owner) == DialogResult.OK ? staged : null;
             }
         }
 
-        private static void QueueChanges(DataGridViewRow row, List<Action> changes)
+        private static void Stage(DataGridViewRow row, JArray changes)
         {
             var j = (TxJoint)row.Tag;
             if (!row.Cells[8].ReadOnly)
@@ -280,11 +319,7 @@ namespace TxTools.LinkageKinematics
                 var formula = Convert.ToString(row.Cells[8].Value);
                 if (formula == j.KinematicsFunction) return;
                 if (string.IsNullOrWhiteSpace(formula)) throw new InvalidOperationException(j.Name + " 不能清空从动公式。");
-                changes.Add(() => {
-                    j.KinematicsFunction = formula;
-                    if (!j.IsDependent || string.IsNullOrWhiteSpace(j.KinematicsFunction))
-                        throw new InvalidOperationException(j.Name + " 从动公式未生效。");
-                });
+                changes.Add(new JObject { ["id"] = j.Id, ["formula"] = formula });
                 return;
             }
             if (row.Cells[3].ReadOnly) return;
@@ -295,6 +330,53 @@ namespace TxTools.LinkageKinematics
             double max = hard == null ? double.PositiveInfinity : Read(row, 6, hard.UpperLimit, k);
             bool updateHard = hard != null && (min != hard.LowerLimit || max != hard.UpperLimit);
             if (!updateHard && lo == j.LowerSoftLimit && hi == j.UpperSoftLimit) return;
+            var edit = new JObject { ["id"] = j.Id, ["low"] = lo*k, ["high"] = hi*k };
+            if (updateHard) { edit["min"] = min*k; edit["max"] = max*k; }
+            changes.Add(edit);
+        }
+
+        internal List<Action> PrepareChanges(JArray edits)
+        {
+            var changes = new List<Action>();
+            var byId = _joints.ToDictionary(j => j.Id);
+            var drivers = _target is ITxDevice device ? new HashSet<string>(device.DrivingJoints.Cast<ITxObject>().Select(o => o.Id)) : null;
+            foreach (var edit in edits.OfType<JObject>())
+            {
+                if (!byId.TryGetValue((string)edit["id"], out var j) || j.IsLocked || j.IsPositionCoupled)
+                    throw new InvalidOperationException("关节失效、被锁定或存在位置耦合，请重新载入。");
+                if (edit["formula"] != null)
+                {
+                    string formula = (string)edit["formula"];
+                    if (!j.IsDependent || string.IsNullOrWhiteSpace(formula))
+                        throw new InvalidOperationException(j.Name + " 从动公式无效。");
+                    if (formula != j.KinematicsFunction)
+                        changes.Add(() => {
+                            j.KinematicsFunction = formula;
+                            if (!j.IsDependent || string.IsNullOrWhiteSpace(j.KinematicsFunction))
+                                throw new InvalidOperationException(j.Name + " 从动公式未生效。");
+                        });
+                }
+                else
+                {
+                    if (j.IsDependent || drivers != null && !drivers.Contains(j.Id) ||
+                        !(j.HardLimits is TxJointConstantHardLimits || j.HardLimits is TxJointNoneHardLimits))
+                        throw new InvalidOperationException(j.Name + " 无法修改驱动限位。");
+                    QueueLimits(j, edit, changes);
+                }
+            }
+            return changes;
+        }
+
+        private static void QueueLimits(TxJoint j, JObject edit, List<Action> changes)
+        {
+            double k = Factor(j);
+            double lo = (double)edit["low"]/k, hi = (double)edit["high"]/k;
+            var hard = j.HardLimits as TxJointConstantHardLimits;
+            bool updateHard = hard != null && edit["min"] != null;
+            double min = updateHard ? (double)edit["min"]/k : hard?.LowerLimit ?? double.NegativeInfinity;
+            double max = updateHard ? (double)edit["max"]/k : hard?.UpperLimit ?? double.PositiveInfinity;
+            if (Math.Abs(lo-j.LowerSoftLimit)<1e-10) lo = j.LowerSoftLimit;
+            if (Math.Abs(hi-j.UpperSoftLimit)<1e-10) hi = j.UpperSoftLimit;
             if (!(min <= lo && lo < hi && hi <= max && lo <= j.CurrentValue && j.CurrentValue <= hi))
                 throw new InvalidOperationException(j.Name + " 请检查软硬限位顺序和当前值。");
             changes.Add(() => {

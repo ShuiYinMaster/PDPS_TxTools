@@ -6,18 +6,27 @@
   const ONE = Object.freeze({ value: 1 });
   const constant = value => value === 0 ? ZERO : value === 1 ? ONE : { value };
   const isConstant = term => Object.hasOwn(term, "value");
-  const operations = {
-    "+": (a, b) => a + b,
-    "-": (a, b) => a - b,
-    "*": (a, b) => a * b,
-    "/": (a, b) => a / b,
+  // The PS exporter and the device reader share function names, arities and domain handling.
+  const formulaFunctions = Object.freeze({
     sin: Math.sin,
     cos: Math.cos,
     sqrt: Math.sqrt,
     pow: Math.pow,
     acos: value => Math.abs(value) <= 1 + 1e-12
       ? Math.acos(Math.max(-1, Math.min(1, value))) : NaN,
-    atan2: Math.atan2
+    atan2: Math.atan2,
+    tan: Math.tan,
+    asin: Math.asin,
+    atan: Math.atan,
+    abs: Math.abs,
+    sgn: Math.sign
+  });
+  const operations = {
+    ...formulaFunctions,
+    "+": (a, b) => a + b,
+    "-": (a, b) => a - b,
+    "*": (a, b) => a * b,
+    "/": (a, b) => a / b
   };
 
   function expression(op, ...terms) {
@@ -664,7 +673,7 @@
     return { reference, current, formulas: exportFormulas(entries, drivingAngles, atZero), conditional, branches, travelLimits, sampleDrives };
   }
 
-  const api = { solve, validate, isDrive, DEG };
+  const api = { solve, validate, isDrive, DEG, formulaFunctions };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.Kinematics = api;
 })(globalThis);

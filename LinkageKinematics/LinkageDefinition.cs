@@ -34,9 +34,7 @@ namespace TxTools.LinkageKinematics
             return JToken.DeepEquals(Shape(Model), Shape(next.Model)) &&
                 Frames.Count == next.Frames.Count && Frames.All(pair =>
                     next.Frames.TryGetValue(pair.Key, out var frame) &&
-                    pair.Value.Zip(frame, (a, b) => Math.Abs(a - b)).All(d => d < 1e-6)) &&
-                Bodies.Count == next.Bodies.Count && Bodies.All(pair =>
-                    next.Bodies.TryGetValue(pair.Key, out var ids) && new HashSet<string>(pair.Value).SetEquals(ids));
+                    pair.Value.Zip(frame, (a, b) => Math.Abs(a - b)).All(d => d < 1e-6));
         }
 
         internal void AddFrame(string key, TxTransformation local, bool normal)

@@ -75,6 +75,13 @@ namespace TxTools.LinkageKinematics
         private readonly HashSet<string> _pendingGeometryIds = new HashSet<string>();
         private bool _sketchDialogOpen;
         private string _pendingSketchImport;
+        private bool _pendingDevice, _deviceLoaded;
+        private JArray _draftChanges;
+        private JArray _tableChanges = new JArray();
+        private string _editRevision;
+        private readonly Dictionary<string,string> _bindingLinks = new Dictionary<string,string>();
+        private bool DeviceLinked => _deviceLoaded && _draftChanges != null;
+        private readonly Dictionary<string,string> _pointJoints = new Dictionary<string,string>();
         private bool _setupReady;
         private long _sceneRevision;
         private string _setupProblem = "";
@@ -334,13 +341,32 @@ namespace TxTools.LinkageKinematics
                 EnsureDocument();
                 if (!FlushGeometryRead() || _target == null || !_target.IsOpenForKinematicsModeling) return;
                 var current = new ExistingKinematics(_target);
-                if (!current.Edit(this, _document)) return;
-                _loadedDefinition = null;
+                CheckEditRevision(current);
+                var changes = current.Edit(this, DeviceLinked ? _draftChanges : _tableChanges);
+                if (changes == null) return;
+                _editRevision = current.Revision;
+                if (DeviceLinked)
+                {
+                    _draftChanges = changes;
+                    _web.CoreWebView2.PostWebMessageAsJson(Serialize(new { type = "jointDraft", changes }));
+                }
+                else
+                {
+                    var affected = new HashSet<string>(_tableChanges.OfType<JObject>().Concat(changes.OfType<JObject>())
+                        .Where(c => c["low"] != null).Select(c => (string)c["id"]));
+                    _tableChanges = changes;
+                    var limits = _loadedDefinition.DriverLimits.Where(pair => affected.Contains(_loadedDefinition.Joints[pair.Key])).Select(pair =>
+                    {
+                        var id = _loadedDefinition.Joints[pair.Key];
+                        var edit = changes.OfType<JObject>().FirstOrDefault(o => (string)o["id"] == id);
+                        return new { driver = pair.Key, original = pair.Value, edit };
+                    }).ToArray();
+                    _web.CoreWebView2.PostWebMessageAsJson(Serialize(new { type = "driverDraft", limits }));
+                }
                 _replace.Checked = false;
-                PsSdkHelper.RefreshView();
                 DisplayPicker();
                 PublishScene();
-                Report("已原位修改关节。当前草图未覆盖，已有姿态请在 PS 中复核。");
+                Report($"已暂存 {changes.Count} 个关节修改。点击「创建并注入公式」统一应用。");
             });
             _bindingList.MouseUp += (sender, args) =>
             {
@@ -361,8 +387,7 @@ namespace TxTools.LinkageKinematics
                 if (_target?.IsOpenForKinematicsModeling != true) EnableModeling();
                 else if (FlushGeometryRead())
                 {
-                    if (LinkageDefinition.HasSketch(_target)) LoadDefinition();
-                    else ShowDetails(new ExistingKinematics(_target).Describe());
+                    LoadDeviceSketch();
                 }
             });
             _coordinate.ValidFrameSet += (sender, args) => HandlePick(() => StoreCoordinate(null, _coordinate.GetLocation()));
@@ -424,6 +449,7 @@ namespace TxTools.LinkageKinematics
                 var html = Resource("Workbench.html")
                     .Replace("/* LINKAGE_SOLVER */", Resource("Solver.js"))
                     .Replace("/* LINKAGE_PLAN */", Resource("Plan.js"))
+                    .Replace("/* LINKAGE_DEVICE */", Resource("DeviceSketch.js"))
                     .Replace("/* LINKAGE_WORKBENCH */", Resource("Workbench.js"));
                 _loadingDocument = true;
                 core.NavigateToString(PluginUiPolicy.PrepareWebDocument(html));
@@ -431,6 +457,53 @@ namespace TxTools.LinkageKinematics
             catch (Exception ex)
             {
                 if (!IsDisposed) _loading.Text = "无法加载连杆预览 · " + ex.Message;
+            }
+        }
+
+        private void LoadDeviceSketch()
+        {
+            EnsureDocument();
+            if (!_ready || _pendingSketchImport != null || _target == null) return;
+            if (LinkageDefinition.HasSketch(_target)) { LoadDefinition(); return; }
+            var snapshot = ExistingKinematics.CaptureSketch(_target);
+            _pendingDevice = true;
+            _pendingSketchImport = _target.Name ?? "设备";
+            try
+            {
+                _web.CoreWebView2.PostWebMessageAsJson(Serialize(new { type = "deviceSketch", snapshot }));
+                _targetPicker.Enabled = _create.Enabled = false;
+            }
+            catch { _pendingSketchImport = null; _pendingDevice = false; throw; }
+        }
+
+        private void RestoreDeviceBindings(JArray bindings)
+        {
+            var joints = _target.Joints.Cast<TxJoint>().ToDictionary(j => j.Id);
+            var children = new HashSet<string>(joints.Values.Select(j=>j.ChildLink?.Id));
+            var roots = _target.Links.Cast<TxKinematicLink>().Where(l=>!children.Contains(l.Id)).ToList();
+            if (roots.Count == 1)
+            {
+                _bindingLinks["base"] = roots[0].Id;
+                _bodies["base"] = LinkageBuilder.Geometry(roots[0]);
+            }
+            foreach (var row in bindings.OfType<JObject>())
+            {
+                if (!joints.TryGetValue((string)row["joint"], out var joint)) continue;
+                string key = "body:" + (string)row["member"];
+                if (joint.ChildLink != null && BindingKey.IsMatch(key))
+                {
+                    _bindingLinks[key] = joint.ChildLink.Id;
+                    _bodies[key] = LinkageBuilder.Geometry(joint.ChildLink);
+                }
+                string point = "point:" + (string)row["node"];
+                if (!BindingKey.IsMatch(point) || (bool?)row["axis"] != true) continue;
+                _pointJoints[point] = joint.Id;
+                var p = joint.Axis.FromPoint;
+                var frame = new TxTransformation();
+                frame[0, 3] = p.X;
+                frame[1, 3] = p.Y;
+                frame[2, 3] = p.Z;
+                _points[point] = new CoordinateBinding(null, frame, false, null);
             }
         }
 
@@ -481,7 +554,11 @@ namespace TxTools.LinkageKinematics
                         QueueSketchDialog(OpenSketch);
                         break;
                     case "sketchImportResult":
-                        FinishSketchImport((string)message["error"]);
+                        FinishSketchImport((string)message["error"], message["bindings"] as JArray);
+                        break;
+                    case "loadDevice":
+                        if ((string)message["id"] == _target?.Id && _target?.IsOpenForKinematicsModeling == true &&
+                            _target.Joints.Count > 0 && !_busy && FlushGeometryRead()) LoadDeviceSketch();
                         break;
                 }
             }
@@ -540,10 +617,12 @@ namespace TxTools.LinkageKinematics
             }
         }
 
-        private void FinishSketchImport(string error)
+        private void FinishSketchImport(string error, JArray bindings)
         {
             if (_pendingSketchImport == null) return;
             string name = _pendingSketchImport;
+            bool source = _pendingDevice;
+            _pendingDevice = false;
             _pendingSketchImport = null;
             var saved = _pendingDefinition;
             _pendingDefinition = null;
@@ -570,9 +649,16 @@ namespace TxTools.LinkageKinematics
                 foreach (var entry in restored) _bodies.Add(entry.Key, entry.Value);
                 _loadedDefinition = saved;
             }
+            if (bindings != null && source)
+            {
+                RestoreDeviceBindings(bindings);
+                _deviceLoaded = true;
+            }
+            if (saved != null || _deviceLoaded) _editRevision = new ExistingKinematics(_target).Revision;
             SetSelection("", "PS 对象绑定");
             PublishScene();
-            Report(saved != null ? "已恢复零位及几何。可在原机构上更新驱动限位。" :
+            Report(bindings != null ? "已载入设备关节与几何，可在草图编辑并切换到 PS 姿态试动。" :
+                saved != null ? "已恢复零位及几何，可修改关节和绑定。" :
                 "已导入草图 · " + name + "。请在当前工程重新拾取坐标与几何。");
         }
 
@@ -651,6 +737,7 @@ namespace TxTools.LinkageKinematics
                 }
             _checklist = choices;
             bool current = (long?)message["revision"] == _sceneRevision;
+            if (current) _draftChanges = message["changes"] as JArray;
             _setupReady = current && (bool?)message["ready"] == true;
             _setupProblem = current ? (string)message["problem"] ?? "" : "";
             _estimatedLimits = current && message["estimates"] is JArray estimates
@@ -744,11 +831,12 @@ namespace TxTools.LinkageKinematics
             _progress.Text = required == 0 ? "2   绑定清单" : $"2   绑定清单 · 必选 {required - missing.Count}/{required}";
             _next.Enabled = _checklist.Count > 0 && _coordinate.Enabled && !_busy;
             _statusTip.SetToolTip(_next, "优先跳到下一项未完成的必选绑定，再定位可选项。");
-            _readiness.Text = _target == null ? "请选择目标设备" : missing.Count > 0 ?
+            _readiness.Text = _target == null ? "请选择目标设备" :
+                _replace.Checked && DeviceLinked ? "重建前请绘制或导入新方案" : missing.Count > 0 ?
                 "待拾取 " + missing.Count + " 项 · " + missing[0] :
                 _setupReady ? (_replace.Checked && _create.Enabled ? "方案已校核，确认后替换已有机构" :
-                    _create.Enabled ? (_loadedDefinition == null ? "设置已齐全，可以创建" : "已载入定义，可更新限位") :
-                    "可编辑原关节，或勾选「清理后重建」") :
+                    _create.Enabled ? (DeviceLinked || _loadedDefinition != null ? "校核通过，可原位更新关节和几何" : "设置已齐全，可以创建") :
+                    "请载入设备草图，或勾选「清理后重建」") :
                 string.IsNullOrEmpty(_setupProblem) ? "等待校核" : _setupProblem;
             _readiness.ForeColor = _create.Enabled ? Color.FromArgb(16, 104, 85) : SystemColors.ControlText;
             if (!_replace.Checked && _estimatedLimits.Length > 0 && missing.Count == 0 && _setupReady && _create.Enabled)
@@ -874,6 +962,12 @@ namespace TxTools.LinkageKinematics
             ClearHighlights();
             _points.Clear();
             _bodies.Clear();
+            _deviceLoaded = false;
+            _bindingLinks.Clear();
+            _pointJoints.Clear();
+            _editRevision = null;
+            _tableChanges = new JArray();
+            _draftChanges = null;
             _loadedDefinition = null;
         }
 
@@ -901,7 +995,7 @@ namespace TxTools.LinkageKinematics
                     if (empty) _hasSketch = null;
                     else if (!_hasSketch.HasValue) _hasSketch = LinkageDefinition.HasSketch(_target);
                     status = empty ? "已开启运动学建模" : _replace.Checked ? "重建模式 · 旧机构尚未清理" :
-                        _loadedDefinition != null ? "已载入 · 更新驱动限位" : $"已有 {_target.Links.Count} 个 Link · {_target.Joints.Count} 个关节";
+                        _loadedDefinition != null || DeviceLinked ? "已载入 · 原位修改" : $"已有 {_target.Links.Count} 个 Link · {_target.Joints.Count} 个关节";
                 }
             }
             catch (Exception ex) { status = ex.Message; }
@@ -910,15 +1004,17 @@ namespace TxTools.LinkageKinematics
             var sidebar = (TableLayoutPanel)_existingRow.Parent;
             sidebar.RowStyles[3].Height = existing ? 32 * (_scaled ? FormUiKit.GetLayoutScale(this) : 1f) : 0;
             _existingRow.Visible = existing;
-            _replace.Enabled = _editExisting.Enabled = existing && editable && _pendingSketchImport == null;
-            _enableModeling.Text = !existing ? "启用建模" : _hasSketch == true ? "载入草图" : "查看结构";
+            _replace.Enabled = existing && editable && _pendingSketchImport == null;
+            _editExisting.Enabled = existing && editable && _pendingSketchImport == null &&
+                !_replace.Checked && (_loadedDefinition != null || DeviceLinked);
+            _statusTip.SetToolTip(_editExisting, _editExisting.Enabled ? "编辑关节参数，返回后与几何绑定一起提交。" : "请先载入设备草图。");
+            _enableModeling.Text = !existing ? "启用建模" : "载入草图";
             _statusTip.SetToolTip(_enableModeling, !existing ? "启用运动学建模" : _hasSketch == true
-                ? "恢复本插件保存的草图和绑定。" : "查看现有 Link、关节与从动公式。可点「编辑关节」修改。");
+                ? "恢复本插件保存的草图和绑定。" : "读取设备当前关节、轴线、公式和几何，载入草图编辑器。");
             _enableModeling.Enabled = (canEnable || existing) && !_busy && _pendingSketchImport == null;
-            _create.Text = existing && _replace.Checked ? "清理并重建…" :
-                existing && _loadedDefinition != null ? "更新驱动限位" : "创建并注入公式";
-            _create.Enabled = _ready && editable && (empty || existing && (_loadedDefinition != null || _replace.Checked)) &&
-                _setupReady && _pendingSketchImport == null;
+            _create.Enabled = _ready && editable && _pendingSketchImport == null && _setupReady &&
+                (empty && _draftChanges == null || existing && (DeviceLinked && !_replace.Checked ||
+                    _draftChanges == null && (_loadedDefinition != null || _replace.Checked)));
             return editable;
         }
 
@@ -1296,19 +1392,72 @@ namespace TxTools.LinkageKinematics
             try
             {
                 RefreshChecklist();
-                _web.CoreWebView2.PostWebMessageAsJson(Serialize(new { type = "scene", scene = CaptureScene() }));
+                _web.CoreWebView2.PostWebMessageAsJson(Serialize(new { type = "scene", scene = CaptureScene(),
+                    device = _target?.IsOpenForKinematicsModeling == true && _target.Joints.Count > 0 ? _target.Id : null }));
             }
             catch (Exception ex) { Report(ex.Message); }
+        }
+
+        private void CheckEditRevision(ExistingKinematics current)
+        {
+            if (_editRevision != null && _editRevision != current.Revision)
+                throw new InvalidOperationException("设备关节、姿态或几何归属已在外部改变，请重新载入草图。");
+        }
+
+        private string ApplyDeviceChanges(JArray changes)
+        {
+            if (!DeviceLinked || _replace.Checked) throw new InvalidOperationException("请重新载入当前设备草图。");
+            var current = new ExistingKinematics(_target);
+            CheckEditRevision(current);
+            var edits = current.PrepareChanges(changes);
+            var joints = _target.Joints.Cast<TxJoint>().ToDictionary(j=>j.Id);
+            var axes = new List<Action>();
+            foreach (var pair in _pointJoints)
+            {
+                var joint = joints[pair.Value];
+                var frame = _points[pair.Key].Read();
+                var from = joint.Axis.FromPoint;
+                var to = joint.Axis.ToPoint;
+                var p = new TxVector(frame[0,3],frame[1,3],frame[2,3]);
+                bool Same(TxVector a, TxVector b) => Math.Abs(a.X-b.X)<1e-6 && Math.Abs(a.Y-b.Y)<1e-6 && Math.Abs(a.Z-b.Z)<1e-6;
+                if (Same(from,p)) continue;
+                var q = new TxVector(p.X+to.X-from.X,p.Y+to.Y-from.Y,p.Z+to.Z-from.Z);
+                axes.Add(() => {
+                    joint.Axis = new TxJointAxis(p,q);
+                    if (!Same(joint.Axis.FromPoint,p) || !Same(joint.Axis.ToPoint,q))
+                        throw new InvalidOperationException(joint.Name + " 轴线回读不一致。");
+                });
+            }
+            var desired = new Dictionary<string,List<ITxObject>>();
+            foreach (var entry in _bindingLinks)
+            {
+                if (!desired.TryGetValue(entry.Value, out var items))
+                    desired[entry.Value] = items = new List<ITxObject>();
+                if (_bodies.TryGetValue(entry.Key, out var bodies)) items.AddRange(bodies);
+            }
+            if (_bodies.Any(p => p.Value.Count > 0 && !_bindingLinks.ContainsKey(p.Key)))
+                throw new InvalidOperationException("绑定项没有对应的原 Link，请检查机架和杆件。");
+            _bindingLinks.TryGetValue("base", out string root);
+            var moves = LinkageBuilder.PrepareGeometry(_target, desired, root);
+            if (edits.Count + moves.Count + axes.Count == 0) return "关节和几何绑定没有变化。";
+            try
+            {
+                using (var undo = SceneUndoScope.Begin(_document, "应用连杆运动学修改"))
+                    foreach (var action in axes.Concat(moves).Concat(edits)) { undo.EnsureDocument(); action(); }
+            }
+            catch (Exception ex) { throw new InvalidOperationException(ex.Message + " 如有部分修改，请在 PS 按 Ctrl+Z 撤销。", ex); }
+            return $"已更新 {edits.Count} 组关节参数、{axes.Count} 条轴线，重新绑定 {Math.Max(0,moves.Count-1)} 件几何。";
         }
 
         private async System.Threading.Tasks.Task CreateMechanism()
         {
             if (_geometryReadPending)
             {
-                HandlePick(() => FlushGeometryRead());
-                return;
+                bool flushed = false;
+                HandlePick(() => flushed = FlushGeometryRead());
+                if (!flushed) return;
             }
-            if (_busy || !_ready || !_setupReady || !RefreshModelingState() || !_create.Enabled) return;
+            if (_busy || !_ready || !RefreshModelingState() || !_create.Enabled) return;
             ClearHighlights();
             _busy = true;
             _create.Enabled = _targetPicker.Enabled = _web.Enabled = false;
@@ -1320,7 +1469,7 @@ namespace TxTools.LinkageKinematics
                 if (!_target.IsValid()) throw new InvalidOperationException("目标设备已失效，请重新选取。");
                 var replacement = _replace.Checked && (_target.Links.Count > 0 || _target.Joints.Count > 0)
                     ? new ExistingKinematics(_target) : null;
-                bool updating = replacement == null && _loadedDefinition != null && _target.Links.Count > 0;
+                bool updating = replacement == null && (_loadedDefinition != null || DeviceLinked) && _target.Links.Count > 0;
                 if (!updating && replacement == null) LinkageBuilder.RequireEmpty(_target);
                 Report("正在根据当前 PS 零位坐标校核连杆、关节及公式…");
                 string scene = Serialize(CaptureScene());
@@ -1328,6 +1477,14 @@ namespace TxTools.LinkageKinematics
                 if (IsDisposed) return;
                 if (response["error"] != null) throw new InvalidOperationException((string)response["error"]);
                 if (scene != Serialize(CaptureScene())) throw new InvalidOperationException("PS 拾取数据在计算时发生变化，请重新创建。");
+                if (response["changes"] is JArray changes)
+                {
+                    Report(ApplyDeviceChanges(changes));
+                    PsSdkHelper.RefreshView();
+                    LoadDeviceSketch();
+                    return;
+                }
+                if (DeviceLinked) throw new InvalidOperationException("画布结构已变化，请重新校核。");
                 var plan = response["plan"]?.ToObject<LinkagePlan>();
                 var model = (JObject)response["model"];
                 var definition = CaptureDefinition(model);
@@ -1337,11 +1494,28 @@ namespace TxTools.LinkageKinematics
                     EnsureDocument();
                     if (scene != Serialize(CaptureScene())) throw new InvalidOperationException("拾取数据已变化，请重新校核。");
                 }
-                Report(updating
-                    ? LinkageBuilder.UpdateLimits(_document, _target, plan, _bodies, _loadedDefinition, definition)
-                    : LinkageBuilder.Create(_document, _target, plan, _bodies, (bool?)model["createPoses"] == true, definition, replacement));
-                if (!updating) _loadedDefinition = null;
+                if (updating)
+                {
+                    var current = new ExistingKinematics(_target);
+                    CheckEditRevision(current);
+                    foreach (var spec in plan.Joints.Where(s => s.Limits != null))
+                    {
+                        if (!_loadedDefinition.Joints.TryGetValue(spec.Name, out var id)) continue;
+                        var edit = _tableChanges.OfType<JObject>().FirstOrDefault(o => (string)o["id"] == id && o["low"] != null);
+                        if (edit == null) continue;
+                        double factor = spec.Type == "R" ? 180 / Math.PI : 1;
+                        edit["low"] = spec.Limits[0] * factor;
+                        edit["high"] = spec.Limits[1] * factor;
+                    }
+                    var editedLimits = new HashSet<string>(_tableChanges.OfType<JObject>()
+                        .Where(o => o["low"] != null).Select(o => (string)o["id"]));
+                    Report(LinkageBuilder.UpdateExisting(_document, _target, plan, _bodies, _loadedDefinition, definition,
+                        current.PrepareChanges(_tableChanges), editedLimits));
+                }
+                else Report(LinkageBuilder.Create(_document, _target, plan, _bodies, (bool?)model["createPoses"] == true, definition, replacement));
                 PsSdkHelper.RefreshView();
+                if (LinkageDefinition.HasSketch(_target)) LoadDefinition();
+                else { _loadedDefinition = null; _tableChanges.Clear(); _editRevision = null; }
             }
             catch (Exception ex) { if (!IsDisposed) Report(ex.Message); }
             finally
@@ -1351,7 +1525,8 @@ namespace TxTools.LinkageKinematics
                 {
                     _hasSketch = null;
                     _replace.Checked = false;
-                    _targetPicker.Enabled = _web.Enabled = true;
+                    _targetPicker.Enabled = _pendingSketchImport == null;
+                    _web.Enabled = true;
                     PickFocus.SetSuspended(_targetPicker, false);
                     DisplayPicker();
                     if (_target != null) RefreshHighlights();
@@ -1399,10 +1574,9 @@ namespace TxTools.LinkageKinematics
             }
         }
 
-        private void ShowDetails(string structure = null)
+        private void ShowDetails()
         {
             var lines = new List<string> { _readiness.Text };
-            if (structure != null) lines.Insert(0, structure + Environment.NewLine);
             if (_estimatedLimits.Length > 0) lines.Add("预估限位 · " + _estimatedLimits);
             lines.AddRange(_checklist.Where(c => c.Required && BindingCount(c) == 0).Select(c => "待拾取 · " + c.Caption));
             lines.AddRange(new[] { "", "最近操作（最新在前）" });

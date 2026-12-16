@@ -33,7 +33,8 @@ namespace TxTools.ResourceImporter
             [JsonProperty("root_components")] public double[] World { get; set; }
         }
 
-        internal static string WriteIndexedAssembly(string source, string indexPath, string digest, string workspace, CancellationToken cancel)
+        internal static string WriteIndexedAssembly(string source, string indexPath, string digest, string workspace, CancellationToken cancel,
+            Action<string> modelName = null)
         {
             if (new FileInfo(indexPath).Length > 32 * 1024 * 1024) throw new InvalidDataException("CATProduct 装配索引超过大小上限。");
             AssemblyIndex index;
@@ -128,6 +129,7 @@ namespace TxTools.ResourceImporter
                     Frame = part.Frame.Components,
                     Digest = part.Digest
                 }).ToList(), structure, true);
+            modelName?.Invoke(structure.Name);
             return manifest;
         }
 

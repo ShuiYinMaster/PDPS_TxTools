@@ -44,6 +44,12 @@ const snapPosition = p => state.snap ? { x: Math.round(p.x / 10) * 10, y: Math.r
 function notifySelection() {
   const item = selected();
   const selection = item && state.selections.get(item.id);
+  const owner=selection?.kind==="member" && state.model.mechanism?.joints.find(j=>j.node===item.a);
+  if(owner && owner.member!==item.id) {
+    const primary=findItem({kind:"member",id:owner.member});
+    post({type:"selection",kind:"member",id:primary.id,name:primary.name,role:primary.type,color:primary.color});
+    return;
+  }
   post(item ? { type: "selection", ...selection, name: item.name, role: item.type,
     color: selection.part === "barrel" ? item.barrelColor : item.color }
     : { type: "selection", count: state.selections.size });
@@ -57,6 +63,7 @@ function setSelection(items, additive = false, toggle = false, notifyHost = true
     if (!toggle || !wasSelected) state.selections.set(item.id, item);
   }
   if (notifyHost) notifySelection();
+  if(state.model.mechanism) renderStatus();
   renderProperties();
   renderCaption();
   draw();
@@ -65,6 +72,30 @@ function setSelection(items, additive = false, toggle = false, notifyHost = true
 function select(kind, id, additive, toggle, part) {
   setSelection(id ? [{ kind, id, part }] : [], additive, toggle);
 }
+
+function locateItem(item) {
+  const node = !item.a;
+  select(node?"node":"member",item.id);
+  const points=positions();
+  const a=points[node?item.id:item.a], b=node?a:points[item.b];
+  view.autoFit=false;
+  view.zoom=Math.max(view.zoom,Math.min(1.5,view.width*.65/Math.max(1,distance(a,b))));
+  view.x=view.width/2-(a.x+b.x)*view.zoom/2;
+  view.y=view.height/2+(a.y+b.y)*view.zoom/2;
+  draw();
+}
+$("find-item").onkeydown=e=>{
+  if(e.key!=="Enter") return;
+  e.preventDefault();
+  const q=e.target.value.trim().toLowerCase();
+  if(!q) return;
+  const matches=[...state.model.nodes,...state.model.members].filter(item=>
+    [item.name,item.id,item.driver].some(s=>s?.toLowerCase().includes(q)));
+  if(!matches.length) { $("status").textContent="没有匹配的节点或杆件";return; }
+  const exact=matches.filter(item=>item.name.toLowerCase()===q);
+  const list=exact.length?exact:matches;
+  locateItem(list[(list.indexOf(selected())+1)%list.length]);
+};
 
 function setView(surface) {
   cancelGesture();
@@ -79,8 +110,14 @@ function setView(surface) {
   if (surface !== "structure") resize(true);
 }
 
-function remember(before) {
+function remember(before, replacing = false) {
   if (before.model === JSON.stringify(state.model)) return;
+  if (!replacing && state.model.mechanism) {
+    const previous = JSON.parse(before.model);
+    if (previous.mechanism && DeviceSketch.signature(previous) !== DeviceSketch.signature(state.model)) {
+      delete state.model.mechanism;
+    }
+  }
   state.undo.push(before);
   if (state.undo.length > 60) state.undo.shift();
   state.redo.length = 0;
@@ -139,7 +176,7 @@ function addMember(a, b, attributes = { color: randomMemberColor(state.model.mem
   return member;
 }
 
-function importSketch(text, restore = false) {
+function importSketch(text, restore = false, device = false) {
   const file = JSON.parse(text);
   if (!file || typeof file !== "object") throw new Error("草图文件须包含 JSON 对象。");
   if (file.format !== undefined && (file.format !== sketchFormat || file.version !== 1))
@@ -192,6 +229,7 @@ function importSketch(text, restore = false) {
   }
   const nodeIds = new Map(nodes.map(node => [node.id, allocate(node.id, "N")]));
   const memberIds = new Map(members.map(member => [member.id, allocate(member.id, "L")]));
+  DeviceSketch.remap(model, source.mechanism, nodeIds, memberIds);
   for (const node of nodes) node.id = nodeIds.get(node.id);
   for (const member of members) {
     member.id = memberIds.get(member.id);
@@ -208,10 +246,12 @@ function importSketch(text, restore = false) {
   state.exampleFrames = null;
   state.compiled = null;
   state.scene = { ...state.scene, frames: {}, bodies: {} };
-  post({ type: "sketchImportResult" });
+  post({ type: "sketchImportResult", bindings: device ? model.mechanism.joints.map(j=>({
+    joint:j.id,node:j.node,member:j.member,axis:!!j.axis
+  })) : undefined });
   select(null);
-  if (restore) state.undo.length = state.redo.length = 0;
-  else remember(before);
+  if (restore || device) state.undo.length = state.redo.length = 0;
+  else remember(before, true);
   setView("sketch");
 }
 
@@ -404,6 +444,24 @@ function renderProperties() {
   }
   if (!item) return;
   const isNode = state.selections.get(item.id).kind === "node";
+  const joint = state.model.mechanism?.joints.find(j=>j.node===item.id || j.member===item.id);
+  if (joint) {
+    panel.append(joint.name+" · "+(joint.type==="Revolute"?"旋转":"移动")+
+      (joint.drive?"驱动":"从动"));
+    if (!joint.drive) {
+      const formula = document.createElement("textarea");
+      formula.value = joint.formula || "";
+      formula.setAttribute("aria-label","从动公式");
+      formula.onchange = () => {
+        const before = snapshot();
+        joint.formula = formula.value.trim();
+        joint.edited = joint.formula!==joint.originalFormula;
+        remember(before);
+      };
+      panel.append(formula);
+    }
+    panel = row();
+  }
   const prop = (key, label, choices) => field(panel, label, item[key] ?? "", value => {
     item[key] = value;
     if (key === "type" && !isNode) {
@@ -618,6 +676,7 @@ function editLimits(member) {
 function renderDrives() {
   const panel = $("drives");
   const drivers = state.model.members.filter(isDrive);
+  panel.classList.toggle("many",drivers.length>3);
   panel.hidden = state.surface !== "motion" || !drivers.length;
   panel.replaceChildren();
   for (const member of drivers) {
@@ -631,10 +690,12 @@ function renderDrives() {
     number.step = "any";
     slider.min = number.min = member.low;
     slider.max = number.max = member.high;
-    slider.disabled = member.low >= member.high;
+    const unavailable=state.model.mechanism && !state.compiled;
+    slider.disabled = number.disabled = member.low >= member.high || !!unavailable;
     slider.value = number.value = member.value;
-    slider.setAttribute("aria-label", member.name + " 驱动");
-    number.setAttribute("aria-label", member.name + " 驱动值");
+    const displayName=state.model.mechanism ? member.driver : member.name;
+    slider.setAttribute("aria-label", displayName + " 驱动");
+    number.setAttribute("aria-label", displayName + " 驱动值");
     function apply(value) {
       if (!Number.isFinite(value) || member.low >= member.high) { number.value = member.value; return; }
       const previous = member.value;
@@ -653,6 +714,21 @@ function renderDrives() {
     }
     slider.addEventListener("input", () => apply(slider.valueAsNumber));
     number.addEventListener("change", () => apply(number.valueAsNumber));
+    function adjustWheel(event) {
+      if (event.ctrlKey || event.metaKey || slider.disabled || state.surface !== "motion") return;
+      // Chromium can redirect Shift + wheel to the horizontal axis.
+      const delta = event.deltaY || (event.shiftKey ? event.deltaX : 0);
+      if (!delta) return;
+      event.preventDefault();
+      const step = Math.min(1, (member.high - member.low) / 10) * (event.shiftKey ? .1 : 1);
+      const current = document.activeElement === number && Number.isFinite(number.valueAsNumber)
+        ? number.valueAsNumber : member.value;
+      apply(Number((current - Math.sign(delta) * step).toPrecision(14)));
+    }
+    for (const control of [slider, number]) {
+      control.title = unavailable ? state.error : "滚轮上下调整驱动值 · Shift + 滚轮精调";
+      control.addEventListener("wheel", adjustWheel, { passive: false });
+    }
     const limitButton = (name, value) => {
       const button = actionButton(format(value), () => apply(value));
       button.title = member.name + " · 预览" + name;
@@ -660,7 +736,7 @@ function renderDrives() {
       button.disabled = slider.disabled;
       return button;
     };
-    label.append(member.name, limitButton("下限", member.low), slider, limitButton("上限", member.high),
+    label.append(displayName, limitButton("下限", member.low), slider, limitButton("上限", member.high),
       number, member.type === "rotary" ? "°" : "mm");
     if (!state.model.xgun) label.append(actionButton("限位", () => editLimits(member)));
     panel.append(label);
@@ -681,6 +757,21 @@ function renderStructure() {
   const expanded = new Set(Array.from(panel.querySelectorAll("details[open]"), d => d.dataset.joint));
   const scroll = panel.scrollTop;
   panel.replaceChildren();
+  if (state.model.mechanism) {
+    const {links,joints}=state.model.mechanism;
+    const names=new Map(links.map(l=>[l.id,l.name]));
+    for(const j of joints) {
+      const row=document.createElement("div");
+      row.className="bar";
+      row.append(actionButton(j.name,()=>{
+        setView("sketch");
+        locateItem(findItem({kind:"node",id:j.node}));
+      }),j.type+" · "+names.get(j.parent)+" → "+names.get(j.child)+" · "+j.formula);
+      panel.append(row);
+    }
+    panel.scrollTop=scroll;
+    return;
+  }
   if (!state.model.xgun) {
     const options = document.createElement("div");
     options.className = "bar";
@@ -815,6 +906,10 @@ function compute() {
   state.axisPreviews = new Map();
   state.error = "";
   try {
+    if (state.model.mechanism) {
+      state.compiled=DeviceSketch.solve(state.model,state.scene.frames);
+      return;
+    }
     if (state.model.members.length) state.compiled = compile(state.model, previewFrames(), false,
       measurements => { state.axisPreviews = measurements; }, previewFrames() === state.exampleFrames);
   } catch (error) {
@@ -830,7 +925,19 @@ function compute() {
 }
 
 function notifySetup() {
-  const tasks = bindingChecklist(state.model);
+  let tasks = bindingChecklist(state.model);
+  let changes;
+  if (state.model.mechanism) {
+    const keys=new Set(["base"]);
+    for(const j of state.model.mechanism.joints) { keys.add(pointKey(j.node)); keys.add(bodyKey(j.member)); }
+    changes=DeviceSketch.changes(state.model);
+    tasks=tasks.filter(t=>keys.has(t.key));
+    for(const task of tasks) {
+      const j=state.model.mechanism.joints.find(j=>pointKey(j.node)===task.key);
+      task.required=!!j?.axis;
+      if(j) task.caption=j.name+" 关节轴起点";
+    }
+  }
   const estimates = [];
   for (const member of state.model.members) {
     if (member.autoLimits !== false && cylinderEstimate(member))
@@ -864,7 +971,7 @@ function notifySetup() {
   const full = Boolean(state.model.xgun);
   if ($("limits").open) problem = "请先应用或取消限位编辑。";
   if (full) problem = "通过左侧「继续完整 X 枪向导」完成建模。";
-  const message = { type: "setup", tasks, estimates, ready: !full && bindingsComplete && !problem, problem, revision: scene.revision };
+  const message = { type: "setup", tasks, estimates, changes, ready: !full && bindingsComplete && !problem, problem, revision: scene.revision };
   const signature = JSON.stringify(message);
   if (signature === state.lastSetup) return;
   state.lastSetup = signature;
@@ -873,6 +980,13 @@ function notifySetup() {
 
 function renderCaption() {
   $("empty").hidden = state.model.nodes.length > 0 || state.surface !== "sketch";
+  if (state.model.mechanism) {
+    $("caption").textContent=state.surface==="sketch"?
+      "关节展开布局 · 右键拖动节点 · 修改拓扑将转为普通草图，可撤销":
+      (!state.compiled?"试动不可用，请检查下方提示":(state.compiled.spatial?"PS 轴线投影":
+        state.model.mechanism.offline?"示意布局":"轴线数据不完整，按示意布局试动")+" · 驱动值相对载入姿态");
+    return;
+  }
   if (selected()?.type === "cylinder" && !state.model.xgun && state.surface === "sketch") {
     $("caption").textContent = hasAxisPoint(selected())
       ? "轴向 C 已拾取 · 清除右侧 C 坐标后可手动调整偏置"
@@ -890,6 +1004,15 @@ function renderStatus() {
   const result = state.compiled?.result;
   const problems = state.surface === "motion" && result?.current.problems.join(" ");
   panel.classList.toggle("error", Boolean(state.surface !== "sketch" && (state.error || problems)));
+  if(state.model.mechanism) {
+    const graph=state.model.mechanism;
+    const j=graph.joints.find(j=>j.node===selected()?.id || j.member===selected()?.id);
+    const value=j && result?.current.values?.[j.node];
+    panel.textContent=state.error||problems|| (graph.joints.length+" 个关节 · "+graph.joints.filter(j=>!j.drive).length+
+      " 条从动公式 · "+(graph.offline?"示意初值和限位":"试动不改变 PS 姿态")+
+      (Number.isFinite(value)?" · "+j.name+" "+format(value,4)+(j.type==="Revolute"?"°":" mm"):""));
+    return;
+  }
   panel.textContent = (problems && problems + " 当前显示零位。") || (state.surface !== "sketch" && state.error && (state.scene.target || state.exampleFrames) ? state.error : "") || (result
     ? (state.model.xgun ? "X 枪参考 · " : "方案 · ") + displayPlan().joints.length + " 个关节 · " +
       displayPlan().formulas.length + " 条公式" +
@@ -947,7 +1070,7 @@ function fit() {
   const result = state.surface === "motion" && state.compiled?.result;
   if (result) {
     include(result.reference.positions);
-    for (const driver of state.model.members.filter(isDrive)) {
+    for (const driver of state.model.mechanism ? [] : state.model.members.filter(isDrive)) {
       for (const value of [driver.low, driver.high]) {
         const sample = result.sampleDrives({ [driver.driver]: value * (driver.type === "rotary" ? Kinematics.DEG : 1) });
         if (!sample.problems.length) include(sample.positions);
@@ -1270,10 +1393,11 @@ function draw() {
     const p = screen(points[node.id]);
     const active = state.selections.has(node.id) || drag?.kind === "connect" && drag.node.id === node.id;
     const bound = state.scene.frames[pointKey(node.id)];
-    if (node.type === "fixed") line({ x: p.x - 10, y: p.y + 8 }, { x: p.x + 10, y: p.y + 8 }, "#aa641a", 2);
+    const radius=active || state.model.nodes.length<40 ? 5 : Math.min(5,Math.max(1.8,view.zoom*18));
+    if (node.type === "fixed" && radius>=4) line({ x: p.x - 10, y: p.y + 8 }, { x: p.x + 10, y: p.y + 8 }, "#aa641a", 2);
     ctx.beginPath();
-    if (node.type === "free" || sidePins.has(node.id)) ctx.arc(p.x, p.y, 5, 0, 2 * Math.PI);
-    else ctx.rect(p.x - 5, p.y - 5, 10, 10);
+    if (node.type === "free" || sidePins.has(node.id)) ctx.arc(p.x, p.y, radius, 0, 2 * Math.PI);
+    else ctx.rect(p.x-radius,p.y-radius,2*radius,2*radius);
     ctx.fillStyle = active ? "#007766" : bound ? (node.type === "fixed" ? "#f5c78b" : "#a1d8cf") : "#fff";
     ctx.strokeStyle = "#385867";
     ctx.lineWidth = 1.7;
@@ -1321,6 +1445,10 @@ function nodeLabel(p, name) {
   return { x: Math.max(4, Math.min(x, view.width - width - 4)), y: p.y < 22 ? p.y + 17 : p.y - 7 };
 }
 function drawLabel(name, at) {
+  if(state.model.nodes.length>40 && selected()?.name!==name) {
+    const right=at.x+ctx.measureText(name).width;
+    if(view.zoom<.5 || labelBounds.some(b=>at.x<b.right && right>b.x && at.y-13<b.bottom && at.y+3>b.y)) return;
+  }
   labelBounds.push({ x: at.x, y: at.y - 13, right: at.x + ctx.measureText(name).width, bottom: at.y + 3 });
   ctx.save();
   ctx.lineWidth = 3;
@@ -1341,6 +1469,7 @@ function memberLabel(a, b, name, clearance = 0, direction = 1) {
   return { x: Math.max(4, Math.min(x, view.width - width - 4)), y: Math.max(14, Math.min(y, view.height - 5)) };
 }
 function hitLabel(at, label, name) {
+  if(state.model.nodes.length>40 && !labelBounds.some(b=>b.x===label.x && b.y===label.y-13)) return false;
   return at.y >= label.y - 13 && at.y <= label.y + 2 &&
     at.x >= label.x - 3 && at.x <= label.x + ctx.measureText(name).width + 3;
 }
@@ -1668,7 +1797,16 @@ new ResizeObserver(() => resize()).observe(canvas);
 
 window.compileLinkageForPs = scene => {
   if ($("limits").open) return { error: "请先应用或取消限位编辑。" };
-  try { return { plan: compile(state.model, scene.frames, true).plan, model: state.model }; }
+  try {
+    if(state.model.mechanism) {
+      const result=DeviceSketch.solve(state.model,scene.frames);
+      result.validateLimits();
+      return {changes:DeviceSketch.changes(state.model)};
+    }
+    const {plan}=compile(state.model, scene.frames, true);
+    DeviceSketch.verifyPlan(plan);
+    return {plan,model:state.model};
+  }
   catch (error) { return { error: error.message }; }
 };
 
@@ -1679,8 +1817,29 @@ window.chrome?.webview?.addEventListener("message", event => {
   } else if (event.data.type === "scene") {
     const fitMotion = state.surface === "motion" && !state.compiled;
     state.scene = event.data.scene;
+    if(event.data.device && state.device!==event.data.device && !state.model.nodes.length)
+      post({type:"loadDevice",id:event.data.device});
+    state.device=event.data.device;
     render();
     if ((fitMotion && state.compiled) || (view.autoFit && state.surface === "sketch")) fit();
+  } else if (event.data.type === "driverDraft" && !state.model.mechanism) {
+    const before=snapshot();
+    for(const {driver,original,edit} of event.data.limits) {
+      const m=state.model.members.find(m=>isDrive(m)&&m.driver===driver);
+      if(!m) continue;
+      const k=m.type==="rotary"?180/Math.PI:1;
+      m.low=edit?.low??original[0]*k;
+      m.high=edit?.high??original[1]*k;
+      if(m.value<m.low || m.value>m.high) m.value=0;
+    }
+    remember(before);
+  } else if (event.data.type === "jointDraft" && state.model.mechanism) {
+    const before=snapshot();
+    DeviceSketch.stage(state.model,event.data.changes);
+    remember(before);
+  } else if (event.data.type === "deviceSketch") {
+    try { importSketch(JSON.stringify(DeviceSketch.convert(event.data.snapshot)),false,true); }
+    catch(error) { post({type:"sketchImportResult",error:error.message}); }
   } else if (event.data.type === "importSketch") {
     try { importSketch(event.data.text, event.data.restore === true); }
     catch (error) { post({ type: "sketchImportResult", error: error.message }); }

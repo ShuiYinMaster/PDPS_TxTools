@@ -93,8 +93,7 @@ namespace TxTools.Common
 
         private void Install()
         {
-            // 宿主本来就在接收拖放（WS_EX_ACCEPTFILES），这里只记录事实，不动样式：
-            // 该样式若由我们代设，卸载时还得判断是否还原，纯属给自己找风险。
+            // 记录宿主原始状态，离线版沿用原有设置。
             _hostAcceptedFiles = (GetWindowLong(_host, GwlExStyle) & WsExAcceptFiles) != 0;
 
             // 钩子只装在宿主窗口所属线程上：WM_DROPFILES 是投给该窗口的，
@@ -111,10 +110,23 @@ namespace TxTools.Common
             if (hook != IntPtr.Zero) _hooks.Add(thread, hook);
         }
 
+        private bool _enabledByBridge;
+
+        internal void EnableHostDrops()
+        {
+            if (_disposed || _enabledByBridge || _hostAcceptedFiles) return;
+            DragAcceptFiles(_host, true);
+            _enabledByBridge = true;
+        }
+
+        [DllImport("shell32.dll")]
+        private static extern void DragAcceptFiles(IntPtr hwnd, bool accept);
+
         public void Dispose()
         {
             if (_disposed) return;
             _disposed = true;
+            if (_enabledByBridge && IsWindow(_host)) DragAcceptFiles(_host, false);
 
             foreach (var hook in _hooks.Values) UnhookWindowsHookEx(hook);
             _hooks.Clear();
@@ -144,7 +156,8 @@ namespace TxTools.Common
                         hwnd.ToInt64().ToString("X") + "，hdrop=0x" + hdrop.ToInt64().ToString("X"));
                     // 只处理本进程的窗口：别的进程的 HDROP 我们读不到也不该动。
                     GetWindowThreadProcessId(hwnd, out uint owner);
-                    if (owner == GetCurrentProcessId() && TryTake(hdrop))
+                    // 只接收当前主框架及其子窗口，独立插件窗口保留自己的拖放语义。
+                    if (owner == GetCurrentProcessId() && (hwnd == _host || IsChild(_host, hwnd)) && TryTake(hdrop))
                     {
                         // 改写成 WM_NULL，DispatchMessage 之后等于什么也没发生。
                         Marshal.WriteInt32(lParam, IntPtr.Size, 0);
@@ -248,6 +261,9 @@ namespace TxTools.Common
 
         [DllImport("user32.dll")]
         private static extern bool IsWindow(IntPtr hwnd);
+
+        [DllImport("user32.dll")]
+        private static extern bool IsChild(IntPtr parent, IntPtr child);
 
         [DllImport("user32.dll", EntryPoint = "GetWindowLongW")]
         private static extern int GetWindowLong(IntPtr hwnd, int index);

@@ -167,8 +167,85 @@ namespace TxTools.LinkageKinematics
             }
         }
 
-        internal static string UpdateLimits(TxDocument document, ITxKinematicsModellable target, LinkagePlan plan,
-            IReadOnlyDictionary<string, List<ITxObject>> bindings, LinkageDefinition original, LinkageDefinition next)
+        internal static List<ITxObject> Geometry(TxKinematicLink link) =>
+            RprrBuilder.ReadLinkBodies(link).Where(o => (o is ITxGeometry || o is ITxComponent) &&
+                !(o is TxKinematicLink) && !(o is ITxDevice) && !(o is ITxFace) && !(o is TxFrame)).ToList();
+
+        // Links can own objects directly or reference them through Elements. Move only changed objects.
+        internal static List<Action> PrepareGeometry(ITxKinematicsModellable target,
+            Dictionary<string, List<ITxObject>> desired, string baseId)
+        {
+            var links = target.Links.Cast<TxKinematicLink>().ToDictionary(l => l.Id);
+            var current = links.ToDictionary(p => p.Key, p => Geometry(p.Value));
+            var owners = new Dictionary<string, string>();
+            foreach (var pair in current)
+            {
+                if (!desired.ContainsKey(pair.Key)) desired.Add(pair.Key, pair.Value.ToList());
+                foreach (var body in pair.Value)
+                {
+                    if (owners.ContainsKey(body.Id)) throw new InvalidOperationException(body.Name + " 已在多个 Link 中，请先检查现有归属。");
+                    owners.Add(body.Id, pair.Key);
+                }
+            }
+            var assigned = new Dictionary<string, string>();
+            foreach (var pair in desired)
+            {
+                if (!links.ContainsKey(pair.Key)) throw new InvalidOperationException("目标 Link 已失效，请重新载入。");
+                foreach (var body in pair.Value)
+                {
+                    if (!ValidateBody(body, target, out string reason)) throw new InvalidOperationException(reason);
+                    if (assigned.ContainsKey(body.Id)) throw new InvalidOperationException(body.Name + " 重复绑定。");
+                    assigned.Add(body.Id, pair.Key);
+                }
+            }
+            // Unbound moving geometry returns to the existing root. Do not absorb unrelated device objects.
+            var selected = desired.Values.SelectMany(items => items).ToList();
+            foreach (var body in current.Values.SelectMany(items => items).Where(b => !assigned.ContainsKey(b.Id)))
+            {
+                if (selected.Any(item => OverlapsBody(item, body)))
+                    throw new InvalidOperationException(body.Name + " 涉及父子层级变化，请在同一几何层级重新归组。");
+                if (baseId == null || !desired.ContainsKey(baseId))
+                    throw new InvalidOperationException("无法唯一确定机架，请为移出的几何指定目标 Link。");
+                desired[baseId].Add(body);
+            }
+            var moves = desired.SelectMany(pair => pair.Value.Where(b => !owners.TryGetValue(b.Id, out var from) || from != pair.Key)
+                .Select(b => new { Body = b, To = links[pair.Key], From = owners.TryGetValue(b.Id, out var id) ? links[id] : null,
+                    World = (b as ITxLocatableObject)?.AbsoluteLocation })).ToList();
+            var actions = new List<Action>();
+            if (moves.Count == 0) return actions;
+            if (!(target is ITxObjectCollection owner)) throw new InvalidOperationException("设备无法接收移出的几何。");
+            foreach (var move in moves)
+            {
+                if (selected.Any(o => o.Id != move.Body.Id && OverlapsBody(o, move.Body)))
+                    throw new InvalidOperationException(move.Body.Name + " 与其他绑定存在父子重叠。");
+                actions.Add(() => {
+                    var body = move.Body;
+                    if (move.From != null)
+                    {
+                        if (body.Collection is ITxObject parent && parent.Id == move.From.Id) owner.AddObject(body);
+                        if (body is ITxKinematicLinkElement element && move.From.Elements.Cast<ITxObject>().Any(o => o.Id == body.Id))
+                            move.From.RemoveElements(new TxObjectList<ITxKinematicLinkElement> { element });
+                    }
+                    PsSdkHelper.BindLinkBody(move.To, body);
+                    if (move.World != null && body is ITxLocatableObject loc && !SameLocation(move.World, loc.AbsoluteLocation))
+                    {
+                        loc.AbsoluteLocation = move.World;
+                        if (!SameLocation(move.World, loc.AbsoluteLocation))
+                            throw new InvalidOperationException(body.Name + " 重新绑定后姿态发生变化。");
+                    }
+                });
+            }
+            actions.Add(() => {
+                foreach (var pair in desired)
+                    if (!new HashSet<string>(pair.Value.Select(b => b.Id)).SetEquals(Geometry(links[pair.Key]).Select(b => b.Id)))
+                        throw new InvalidOperationException(links[pair.Key].Name + " 几何绑定回读不一致。");
+            });
+            return actions;
+        }
+
+        internal static string UpdateExisting(TxDocument document, ITxKinematicsModellable target, LinkagePlan plan,
+            IReadOnlyDictionary<string, List<ITxObject>> bindings, LinkageDefinition original, LinkageDefinition next,
+            List<Action> edits, HashSet<string> editedLimits)
         {
             var live = LinkageDefinition.Read(target);
             if (live.Revision != original.Revision || !target.IsOpenForKinematicsModeling)
@@ -176,15 +253,20 @@ namespace TxTools.LinkageKinematics
             var geometry = Validate(plan, target, bindings);
             var links = target.Links.Cast<TxKinematicLink>().ToDictionary(link => link.Id);
             var joints = target.Joints.Cast<TxJoint>().ToDictionary(joint => joint.Id);
-            const string changed = "轴线、结构、倍率或几何发生变化。请核对方案后选择「清理后重建」。";
+            const string changed = "轴线、结构或倍率发生变化。请核对方案后选择「清理后重建」。";
             if (!live.SameMechanism(next) || links.Count != plan.Links.Count || joints.Count != plan.Joints.Count)
                 throw new InvalidOperationException(changed);
+            var previousBindings = live.ResolveBodies(target);
             foreach (var spec in plan.Links)
             {
+                var previousIds = spec.Bindings.Where(previousBindings.ContainsKey).SelectMany(key => previousBindings[key]).Select(b => b.Id);
                 if (!live.Links.TryGetValue(spec.Id, out string id) ||
-                    !new HashSet<string>(geometry[spec.Id].Select(b => b.Id)).SetEquals(RprrBuilder.ReadLinkBodies(links[id]).Select(b => b.Id)))
-                    throw new InvalidOperationException(changed);
+                    !new HashSet<string>(previousIds).SetEquals(Geometry(links[id]).Select(b => b.Id)))
+                    throw new InvalidOperationException("几何归属已在外部变化，请重新载入草图。");
             }
+            var moves = PrepareGeometry(target, geometry.ToDictionary(p => live.Links[p.Key], p => p.Value), live.Links["base"]);
+            var grouped = new HashSet<string>(next.Bodies.Where(p => p.Key != "base").SelectMany(p => p.Value));
+            next.Bodies["base"] = geometry["base"].Select(b => b.Id).Where(id => !grouped.Contains(id)).ToArray();
             foreach (var spec in plan.Joints)
             {
                 if (!live.Joints.TryGetValue(spec.Name, out string id)) throw new InvalidOperationException(changed);
@@ -202,6 +284,7 @@ namespace TxTools.LinkageKinematics
             foreach (var spec in plan.Joints.Where(j => j.Limits != null))
             {
                 var joint = joints[live.Joints[spec.Name]];
+                if (editedLimits.Contains(joint.Id)) continue;
                 if (!original.DriverLimits.TryGetValue(spec.Name, out var previous) ||
                     Math.Abs(previous[0] - joint.LowerSoftLimit) > 1e-6 || Math.Abs(previous[1] - joint.UpperSoftLimit) > 1e-6)
                     throw new InvalidOperationException("限位已在外部变化，请重新载入草图。");
@@ -211,17 +294,21 @@ namespace TxTools.LinkageKinematics
                     throw new InvalidOperationException(joint.Name + " 的软硬限位不同，请通过「编辑关节」分别修改。");
                 drivers.Add(spec);
             }
-            if (drivers.Count == 0) return "驱动限位未变化。";
-            using (var undo = SceneUndoScope.Begin(document, "更新连杆限位"))
+            if (drivers.Count + moves.Count + edits.Count == 0) return "关节和几何绑定未变化。";
+            using (var undo = SceneUndoScope.Begin(document, "应用连杆运动学修改"))
             {
                 try
                 {
+                    foreach (var action in moves.Concat(edits)) { undo.EnsureDocument(); action(); }
                     foreach (var spec in drivers)
                     {
                         undo.EnsureDocument();
                         SetLimits(joints[live.Joints[spec.Name]], spec.Limits);
                     }
                     live.Model = next.Model;
+                    live.Bodies = next.Bodies;
+                    foreach (var name in live.Functions.Keys.ToList()) live.Functions[name] = joints[live.Joints[name]].KinematicsFunction;
+                    live.ReadDriverLimits(target);
                     live.Save(links[live.Links["base"]]);
                     original.Revision = live.Revision;
                     original.Model = next.Model;
@@ -229,7 +316,7 @@ namespace TxTools.LinkageKinematics
                 }
                 catch (Exception ex) { throw new InvalidOperationException(ex.Message + " 如有部分变更，可在 PS 按 Ctrl+Z 撤销。", ex); }
             }
-            return $"已更新 {drivers.Count} 个驱动轴的限位。已有姿态未改动，请核对姿态值。";
+            return $"已更新 {drivers.Count+edits.Count} 个关节，重新绑定 {Math.Max(0,moves.Count-1)} 件几何。";
         }
 
         private static string CreatePoses(ITxDevice device, LinkagePlan plan, Dictionary<string, TxJoint> joints)

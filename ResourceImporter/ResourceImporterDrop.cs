@@ -5,12 +5,13 @@ using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
+using Tecnomatix.Engineering;
 using TxTools.Common;
 
 namespace TxTools.ResourceImporter
 {
     /// <summary>
-    /// 把「往 Process Simulate 主窗口里拖模型文件」接到资源导入窗体。
+    /// 将 Process Simulate 和 Process Designer 主窗口的模型拖放接到各自的资源导入窗体。
     ///
     /// 分工：
     ///   - 认哪些文件归插件（.jt/.cojt/.catpart/.cgr/.step/.stp/.3dxml/CATProduct）；
@@ -31,6 +32,13 @@ namespace TxTools.ResourceImporter
         private const string OleDropTargetProperty = "OleDropTargetInterface";
 
         private static WindowFileDropBridge _bridge;
+        private static Action<string[]> _designerReceiver;
+
+        internal static void EnsureDesigner(Action<string[]> receiver)
+        {
+            _designerReceiver = receiver;
+            Ensure();
+        }
         private static ResourceImporterForm _open;
         private static string _lastFailure;
         // 主窗口在命令实例构造时往往还没创建（PS 先建 ribbon 再显示框架窗口），
@@ -84,6 +92,7 @@ namespace TxTools.ResourceImporter
                 }
 
                 _bridge = WindowFileDropBridge.Attach(host, Claim, Deliver, Report);
+                if (_designerReceiver != null) _bridge.EnableHostDrops();
                 _bridge.Trace = TraceDrop;
                 _lastFailure = null;
                 _decided = true;
@@ -143,6 +152,7 @@ namespace TxTools.ResourceImporter
         {
             StopRetry();
             _decided = false;
+            _designerReceiver = null;
             if (_bridge == null) return;
             _bridge.Dispose();
             _bridge = null;
@@ -216,6 +226,25 @@ namespace TxTools.ResourceImporter
                 return;
             }
 
+            // 两套命令可能由同一个程序集注册，不能用命令的构造顺序推断当前平台。
+            Route(files, TxApplication.PlatformType, _designerReceiver, DeliverOffline);
+        }
+
+        private static void Route(string[] files, TxPlatformType platform, Action<string[]> designer, Action<string[]> offline)
+        {
+            if (platform == TxPlatformType.EmServer && designer != null)
+            {
+                designer(files);
+                return;
+            }
+
+            if (platform == TxPlatformType.Offline || platform == TxPlatformType.TeamcenterOffline) offline(files);
+            else MessageBox.Show("请在 PD on eMServer 或 PS 离线工程中加载对应的资源导入命令。",
+                "资源导入", MessageBoxButtons.OK, MessageBoxIcon.Information);
+        }
+
+        private static void DeliverOffline(string[] files)
+        {
             if (_open != null && !_open.IsDisposed)
             {
                 _open.AcceptDropped(files);
@@ -241,12 +270,16 @@ namespace TxTools.ResourceImporter
                 return;
             }
 
-            var form = new ResourceImporterForm(session, files);
+            ShowOffline(new ResourceImporterForm(session, files));
+            TraceDrop("交付：" + files.Length + " 个文件，已新建导入窗口");
+        }
+
+        internal static void ShowOffline(ResourceImporterForm form)
+        {
             form.FormClosed += (s, e) => { if (ReferenceEquals(_open, form)) _open = null; };
             _open = form;
             form.Show();
             form.Activate();
-            TraceDrop("交付：" + files.Length + " 个文件，已新建导入窗口");
         }
 
         private static void Report(string message)

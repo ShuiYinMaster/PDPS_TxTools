@@ -94,7 +94,7 @@ namespace TxTools.ResourceImporter
         }
 
         internal static string[] Convert(string source, string jt, string workspace, CancellationToken cancel, bool skipHidden = false,
-            bool flattenRoot = false)
+            bool flattenRoot = false, Action<string> modelName = null)
         {
             cancel.ThrowIfCancellationRequested();
             source = Path.GetFullPath(source);
@@ -115,7 +115,7 @@ namespace TxTools.ResourceImporter
                     case ".step":
                     case ".stp":
                     case ".3dxml":
-                        option = "assembly=" + PrepareAssembly(source, extension == ".3dxml", skipHidden, workspace, cancel, warnings, out digest, flattenRoot);
+                        option = "assembly=" + PrepareAssembly(source, extension == ".3dxml", skipHidden, workspace, cancel, warnings, out digest, flattenRoot, modelName);
                         break;
                     case ".cgr":
                         digest = CatiaImportSource.Hash(input);
@@ -129,7 +129,7 @@ namespace TxTools.ResourceImporter
                         if (!File.Exists(index))
                             throw new FileNotFoundException("CATProduct 缺少同名离线装配索引：" + Path.GetFileName(index), index);
                         digest = CatiaImportSource.Hash(input);
-                        option = "assembly=" + CatProductConversion.WriteIndexedAssembly(source, index, digest, workspace, cancel);
+                        option = "assembly=" + CatProductConversion.WriteIndexedAssembly(source, index, digest, workspace, cancel, modelName);
                         break;
                     default:
                         throw new NotSupportedException("不支持的模型格式：" + extension);
@@ -167,10 +167,11 @@ namespace TxTools.ResourceImporter
         }
 
         private static string PrepareAssembly(string file, bool threeDXml, bool skipHidden, string workspace, CancellationToken cancel,
-            List<string> warnings, out string digest, bool flattenRoot = false)
+            List<string> warnings, out string digest, bool flattenRoot, Action<string> modelName)
         {
             var source = threeDXml ? ThreeDXmlSource.Read(file, cancel, allowXmlGeometry: true, readVisibility: skipHidden)
                 : StepSource.Read(file, cancel, readVisibility: skipHidden);
+            modelName?.Invoke(ProductName(source.Root));
             warnings.AddRange(source.Warnings);
             digest = source.Files[file];
             var candidates = source.Parts.Where(pair => !skipHidden || !pair.Value.Hidden).ToArray();

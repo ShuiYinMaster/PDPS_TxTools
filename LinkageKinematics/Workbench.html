@@ -58,6 +58,11 @@
   #drives { padding: 6px 8px; background: #eff7f5; border-radius: 4px; }
   .drive { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; font-variant-numeric: tabular-nums; }
   .drive input[type=range] { width: clamp(96px, 21vw, 230px); }
+  #drives.many { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,405px),1fr)); }
+  #drives.many .drive input[type=range] { flex:1; min-width:62px; width:80px; }
+  #drives.many > button { justify-self:start; }
+  #find-item { width:clamp(90px,17vw,165px); }
+  .fields textarea { flex:1; min-width:180px; min-height:48px; }
   .drive button { font-size: 12px; padding: 1px 6px; }
   #limits { width: min(428px, 94vw); border: 1px solid var(--border); border-radius: 5px; padding: 16px; color: inherit; box-shadow: 0 8px 36px #19354633; }
   #limits::backdrop { background: #19354640; }
@@ -124,6 +129,7 @@
       <button type="button" id="redo" title="重做 (Ctrl+Y)" disabled>重做</button>
       <button type="button" id="snap" aria-pressed="false" title="网格吸附 (G)">网格吸附</button>
       <button type="button" id="base" aria-pressed="true" title="显示或隐藏虚拟机架和固定导轨">BASE</button>
+      <input id="find-item" type="search" placeholder="节点 / 杆件 ↵" aria-label="搜索节点或杆件" title="按回车定位，重复按回车查找下一项">
       <span class="spacer"></span>
       <button id="zoom-out" aria-label="缩小">−</button>
       <output id="zoom" aria-label="缩放比例">100%</output>
@@ -169,6 +175,7 @@
   </dialog>
   <script>/* LINKAGE_SOLVER */</script>
   <script>/* LINKAGE_PLAN */</script>
+  <script>/* LINKAGE_DEVICE */</script>
   <script>/* LINKAGE_WORKBENCH */</script>
 </body>
 </html>

@@ -27,7 +27,7 @@ namespace TxTools.ResourceImporter
             try
             {
                 ResourceImporterDrop.Ensure();
-                new ResourceImporterForm(new ResourceImportSession()).Show();
+                ResourceImporterDrop.ShowOffline(new ResourceImporterForm(new ResourceImportSession()));
             }
             catch (Exception error)
             {

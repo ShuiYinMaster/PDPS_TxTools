@@ -145,7 +145,7 @@ namespace TxTools.ProcessDesigner
 
         internal static async Task<DesignerImportPackage> BuildParts(CatiaImportSource source, StructureNode draft, string name,
             string systemRoot, string outputFolder, CancellationToken cancel, IProgress<string> progress,
-            IReadOnlyDictionary<string, string> folders = null, bool skipHidden = false)
+            IReadOnlyDictionary<string, string> folders = null, bool skipHidden = false, bool reduceMesh = false)
         {
             string staging = null;
             using (var batch = new DesignerCadPackage(DesignerTree.Part, systemRoot, outputFolder, name, folders))
@@ -162,7 +162,7 @@ namespace TxTools.ProcessDesigner
                     if (outputFolder != null && placements.Count != 0)
                     {
                         staging = TxToolsTemp.SessionDirectory("ProcessDesigner", "jt");
-                        await conversion.ConvertAsync(cancel, progress, reduceMesh: false, jtOutputDirectory: staging);
+                        await conversion.ConvertAsync(cancel, progress, reduceMesh: reduceMesh, jtOutputDirectory: staging);
                         batch._warnings.AddRange(conversion.Warnings);
                         batch._missingGeometry = conversion.SkippedInstances;
                     }
@@ -179,10 +179,10 @@ namespace TxTools.ProcessDesigner
         internal static async Task<DesignerImportPackage> BuildResources(IReadOnlyList<(string File, string Name)> models, string name,
             string systemRoot, string outputFolder, CancellationToken cancel, IProgress<string> progress,
             IReadOnlyDictionary<string, string> folders = null, IReadOnlyDictionary<string, ResourcePrototype> types = null,
-            bool skipHidden = false)
+            bool skipHidden = false, bool flattenRoot = false, bool useModelName = true)
         {
             if (models.Count == 0) throw new InvalidOperationException("请添加资源模型。");
-            var converted = new (string Staging, string Jt, string[] Warnings, bool Hidden)[models.Count];
+            var converted = new (string Staging, string Jt, string[] Warnings, bool Hidden, string ModelName)[models.Count];
             int completed = 0;
             var progressGate = new object();
             try
@@ -196,7 +196,8 @@ namespace TxTools.ProcessDesigner
                     {
                         string staging = converted[index].Staging = TxToolsTemp.SessionDirectory("ProcessDesigner", "jt");
                         string jt = Path.Combine(staging, "model.jt");
-                        converted[index].Warnings = ResourceConversion.Convert(model.File, jt, staging, cancel, skipHidden);
+                        converted[index].Warnings = ResourceConversion.Convert(model.File, jt, staging, cancel, skipHidden,
+                            flattenRoot, value => converted[index].ModelName = value);
                         converted[index].Jt = jt;
                     }
                     catch (OperationCanceledException) { throw; }
@@ -230,7 +231,10 @@ namespace TxTools.ProcessDesigner
                         string type = types != null && types.TryGetValue(model.File, out var selected)
                             ? selected.Type : ResourcePrototype.BaseType;
                         var prototype = batch.AddPrototype(model.File, label, result.Jt, type);
-                        batch.AddInstance(label, prototype, (Zero, Zero), batch._root, batch._rootLayout);
+                        bool original = model.Name == Path.GetFileNameWithoutExtension(model.File);
+                        var instance = useModelName && original && !string.IsNullOrWhiteSpace(result.ModelName)
+                            ? StructureEngine.Clean(result.ModelName) : label;
+                        batch.AddInstance(instance, prototype, (Zero, Zero), batch._root, batch._rootLayout);
                     }
                     return batch.Save(cancel);
                 }

@@ -26,14 +26,18 @@ namespace TxTools.ProcessDesigner
             HideSelection = false, LabelEdit = true, ShowItemToolTips = true, MultiSelect = true, AllowDrop = true };
         private readonly TreeView _folders = new TreeView { Dock = DockStyle.Fill, AllowDrop = true, HideSelection = false,
             ShowNodeToolTips = true, LabelEdit = true };
-        private readonly SplitContainer _storage = new SplitContainer { Dock = DockStyle.Fill, Width = 418, SplitterDistance = 208 };
+        private readonly SplitContainer _storage = new SplitContainer { Dock = DockStyle.Fill, Width = 720, SplitterDistance = 394, SplitterWidth = 6, Panel1MinSize = 320, Panel2MinSize = 236 };
         private readonly Dictionary<string, TreeNode> _assignedFolders = new Dictionary<string, TreeNode>(StringComparer.OrdinalIgnoreCase);
         private readonly TextBox _name = FormUiKit.MkTextBox("", 120);
         private readonly TextBox _cojtFolder = new TextBox { Dock = DockStyle.Fill };
-        private readonly CheckBox _documentFolder = FormUiKit.MkCheckBox("以来源文档名建子文件夹", true);
+        private readonly CheckBox _documentFolder = FormUiKit.MkCheckBox("按文档建目录", true);
         private readonly CheckBox _geometry = FormUiKit.MkCheckBox("导入零件几何", true);
-        private readonly CheckBox _skipHidden = FormUiKit.MkCheckBox("跳过隐藏几何体（3DXML / STEP）", true);
+        private readonly CheckBox _skipHidden = FormUiKit.MkCheckBox("跳过隐藏几何体", true);
         private readonly CheckBox _keepRoot = FormUiKit.MkCheckBox("保留来源根层", false);
+        private readonly CheckBox _useModelName = FormUiKit.MkCheckBox("使用模型实例名", true);
+        private readonly CheckBox _flattenRoot = FormUiKit.MkCheckBox("去掉装配根节点", false);
+        private readonly CheckBox _hierarchy = FormUiKit.MkCheckBox("按层级建目录", false);
+        private readonly CheckBox _noReduction = FormUiKit.MkCheckBox("不减面", true);
         private readonly Label _status = WorkflowUi.Label("");
         private readonly FlowLayoutPanel _sourceActions = WorkflowUi.Bar(), _options = WorkflowUi.Bar();
         private readonly TableLayoutPanel _location;
@@ -45,15 +49,15 @@ namespace TxTools.ProcessDesigner
         {
             _parts = parts;
             FormUiKit.InitStandardForm(this, parts ? "零件导入" : "资源导入",
-                new Size(456, 560), new Size(440, 480), sizable: true);
+                new Size(760, 610), new Size(700, 490), sizable: true);
             SemiModal = false;
             FormBorderStyle = FormBorderStyle.Sizable;
             MaximizeBox = true;
-            var content = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(10), ColumnCount = 1, RowCount = 7 };
+            var content = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(10), ColumnCount = 1, RowCount = 5 };
             content.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             for (int i = 0; i < content.RowCount; i++)
-                content.RowStyles.Add(i == 4 ? new RowStyle(SizeType.Percent, 100) : new RowStyle(SizeType.AutoSize));
-            content.Controls.Add(_sourceActions, 0, 0);
+                content.RowStyles.Add(i == 0 ? new RowStyle(SizeType.Percent, 100) : new RowStyle(SizeType.AutoSize));
+            content.Controls.Add(_storage, 0, 0);
             content.Controls.Add(_options, 0, 1);
             _location = new TableLayoutPanel { Dock = DockStyle.Top, AutoSize = true, ColumnCount = 3 };
             _location.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
@@ -66,18 +70,30 @@ namespace TxTools.ProcessDesigner
             _location.SetCellPosition(browse, new TableLayoutPanelCellPosition(2, 0));
             var checks = WorkflowUi.Bar();
             checks.WrapContents = false;
-            checks.Visible = parts;
-            if (parts) checks.Controls.AddRange(new Control[] { _keepRoot, _geometry, _documentFolder });
+            checks.Padding = _options.Padding = _sourceActions.Padding = Padding.Empty;
+            checks.Controls.Add(_skipHidden);
+            if (parts) checks.Controls.AddRange(new Control[] { _keepRoot, _geometry, _documentFolder, _hierarchy, _noReduction });
+            else
+            {
+                checks.Controls.AddRange(new Control[] { _useModelName, _flattenRoot });
+                var preferences = ResourceImporterPreferences.Load();
+                _flattenRoot.Checked = preferences.FlattenAssemblyRoot;
+                _flattenRoot.CheckedChanged += (s, e) =>
+                {
+                    preferences.FlattenAssemblyRoot = _flattenRoot.Checked;
+                    preferences.Save();
+                };
+            }
             _geometry.CheckedChanged += (sender, args) =>
             {
                 _location.Visible = _geometry.Checked;
-                _documentFolder.Enabled = _geometry.Checked;
+                _hierarchy.Enabled = _noReduction.Enabled = _documentFolder.Enabled = _geometry.Checked;
                 _storage.Panel2Collapsed = !_geometry.Checked;
                 _clearAssignment.Visible = _geometry.Checked;
             };
             content.Controls.Add(checks, 0, 2);
             content.Controls.Add(_location, 0, 3);
-            content.Controls.Add(_storage, 0, 4);
+            _sourceActions.WrapContents = false;
             ConfigureStorage(parts ? (Control)_structure : _files);
             var submit = WorkflowUi.Bar();
             submit.WrapContents = false;
@@ -85,13 +101,23 @@ namespace TxTools.ProcessDesigner
             _cancel = WorkflowUi.Button(submit, "取消准备", () => _work?.Cancel());
             _clearAssignment = WorkflowUi.Button(submit, "清除分配", () => AssignFolder(SelectedAssets(), null, clear: true));
             _cancel.Enabled = false;
-            content.Controls.Add(submit, 0, 5);
-            content.Controls.Add(WorkflowUi.Stack(_status), 0, 6);
+            submit.Controls.SetChildIndex(_prepare, 2);
+            submit.Padding = Padding.Empty;
+            var footer = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 2 };
+            footer.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            footer.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            _status.AutoSize = false;
+            _status.Dock = DockStyle.Fill;
+            _status.AutoEllipsis = true;
+            _status.Height = 40;
+            footer.Controls.Add(_status, 0, 0);
+            footer.Controls.Add(submit, 1, 0);
+            content.Controls.Add(footer, 0, 4);
             Controls.Add(content);
 
             _options.Controls.Add(WorkflowUi.Label(parts ? "复合零件名称" : "复合资源名称"));
             _options.Controls.Add(_name);
-            _options.Controls.Add(_skipHidden);
+            _name.Width = 280;
             _skipHidden.CheckedChanged += (sender, args) =>
             {
                 if (!_parts || _source == null) return;
@@ -209,14 +235,14 @@ namespace TxTools.ProcessDesigner
         private void ConfigureResources()
         {
             _name.Text = "导入资源";
-            var add = WorkflowUi.Button(_sourceActions, "添加模型…", () =>
+            var add = WorkflowUi.Button(_sourceActions, "添加文件…", () =>
             {
                 using (var picker = new OpenFileDialog { Filter = ResourceConversion.FileFilter, CheckFileExists = true, Multiselect = true })
                 {
                     if (picker.ShowDialog(this) == DialogResult.OK) AddResourceFiles(picker.FileNames);
                 }
             });
-            WorkflowUi.Button(_sourceActions, "移除所选模型", () =>
+            WorkflowUi.Button(_sourceActions, "移除", () =>
             {
                 foreach (var item in _files.SelectedItems.Cast<ListViewItem>().ToArray())
                 {
@@ -227,10 +253,17 @@ namespace TxTools.ProcessDesigner
                 RefreshFolderPreview();
                 UpdateActions();
             });
-            var prototype = WorkflowUi.Button(_sourceActions, "批量设原型", () =>
+            var prototype = WorkflowUi.Button(_sourceActions, "批量设原型 ▾", () =>
                 ShowPrototypeMenu(_files.SelectedItems.Cast<ListViewItem>().ToArray(), Cursor.Position));
-            _files.Columns.Add("资源名称", 105);
-            _files.Columns.Add("资源原型", 91);
+            _sourceActions.Controls.SetChildIndex(prototype, 1);
+            _files.Columns.Add("资源名称", 185);
+            _files.Columns.Add("设备原型", 145);
+            _files.Resize += (s, e) =>
+            {
+                int width = Math.Max(240, _files.ClientSize.Width - SystemInformation.VerticalScrollBarWidth - 4);
+                _files.Columns[0].Width = width * 55 / 100;
+                _files.Columns[1].Width = width - _files.Columns[0].Width;
+            };
             _files.AfterLabelEdit += (sender, args) =>
             {
                 args.CancelEdit = args.Label != null && string.IsNullOrWhiteSpace(args.Label);
@@ -257,6 +290,14 @@ namespace TxTools.ProcessDesigner
             _status.Text = "可将模型文件拖入左侧列表，再多选模型拖到右侧分配目录。";
         }
 
+        private readonly List<string> _pendingDrops = new List<string>();
+
+        internal void AcceptDropped(string[] paths)
+        {
+            if (_work == null) AddResourceFiles(paths);
+            else _pendingDrops.AddRange(paths);
+        }
+
         private bool AddResourceFiles(IEnumerable<string> paths)
         {
             var existing = new HashSet<string>(_files.Items.Cast<ListViewItem>().Select(item => (string)item.Tag),
@@ -273,17 +314,30 @@ namespace TxTools.ProcessDesigner
 
         private void ConfigureStorage(Control source)
         {
-            _storage.Panel1.Controls.Add(source);
-            _storage.Panel2.Controls.Add(_folders);
+            ConfigurePanes(source);
             _cojtFolder.TextChanged += (sender, args) => UpdateFolderDisplays();
             _folders.BeforeExpand += (sender, args) => CojtFolderTree.Populate(args.Node, message => _status.Text = message);
             _folders.DragEnter += FolderDragOver;
             _folders.DragOver += FolderDragOver;
+            _folders.KeyDown += (sender, args) =>
+            {
+                if (args.KeyCode != Keys.Delete || !(_folders.SelectedNode?.Tag is Placement placement)) return;
+                args.SuppressKeyPress = true;
+                AssignFolder(new[] { placement.Asset }, null, clear: true);
+            };
+            _folders.ItemDrag += (sender, args) =>
+            {
+                if (_work == null && args.Button == MouseButtons.Left && args.Item is TreeNode item &&
+                    item.Tag is Placement placement)
+                    _folders.DoDragDrop(placement, DragDropEffects.Move);
+            };
             _folders.DragDrop += (sender, args) =>
             {
                 var target = CojtFolderTree.At(_folders, args);
                 if (!(target?.Tag is string)) return;
-                if (_parts && args.Data.GetData(typeof(TreeNode)) is TreeNode node && node.TreeView == _structure)
+                if (args.Data.GetData(typeof(Placement)) is Placement placement && placement.Owner == this)
+                    AssignFolder(new[] { placement.Asset }, target);
+                else if (_parts && args.Data.GetData(typeof(TreeNode)) is TreeNode node && node.TreeView == _structure)
                     AssignFolder(PartAssets(node), target);
                 else if (!_parts && args.Data.GetData(ResourceDragFormat) is string[] files)
                     AssignFolder(files, target);
@@ -321,8 +375,10 @@ namespace TxTools.ProcessDesigner
             var target = CojtFolderTree.At(_folders, args);
             bool source = _parts ? args.Data.GetData(typeof(TreeNode)) is TreeNode node && node.TreeView == _structure
                 : args.Data.GetDataPresent(ResourceDragFormat);
-            args.Effect = _work == null && source && target?.Tag is string ? DragDropEffects.Copy : DragDropEffects.None;
-            if (args.Effect == DragDropEffects.Copy) _folders.SelectedNode = target;
+            bool moving = args.Data.GetData(typeof(Placement)) is Placement placement && placement.Owner == this;
+            args.Effect = _work != null || !(target?.Tag is string) ? DragDropEffects.None :
+                moving ? DragDropEffects.Move : source ? DragDropEffects.Copy : DragDropEffects.None;
+            if (args.Effect != DragDropEffects.None) _folders.SelectedNode = target;
         }
 
         private IEnumerable<string> SelectedAssets()
@@ -496,6 +552,7 @@ namespace TxTools.ProcessDesigner
                 var progress = new Progress<string>(message => { if (_work != null) _status.Text = message; });
                 var token = _work.Token;
                 bool skipHidden = _skipHidden.Checked;
+                bool flatten = _flattenRoot.Checked, useName = _useModelName.Checked;
                 DesignerImportPackage package;
                 _status.Text = "正在准备 eBOP 数据…";
                 if (_parts)
@@ -505,8 +562,10 @@ namespace TxTools.ProcessDesigner
                     draft.SkipLevel = !_keepRoot.Checked;
                     if (outputFolder != null && _documentFolder.Checked)
                         outputFolder = CatiaLibraryDestination.DocumentFolder(outputFolder, source.DocumentPath);
+                    if (outputFolder != null && _hierarchy.Checked)
+                        MapPartFolders(draft, outputFolder, folders);
                     package = await DesignerCadPackage.BuildParts(source, draft, name, systemRoot, outputFolder, token, progress, folders,
-                        skipHidden);
+                        skipHidden, !_noReduction.Checked);
                 }
                 else
                 {
@@ -514,7 +573,7 @@ namespace TxTools.ProcessDesigner
                     var types = files.ToDictionary(item => item.File,
                         item => _resourceTypes.TryGetValue(item.File, out var type) ? type : DefaultPrototype, StringComparer.OrdinalIgnoreCase);
                     package = await Task.Run(() => DesignerCadPackage.BuildResources(files, name, systemRoot, outputFolder, token,
-                        progress, folders, types, skipHidden), token);
+                        progress, folders, types, skipHidden, flatten, useName), token);
                 }
                 _folderEdits.RefreshMaterialized();
                 var dialog = new DesignerImportDialog(package, systemRoot);
@@ -538,6 +597,13 @@ namespace TxTools.ProcessDesigner
                 {
                     _work = null;
                     UpdateActions();
+                    if (_pendingDrops.Count > 0 && !IsDisposed)
+                    {
+                        string result = _status.Text;
+                        AddResourceFiles(_pendingDrops);
+                        _pendingDrops.Clear();
+                        _status.Text = result + Environment.NewLine + _status.Text;
+                    }
                 }
             }
         }
@@ -546,7 +612,8 @@ namespace TxTools.ProcessDesigner
         {
             bool idle = _work == null;
             _sourceActions.Enabled = _options.Enabled = _location.Enabled = _storage.Enabled = _keepRoot.Enabled = _geometry.Enabled = idle;
-            _documentFolder.Enabled = idle && _geometry.Checked;
+            _hierarchy.Enabled = _noReduction.Enabled = _documentFolder.Enabled = idle && _geometry.Checked;
+            _skipHidden.Enabled = _flattenRoot.Enabled = _useModelName.Enabled = idle;
             _clearAssignment.Enabled = idle;
             _prepare.Enabled = idle && (_parts ? _source != null : _files.Items.Count > 0);
             _cancel.Enabled = !idle;
