@@ -52,7 +52,7 @@ TxTools 基于 `Tecnomatix.Engineering` SDK。单项工具可以直接使用；T
 | C# | 主项目 `LangVersion=8.0`；PS 脚本和运行时代码片段保持 **C# 7.3** 兼容 |
 | SDK 与包 | 本机 PS SDK、`packages.config` 的 NuGet 依赖；SDK DLL 不随仓库分发 |
 | CATIA 功能 | 本机 CATIA V5 与对应 COM 类型库；不使用相关功能时不需要启动 CATIA |
-| WebView2 Runtime | TxAgent、连杆运动学和机器人竞技场的 HTML 界面需要此运行时 |
+| WebView2 Runtime | TxAgent、连杆运动学、机器人竞技场和机器人库的 HTML 界面需要此运行时 |
 | TxAgent | 在线模型需配置端点和 Key，本机模型可使用 Ollama，`run_python` 需可用 Python 环境 |
 | JT 解码器 | 第三方 DLL 需另行准备，见 [ExportByColor 构建依赖](ExportByColor/README.md#jt-解码器构建依赖) |
 
@@ -118,6 +118,7 @@ flowchart LR
 | 机器人与路径 | [RobotBaseChecker](RobotBaseChecker/README.md) | BASE0 检查与批量同步 |
 | 机器人与路径 | [WeldGunDefiner](WeldGunDefiner/README.md) | X 枪运动学、TCPF、姿态与焊钳定义 |
 | 机器人与路径 | [LinkageKinematics](LinkageKinematics/README.md) | 自由搭建平面连杆、绑定 PS 零位坐标与几何、生成关节和从动公式 |
+| 机器人与路径 | [PostHub](PostHub/README.md) | 内置浏览器打开 Siemens PostHub 机器人库，下载的机器人 COJT 自动解压并插入当前工程 |
 | 焊点与工艺 | [WeldSpotAllocator](WeldSpotAllocator/README.md) | 焊点更新、分配、参数复制与镜像 |
 | 焊点与工艺 | [WeldSpotGrouper](WeldSpotGrouper/README.md) | 焊点分序：按零件层级或实例组合预览工序并分配焊点 |
 | 焊点与工艺 | [WeldPointMatrix](WeldPointMatrix/README.md) | 多操作点位矩阵、新增与移动点位 |

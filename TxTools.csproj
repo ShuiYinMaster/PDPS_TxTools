@@ -484,6 +484,13 @@
     <Compile Include="LineToSolid\RouteDesign.cs" />
     <Compile Include="LineToSolid\RouteLayout.cs" />
     <Compile Include="LineToSolid\RouteOptions.cs" />
+    <Compile Include="PostHub\PostHubCommand.cs" />
+    <Compile Include="PostHub\PostHubForm.cs">
+      <SubType>Form</SubType>
+    </Compile>
+    <Compile Include="PostHub\PostHubInserter.cs" />
+    <Compile Include="PostHub\PostHubPackage.cs" />
+    <Compile Include="PostHub\PostHubProtocol.cs" />
     <Compile Include="MechArena\MechArenaCommand.cs" />
     <Compile Include="MechArena\MechArenaEngine.cs" />
     <Compile Include="MechArena\MechArenaForm.cs">
@@ -1721,6 +1728,7 @@
   </ItemGroup>
   <ItemGroup>
     <EmbeddedResource Include="image\Small\*.bmp" />
+    <EmbeddedResource Include="image\PostHub.png" />
     <EmbeddedResource Include="image\LinkageKinematics.png" />
     <EmbeddedResource Include="image\FootingPlanExport.png" />
     <EmbeddedResource Include="image\AutoPath.png" />
