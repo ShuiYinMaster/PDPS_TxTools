@@ -234,7 +234,7 @@ namespace TxTools.CatiaPartTree.Conversion
                     if (skippedStepFaces != 0)
                         Console.WriteLine("STEP-WARNING 已忽略 " + skippedStepFaces + " 个无效或退化三角面。");
                 }
-                else if (cgr)
+                else if (cgr || args[0].EndsWith(".cgr", StringComparison.OrdinalIgnoreCase))
                 {
                     if (objFile != null || meshFile != null || meshHash != null) throw new ArgumentException("CGR 输入不能与外部网格参数同时使用。");
                     string source = Path.GetFullPath(args[0]);
@@ -563,6 +563,16 @@ namespace TxTools.CatiaPartTree.Conversion
             issue = null;
             try
             {
+                if (record.GeometryPath.EndsWith(".cgr", StringComparison.OrdinalIgnoreCase))
+                {
+                    byte[] data = File.ReadAllBytes(record.GeometryPath);
+                    using (var sha = SHA256.Create())
+                        if (BitConverter.ToString(sha.ComputeHash(data)).Replace("-", "").ToLowerInvariant() != record.Digest)
+                            throw new IOException("引用的 CGR 已变化：" + record.GeometryPath);
+                    var mesh = ReadCgr(data, record.Name, record.GeometryPath, record.Digest, out string warning);
+                    if (warning != null) Console.WriteLine("JT-WARNING " + warning);
+                    return mesh.SplitLeaves();
+                }
                 var scene = ReadPartWithWarning(record.GeometryPath);
                 if (scene.sourceSha256 != record.Digest)
                     throw new IOException("CATPart 文件与装配索引不一致：" + record.GeometryPath);

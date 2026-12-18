@@ -113,7 +113,9 @@ namespace TxTools.CatiaPartTree.Conversion
             {
                 var root = Node(0);
                 int remaining = _end - _position;
-                if (_packed && remaining == 4 && Float() != 1)
+                // Compact V5 MainDataStream can carry the same float scale
+                // trailer as packed Skeleton, instead of a one-byte terminator.
+                if (remaining == 4 && Float() != 1)
                     throw new NotSupportedException("CGR 使用未支持的场景比例");
                 if (!_packed && remaining == 1 && Byte() != 0)
                     throw new NotSupportedException("CGR SceneGraph 结束标记未适配");
@@ -550,9 +552,12 @@ namespace TxTools.CatiaPartTree.Conversion
                     throw new InvalidDataException("CFV3 图元计数无效");
                 var lengths = new int[checked(strips + fans)];
                 long consumed = singles * 3L;
+                // Some compact writers use the same big-endian width as the
+                // vertex indices for every strip/fan length (00 06, 00 06...).
+                bool fixedWidth = !_packed && width > 8 && lengths.Length != 0 && _data[_position] == 0;
                 for (int j = 0; j < lengths.Length; j++)
                 {
-                    lengths[j] = _packed ? Bits(width) : Count();
+                    lengths[j] = fixedWidth ? Index() : _packed ? Bits(width) : Count();
                     consumed += lengths[j];
                 }
                 if (total != consumed) throw new InvalidDataException("CFV3 三角索引计数不一致");

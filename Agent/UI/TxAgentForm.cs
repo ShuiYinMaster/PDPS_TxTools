@@ -84,13 +84,12 @@ namespace TxTools.Agent.UI
         private WebView2 _webView;
         private bool _webViewReady;
         private string _petStartupError;
-        private bool _openRecipesWhenReady;
         private bool _sessionStarted;
         private volatile bool _sessionClosed;
         private bool _profileCleaned;
         private readonly UnhandledExceptionEventHandler _unhandledException;
         private Func<string, string> _askUserHandler;
-        internal Func<bool, int, bool> SidebarLayout;
+        private string _pendingPrefill;
 
         // ── 加载覆盖 (WebView 初始化期间遮盖空白,防止用户以为界面卡死) ──
         private System.Windows.Forms.Panel _loadingOverlay;
@@ -102,20 +101,6 @@ namespace TxTools.Agent.UI
         private string _webViewStartupStage;
         private bool _webViewLoadFailed;
         private static readonly TimeSpan WebViewStartupTimeout = TimeSpan.FromSeconds(30);
-
-        // 配方侧边栏的 study 轮询:前端靠 recipe.studyChanged 推送作废跨 study 绑定,
-        // 宿主此前从未发过这个事件,过期检测形同虚设。轮询是唯一可靠的检测点 ——
-        // study 切换发生在 PS 主界面,宿主没有任何回调可挂。
-        private System.Windows.Forms.Timer _studyTimer;
-        private string _lastStudyKey;
-        private bool _studyPollPrimed;
-
-        // 配方执行在飞标志(0=空闲,1=执行中)。见 HandleRecipeRun 里的防重入说明。
-
-        // 窗口几何由宿主处理；聊天控件只报告侧栏开关和 CSS 换算后的宽度。
-        private bool _recipeSidebarOpen;
-        private bool _recipeSidebarOverlay;
-        private int _recipeSidebarWidth;
 
         public TxAgentControl(SynchronizationContext psCtx, ToolRegistry tools)
         {
@@ -172,15 +157,6 @@ namespace TxTools.Agent.UI
             _sessionStarted = true;
             try { PsContext.CaptureFromMainThread(); } catch { }
             _loadingTimer.Start();
-
-            // 配方变更 → 推 recipe.changed 刷新侧边栏(聊天里 save/delete 后不用手点刷新)
-            TxTools.Agent.Core.RecipeStore.RecipesChanged += OnRecipesChanged;
-            RecipeUiActions.Changed += OnRecipesChanged;
-
-            // study 轮询:轻量 dynamic 调用,UI 线程即 PS 主线程,2.5s 一次可忽略
-            _studyTimer = new System.Windows.Forms.Timer { Interval = 2500 };
-            _studyTimer.Tick += (s, ev) => PollStudyChange();
-            _studyTimer.Start();
         }
 
         private void OnLoadingTick()
@@ -226,19 +202,6 @@ namespace TxTools.Agent.UI
             _webViewStartup = null;
             _webViewLoadFailed = false;
             _loadingTimer.Start();
-        }
-
-        protected override void OnResize(EventArgs e)
-        {
-            base.OnResize(e);
-            NotifyHostLayoutChanged();
-        }
-
-        internal void NotifyHostLayoutChanged()
-        {
-            if (_sessionClosed || !_sessionStarted) return;
-            ApplyRecipeSidebarLayout();
-            PostRecipePush(new JObject { ["type"] = "recipe.sidebar.layout", ["overlay"] = _recipeSidebarOverlay });
         }
 
         protected override void Dispose(bool disposing)
@@ -357,28 +320,6 @@ namespace TxTools.Agent.UI
                             ev.Response = core.Environment.CreateWebResourceResponse(
                                 stream, 200, "OK", "Content-Type: text/html; charset=utf-8\r\nCache-Control: no-store");
                         }
-                        else if (uri.EndsWith("/recipe-sidebar.css", StringComparison.OrdinalIgnoreCase))
-                        {
-                            var css = ReadEmbeddedWebResource("recipe-sidebar.css");
-                            if (css != null)
-                                ev.Response = core.Environment.CreateWebResourceResponse(
-                                    new MemoryStream(System.Text.Encoding.UTF8.GetBytes(css)),
-                                    200, "OK", "Content-Type: text/css; charset=utf-8\r\nCache-Control: no-store");
-                            else
-                                ev.Response = core.Environment.CreateWebResourceResponse(
-                                    null, 404, "Not Found", "");
-                        }
-                        else if (uri.EndsWith("/recipe-sidebar.js", StringComparison.OrdinalIgnoreCase))
-                        {
-                            var js = ReadEmbeddedWebResource("recipe-sidebar.js");
-                            if (js != null)
-                                ev.Response = core.Environment.CreateWebResourceResponse(
-                                    new MemoryStream(System.Text.Encoding.UTF8.GetBytes(js)),
-                                    200, "OK", "Content-Type: application/javascript; charset=utf-8\r\nCache-Control: no-store");
-                            else
-                                ev.Response = core.Environment.CreateWebResourceResponse(
-                                    null, 404, "Not Found", "");
-                        }
                         else
                         {
                             // favicon.ico 等资源 —— 直接 204,消掉 Console 里的 404 噪音
@@ -410,7 +351,7 @@ namespace TxTools.Agent.UI
             return PluginUiPolicy.PrepareWebDocument(ReadEmbeddedWebResource("chat.html"));
         }
 
-        /// <summary>按文件名尾部匹配读嵌入资源。sidecar 资源(recipe-sidebar.css/js)共用。</summary>
+        /// <summary>按文件名尾部匹配读嵌入资源。</summary>
         private static string ReadEmbeddedWebResource(string fileName)
         {
             var asm = typeof(TxAgentForm).Assembly;
@@ -480,22 +421,6 @@ namespace TxTools.Agent.UI
                 || type == "openConv" || type == "deleteConv" || type == "undoLastUser" || type == "removeProvider"))
             {
                 PostStatus("执行中可直接补充引导；切换模型或会话请先停止当前执行。");
-                return;
-            }
-
-            // 配方侧边栏消息分流:recipe.* 全部交给侧边栏处理器,不进对话逻辑
-            if (type != null && type.StartsWith("recipe.", StringComparison.Ordinal))
-            {
-                try { OnRecipeWebMessage(msg); }
-                catch (Exception ex)
-                {
-                    try { AuditLog.Write("[warn] [Recipe] 处理侧边栏消息失败: " + ex.Message); } catch { }
-                    ReplyToWeb((int?)msg["seq"] ?? 0, new JObject
-                    {
-                        ["type"] = type + ".result", ["ok"] = false,
-                        ["error"] = "配方操作失败: " + ex.Message
-                    });
-                }
                 return;
             }
 
@@ -711,355 +636,6 @@ namespace TxTools.Agent.UI
             }
         }
 
-        // ═══════════════════════════════════════════════════════════
-        //  配方侧边栏(recipe.* 消息)
-        // ═══════════════════════════════════════════════════════════
-        //  与 chat.html 里的 window.txRecipes 配对。绑定值(ITxObject.Id)只活在
-        //  侧边栏内存 + study 键校验,不落盘 —— 见 RecipeStore.cs 顶部说明。
-
-        private void OnRecipeWebMessage(JObject msg)
-        {
-            var type = (string)msg["type"] ?? "";
-            var seq = (int?)msg["seq"] ?? 0;
-
-            switch (type)
-            {
-                case "recipe.list":          HandleRecipeList(seq); break;
-                case "recipe.objectTypes":   ReplyToWeb(seq, _recipeSidebarOpen ? RecipeUiActions.ObjectTypes(msg) : RecipeUiActions.Error("recipe.objectTypes.result", "请先展开配方栏。")); break;
-                case "recipe.pickSelection": HandlePickSelection(seq, msg); break;
-                case "recipe.run":           HandleRecipeRun(seq, msg); break;
-                case "recipe.reveal":        HandleRecipeReveal(seq, msg); break;
-                case "recipe.promote":       HandleRecipePromote(seq, msg); break;
-                case "recipe.import":        HandleRecipeImport(seq); break;
-                case "recipe.export":        HandleRecipeExport(seq, msg); break;
-                case "recipe.delete":        HandleRecipeDelete(seq, msg); break;
-                case "recipe.sidebar":       HandleRecipeSidebar(seq, msg); break;
-            }
-        }
-
-        private void HandleRecipeSidebar(int seq, JObject msg)
-        {
-            _recipeSidebarOpen = (bool?)msg["open"] ?? false;
-            double cssWidth = (double?)msg["width"] ?? 300;
-            double ratio = (double?)msg["pixelRatio"] ?? 1;
-            if (double.IsNaN(cssWidth) || double.IsInfinity(cssWidth)) cssWidth = 300;
-            if (double.IsNaN(ratio) || double.IsInfinity(ratio)) ratio = 1;
-            _recipeSidebarWidth = (int)Math.Ceiling(Math.Max(180, Math.Min(600, cssWidth))
-                * Math.Max(0.5, Math.Min(8, ratio)));
-            ApplyRecipeSidebarLayout();
-            ReplyToWeb(seq, new JObject { ["type"] = "recipe.sidebar.layout", ["ok"] = true,
-                ["overlay"] = _recipeSidebarOverlay });
-        }
-
-        private void ApplyRecipeSidebarLayout()
-        {
-            if (!IsHandleCreated || _sessionClosed) return;
-            _recipeSidebarOverlay = SidebarLayout != null
-                ? SidebarLayout(_recipeSidebarOpen, _recipeSidebarWidth)
-                : RecipeSidebarWindowLayout.NeedsOverlay(_recipeSidebarOpen, ClientSize.Width, DeviceDpi);
-        }
-
-        private void ReplyToWeb(int seq, JObject payload)
-        {
-            payload["seq"] = seq;
-            // 【必须回到 UI 线程】PostWebMessageAsJson 只能在创建 WebView2 的线程上调,
-            // 而下面几个 Handler 里有跑在后台线程的分支。
-            if (InvokeRequired)
-            {
-                BeginInvoke((Action)(() => ReplyToWeb(seq, payload)));
-                return;
-            }
-            try
-            {
-                _webView.CoreWebView2.PostWebMessageAsJson(JsonConvert.SerializeObject(payload));
-            }
-            catch (Exception ex)
-            {
-                // 窗体正在关闭时 WebView 可能已释放 —— 配方后台线程跑到一半才回包是常态,
-                // 不能让回包异常炸掉线程池
-                try { AuditLog.Write("[warn] [Recipe] 回包失败(窗体可能已关闭): " + ex.Message); } catch { }
-            }
-        }
-
-        /// <summary>
-        /// 宿主主动推送(无 seq,前端按 type 分派)。配方变更与 study 切换都走这里。
-        /// </summary>
-        private void PostRecipePush(JObject payload)
-        {
-            if (_sessionClosed || IsDisposed || Disposing) return;
-            // WebView 可能还没就绪(窗体刚开)或已在关闭 —— 推送是尽力而为,不抛
-            try
-            {
-                if (_webView == null || _webView.CoreWebView2 == null) return;
-                if (InvokeRequired) { BeginInvoke((Action)(() => PostRecipePush(payload))); return; }
-                _webView.CoreWebView2.PostWebMessageAsJson(JsonConvert.SerializeObject(payload));
-            }
-            catch { }
-        }
-
-        private void OnRecipesChanged()
-        {
-            PostRecipePush(new JObject { ["type"] = "recipe.changed" });
-        }
-
-        private void PollStudyChange()
-        {
-            var k = CurrentStudyKey();
-            if (_studyPollPrimed && string.Equals(k, _lastStudyKey, StringComparison.Ordinal)) return;
-
-            _lastStudyKey = k;
-            if (!_studyPollPrimed) { _studyPollPrimed = true; return; }   // 首轮只建基线不推送
-
-            // 前端收到后作废全部绑定并刷新 —— 绑定只在同一 study 内有效,
-            // 不作废的话会拿 A study 的对象 Id 去 B study 执行,还不报错
-            PostRecipePush(new JObject { ["type"] = "recipe.studyChanged", ["study"] = k ?? "" });
-        }
-
-        private void HandleRecipeList(int seq)
-        {
-            var result = RecipeUiActions.List();
-
-            var cands = new JArray();
-            foreach (var s in RecipeStore.PromotionCandidates())
-            {
-                var code = s.Code ?? "";
-                var preview = string.Join("\n", code.Replace("\r\n", "\n").Split('\n').Take(24));
-                if (preview.Length > 1800) preview = preview.Substring(0, 1800);
-                cands.Add(new JObject
-                {
-                    ["name"] = s.Name, ["description"] = RecipeStore.CandidateDescription(s),
-                    ["tags"] = new JArray(s.Tags ?? new List<string>()),
-                    ["lang"] = SnippetStore.NormalizeLang(s.Lang),
-                    ["codePreview"] = preview, ["previewTruncated"] = preview.Length < code.Replace("\r\n", "\n").Length,
-                    ["successCount"] = s.SuccessCount, ["failureCount"] = s.FailureCount
-                });
-            }
-
-            var studyKey = CurrentStudyKey();
-            _lastStudyKey = studyKey;              // 与轮询共用基线,避免列表刷新触发假推送
-
-            result["candidates"] = cands;
-            result["study"] = studyKey;
-            ReplyToWeb(seq, result);
-        }
-
-        /// <summary>
-        /// 绑定值只在同一个 study 内有效,所以要一个能区分 study 的键。
-        /// 用 study 名 —— 换了 study 前端就把绑定全部作废并要求重选。
-        /// 【不要在换 study 后按名字重新解析对象】同一 study 内都可能有多台同名机器人,
-        /// 跨 study 猜就是纯赌,而赌错了不会报错,只会对着错误的对象执行。
-        /// </summary>
-        private string CurrentStudyKey()
-        {
-            try
-            {
-                dynamic doc = TxApplication.ActiveDocument;
-                if (doc == null) return null;
-                dynamic study = doc.CurrentStudy;
-                return study == null ? null : (string)study.Name;
-            }
-            catch { return null; }
-        }
-
-        private void HandlePickSelection(int seq, JObject msg)
-        {
-            ReplyToWeb(seq, RecipeUiActions.PickSelection(msg));
-        }
-
-        private void HandleRecipeRun(int seq, JObject msg)
-        {
-            RecipeUiActions.Run(seq, msg, ReplyToWeb);
-        }
-
-        /// <summary>recipe.reveal:把配方原文当作一条助手消息推进聊天区,不必走模型。</summary>
-        private void HandleRecipeReveal(int seq, JObject msg)
-        {
-            var snippetName = (string)msg["snippetName"];
-            if (!string.IsNullOrWhiteSpace(snippetName))
-            {
-                var s = SnippetStore.Get(snippetName);
-                if (s == null)
-                {
-                    ReplyToWeb(seq, new JObject { ["type"] = "recipe.reveal.result", ["ok"] = false, ["error"] = "片段不存在。" });
-                    return;
-                }
-                var fence = RecipeStore.CodeFence(s.Code);
-                var text = "## 待固化片段：" + s.Name.Replace("\r", " ").Replace("\n", " ") + "\n\n"
-                    + RecipeStore.CandidateDescription(s).Trim()
-                    + "\n\n语言：" + SnippetStore.NormalizeLang(s.Lang)
-                    + "\n\n" + fence + SnippetStore.NormalizeLang(s.Lang) + "\n" + (s.Code ?? "").TrimEnd() + "\n" + fence;
-                PostJs(new { type = "message", role = "assistant", text = text });
-                ReplyToWeb(seq, new JObject { ["type"] = "recipe.reveal.result", ["ok"] = true });
-                return;
-            }
-            var id = (string)msg["recipeId"];
-            var r = RecipeStore.Get(id);
-            if (r == null)
-            {
-                ReplyToWeb(seq, new JObject { ["type"] = "recipe.reveal.result", ["ok"] = false, ["error"] = "配方不存在。" });
-                return;
-            }
-
-            PostJs(new { type = "message", role = "assistant", text = RecipeStore.DisplayMarkdown(r) });
-            ReplyToWeb(seq, new JObject { ["type"] = "recipe.reveal.result", ["ok"] = true });
-        }
-
-        private void HandleRecipeExport(int seq, JObject msg)
-        {
-            var r = RecipeStore.Get((string)msg["recipeId"]);
-            if (r == null)
-            {
-                ReplyToWeb(seq, new JObject { ["type"] = "recipe.export.result", ["ok"] = false, ["error"] = "配方不存在。" });
-                return;
-            }
-            using (var dialog = new SaveFileDialog
-            {
-                Title = "导出配方以分享", Filter = "配方 Markdown (*.md)|*.md",
-                FileName = MarkdownDoc.Slug(r.Name) + ".md", DefaultExt = "md", AddExtension = true,
-                OverwritePrompt = true, RestoreDirectory = true
-            })
-            {
-                if (dialog.ShowDialog(this) != DialogResult.OK)
-                {
-                    ReplyToWeb(seq, new JObject { ["type"] = "recipe.export.result", ["ok"] = true, ["cancelled"] = true });
-                    return;
-                }
-                File.WriteAllText(dialog.FileName, RecipeStore.ExportMarkdown(r), new System.Text.UTF8Encoding(false));
-                ReplyToWeb(seq, new JObject { ["type"] = "recipe.export.result", ["ok"] = true,
-                    ["text"] = "已导出配方：" + dialog.FileName });
-            }
-        }
-
-        private void HandleRecipeDelete(int seq, JObject msg)
-        {
-            ReplyToWeb(seq, RecipeUiActions.Delete((string)msg["recipeId"]));
-        }
-
-        private string ChooseRecipeImportTarget(Recipe definition, Recipe[] matches, out bool cancelled)
-        {
-            cancelled = false;
-            using (var dialog = new Form
-            {
-                Text = "导入同名配方", Font = Font, StartPosition = FormStartPosition.CenterParent,
-                FormBorderStyle = FormBorderStyle.FixedDialog, MinimizeBox = false, MaximizeBox = false,
-                ShowInTaskbar = false, AutoScaleMode = AutoScaleMode.Dpi,
-                AutoScaleDimensions = new System.Drawing.SizeF(96F, 96F),
-                ClientSize = new System.Drawing.Size(500, 185)
-            })
-            {
-                var layout = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(12), ColumnCount = 1, RowCount = 3 };
-                layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-                layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 40));
-                layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 42));
-                layout.Controls.Add(new Label { Text = "已有同名配方“" + definition.Name + "”。请选择增加副本，或更新已有配方。", Dock = DockStyle.Fill, AutoSize = false }, 0, 0);
-                var targets = new ComboBox { Dock = DockStyle.Fill, DropDownStyle = ComboBoxStyle.DropDownList };
-                for (int i = 0; i < matches.Length; i++)
-                    targets.Items.Add((i + 1) + ". " + matches[i].Name + "（成功 " + matches[i].RunCount + " 次，失败 " + matches[i].FailCount + " 次）");
-                targets.SelectedIndex = 0;
-                layout.Controls.Add(targets, 0, 1);
-                var buttons = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.RightToLeft, WrapContents = false };
-                var cancel = new Button { Text = "取消", AutoSize = true, DialogResult = DialogResult.Cancel };
-                var update = new Button { Text = "更新已有配方", AutoSize = true, DialogResult = DialogResult.No };
-                var add = new Button { Text = "增加配方", AutoSize = true, DialogResult = DialogResult.Yes };
-                buttons.Controls.Add(cancel); buttons.Controls.Add(update); buttons.Controls.Add(add);
-                layout.Controls.Add(buttons, 0, 2);
-                dialog.Controls.Add(layout);
-                dialog.AcceptButton = add; dialog.CancelButton = cancel;
-                var result = dialog.ShowDialog(this);
-                if (result == DialogResult.Yes) return null;
-                if (result == DialogResult.No) return matches[targets.SelectedIndex].Id;
-                cancelled = true;
-                return null;
-            }
-        }
-
-        private void HandleRecipeImport(int seq)
-        {
-            if (RecipeUiActions.IsRunning)
-            {
-                ReplyToWeb(seq, RecipeUiActions.Error("recipe.import.result", "配方正在执行，请完成后再导入。"));
-                return;
-            }
-            try
-            {
-                using (var dialog = new OpenFileDialog
-                {
-                    Title = "导入分享的配方", Filter = "配方 Markdown (*.md)|*.md",
-                    CheckFileExists = true, Multiselect = false, RestoreDirectory = true
-                })
-                {
-                    if (dialog.ShowDialog(this) != DialogResult.OK)
-                    {
-                        ReplyToWeb(seq, new JObject { ["type"] = "recipe.import.result", ["ok"] = true, ["cancelled"] = true });
-                        return;
-                    }
-                    if (new FileInfo(dialog.FileName).Length > 10 * 1024 * 1024)
-                        throw new InvalidDataException("配方文件超过 10 MB，请检查所选文件。");
-                    string text = File.ReadAllText(dialog.FileName, System.Text.Encoding.UTF8);
-                    Recipe definition;
-                    string error;
-                    if (!RecipeStore.TryParseImportMarkdown(text, out definition, out error))
-                    {
-                        ReplyToWeb(seq, RecipeUiActions.Error("recipe.import.result", error));
-                        return;
-                    }
-                    string updateId = null;
-                    var matches = RecipeStore.All().Where(r => string.Equals(r.Name.Trim(), definition.Name, StringComparison.OrdinalIgnoreCase))
-                        .OrderByDescending(r => r.LastRunUtc).ThenByDescending(r => r.CreatedUtc).ThenBy(r => r.Id, StringComparer.Ordinal).ToArray();
-                    if (matches.Length > 0)
-                    {
-                        bool cancelled;
-                        updateId = ChooseRecipeImportTarget(definition, matches, out cancelled);
-                        if (cancelled)
-                        {
-                            ReplyToWeb(seq, new JObject { ["type"] = "recipe.import.result", ["ok"] = true, ["cancelled"] = true });
-                            return;
-                        }
-                    }
-                    if (RecipeUiActions.IsRunning)
-                    {
-                        ReplyToWeb(seq, RecipeUiActions.Error("recipe.import.result", "配方正在执行，请完成后再导入。"));
-                        return;
-                    }
-                    Recipe imported;
-                    if (!RecipeStore.TryImportMarkdown(text, updateId, out imported, out error))
-                    {
-                        ReplyToWeb(seq, RecipeUiActions.Error("recipe.import.result", error));
-                        return;
-                    }
-                    ReplyToWeb(seq, new JObject { ["type"] = "recipe.import.result", ["ok"] = true,
-                        ["recipeId"] = imported.Id, ["text"] = (updateId == null ? "已增加配方：" : "已更新配方：") + imported.Name });
-                }
-            }
-            catch (Exception ex) { ReplyToWeb(seq, RecipeUiActions.Error("recipe.import.result", "导入失败：" + ex.Message)); }
-        }
-
-        /// <summary>
-        /// recipe.promote:把片段固化成配方。参数语义需要模型读代码后判断 ——
-        /// 往输入框塞一句预设提示并触发发送,走一轮正常对话。
-        /// </summary>
-        private void HandleRecipePromote(int seq, JObject msg)
-        {
-            // 兼容 "snippet" 旧字段名 —— 前后端曾各叫各的导致固化按钮永远报缺参
-            var name = (string)msg["snippetName"] ?? (string)msg["snippet"];
-            if (string.IsNullOrWhiteSpace(name))
-            {
-                ReplyToWeb(seq, new JObject { ["type"] = "recipe.promote.result", ["ok"] = false, ["error"] = "缺少 snippetName。" });
-                return;
-            }
-
-            var hint = "把片段 \"" + name + "\" 固化成易用配方。先用 get_snippet 读取完整代码并用 list_recipes 检查是否已有配方。"
-                     + "name 必须是简短中文标题，建议 6–16 字；description 用一句中文说明用途和效果，尽量不超过 50 字，"
-                     + "只保留影响使用的必要限制，不写 API 名、类名、实现原理或大段技术说明。"
-                     + "只把用户确实需要改变的值做成参数：合法英文变量名、简短中文标签、合理默认值和必要单位。"
-                     + "颜色参数用 color 色盘，对象参数可启用 objectFilter 按类型和名称筛选；有限选项用 choices，显示/隐藏等同一功能的常用模式用 actions 提供多个中文执行按钮并覆盖对应标量参数，减少手动输入。"
-                     + "不要把当前研究的对象 ID 存为默认值或按钮参数；对象由界面选取。"
-                     + "代码直接使用配方自动声明的参数变量，不重复声明同名变量。保留原片段已验证的行为，不增加未经验证的新操作。"
-                     + "调用 save_recipe 时填写 source_snippet；更新已有配方时带其 id。完成后只简短告知配方名称和使用方法。";
-            PostJs(new { type = "userTextPrefill", text = hint });
-            ReplyToWeb(seq, new JObject { ["type"] = "recipe.promote.result", ["ok"] = true });
-        }
-
         /// <summary>JS 侧完成初始化后调用。发初始化数据、恢复上次对话或触发 API Key 输入。</summary>
         private void OnJsReady()
         {
@@ -1136,7 +712,12 @@ namespace TxTools.Agent.UI
                 PostAskApiKey(prov, "\u9996\u6b21\u4f7f\u7528\u9700\u8981\u8bbe\u7f6e " + prov.DisplayName + " \u7684 API Key\u3002");
             }
             if (_petStartupError != null) PostStatus(_petStartupError);
-            if (_openRecipesWhenReady) { _openRecipesWhenReady = false; OpenRecipeManager(); }
+            if (_pendingPrefill != null)
+            {
+                var prefill = _pendingPrefill;
+                _pendingPrefill = null;
+                PostJs(new { type = "userTextPrefill", text = prefill });
+            }
         }
 
         /// <summary>发送全部 provider 及其模型列表(前端用 optgroup 分组显示),同时告诉当前选中。</summary>
@@ -1257,11 +838,14 @@ namespace TxTools.Agent.UI
             PostJs(new { type = "petVisibility", enabled = TxAgentCommand.PetEnabled });
         }
 
-        internal void OpenRecipeManager()
+        /// <summary>供小工具集合的“整理为配方”在 Agent 输入框预填指令；页面未就绪时先暂存。</summary>
+        internal void PrefillUserText(string text)
         {
-            if (!_webViewReady) { _openRecipesWhenReady = true; return; }
-            PostJs(new { type = "openRecipes" });
+            if (string.IsNullOrEmpty(text)) return;
+            if (!_webViewReady) { _pendingPrefill = text; return; }
+            PostJs(new { type = "userTextPrefill", text });
         }
+
         internal void ReportPetError(string message)
         {
             _petStartupError = "桌宠未能显示: " + message;
@@ -2062,11 +1646,7 @@ namespace TxTools.Agent.UI
 
             try { FireExtractLessons(); } catch { }
             try { UploadStore.ClearAll(); } catch { }
-            if (_studyTimer != null) { _studyTimer.Stop(); _studyTimer.Dispose(); _studyTimer = null; }
-            try { RecipeStore.RecipesChanged -= OnRecipesChanged; } catch { }
-            try { RecipeUiActions.Changed -= OnRecipesChanged; } catch { }
             AppDomain.CurrentDomain.UnhandledException -= _unhandledException;
-            SidebarLayout = null;
         }
 
         /// <summary>把消息数组序列化成 restore payload,交给 chat.html 一次性渲染。</summary>
@@ -2610,7 +2190,6 @@ namespace TxTools.Agent.UI
     {
         private static readonly System.Drawing.Size DesignSize = new System.Drawing.Size(560, 720);
         private readonly TxAgentControl _content;
-        private readonly RecipeSidebarHostLayout _sidebar;
         private bool _dpiApplied;
 
         internal TxAgentForm(TxAgentControl content)
@@ -2620,11 +2199,6 @@ namespace TxTools.Agent.UI
             FormUiKit.TrySetFlatStyle(this, true);
             try { SemiModal = false; } catch { }
             _content = content;
-            _sidebar = new RecipeSidebarHostLayout(() => Bounds, value => Bounds = value,
-                () => MinimumSize.Width, () => MaximumSize.Width);
-            _content.SidebarLayout = (open, width) =>
-                _sidebar.Apply(open, width, WindowState == FormWindowState.Normal)
-                || RecipeSidebarWindowLayout.NeedsOverlay(open, ClientSize.Width, DeviceDpi);
             _content.Dock = DockStyle.Fill;
             Controls.Add(_content);
         }
@@ -2642,12 +2216,6 @@ namespace TxTools.Agent.UI
             base.OnLoad(e);
         }
 
-        protected override void OnResize(EventArgs e)
-        {
-            base.OnResize(e);
-            _content?.NotifyHostLayoutChanged();
-        }
-
         protected override void OnFormClosing(FormClosingEventArgs e)
         {
             base.OnFormClosing(e);
@@ -2661,7 +2229,6 @@ namespace TxTools.Agent.UI
     {
         public const string RegisteredName = "TxAgentDockViewer";
         private TxAgentControl _content;
-        private RecipeSidebarHostLayout _sidebar;
         private bool _releasing;
 
         public string ViewerName { get { return RegisteredName; } }
@@ -2695,35 +2262,13 @@ namespace TxTools.Agent.UI
             }
             while (Controls.Count > 0) Controls[0].Dispose();
             _content = content;
-            _sidebar = new RecipeSidebarHostLayout(
-                () => DockWindow().Bounds, value => DockWindow().Bounds = value,
-                () => (int)Math.Ceiling(420 * DeviceDpi / 96.0), () => 0);
-            content.SidebarLayout = ApplySidebarLayout;
             content.Dock = DockStyle.Fill;
             Controls.Add(content);
             return true;
         }
 
-        private TxDockableViewerWindow DockWindow()
-        {
-            return TxApplication.ViewersManager.GetViewerControl(this)?.ContainerWindow as TxDockableViewerWindow;
-        }
-
-        private bool ApplySidebarLayout(bool open, int width)
-        {
-            var window = DockWindow();
-            if (window == null || !window.IsFloating)
-            {
-                // 停靠面板的宽度由 PS 分栏管理，不修改其 Bounds 或宿主主窗口大小。
-                _sidebar.Reset();
-                return RecipeSidebarWindowLayout.NeedsOverlay(open, ClientSize.Width, DeviceDpi);
-            }
-            return _sidebar.Apply(open, width, true)
-                || RecipeSidebarWindowLayout.NeedsOverlay(open, ClientSize.Width, DeviceDpi);
-        }
-
         // 自动隐藏只影响可见性，不结束会话或重建 WebView2。
-        public void AfterSlide(bool slideOut) { if (slideOut) _content?.NotifyHostLayoutChanged(); }
+        public void AfterSlide(bool slideOut) { }
         public void Uninitialize() { ReleaseContent(); }
 
         private void ReleaseContent()
@@ -2734,7 +2279,6 @@ namespace TxTools.Agent.UI
             {
                 var content = _content;
                 _content = null;
-                _sidebar = null;
                 content?.Dispose();
             }
             finally { _releasing = false; }
@@ -2747,89 +2291,4 @@ namespace TxTools.Agent.UI
         }
     }
 
-    /// <summary>浮动宿主展开侧栏时增加一次宽度，收起时保留用户的手动缩放。</summary>
-    internal sealed class RecipeSidebarHostLayout
-    {
-        private readonly Func<System.Drawing.Rectangle> _getBounds;
-        private readonly Action<System.Drawing.Rectangle> _setBounds;
-        private readonly Func<int> _minimumWidth;
-        private readonly Func<int> _maximumWidth;
-        private readonly Func<System.Drawing.Rectangle, System.Drawing.Rectangle> _workingArea;
-        private bool _applied, _resizing, _overlay;
-        private int _addedWidth;
-        private System.Drawing.Rectangle _collapsed, _expanded;
-
-        internal RecipeSidebarHostLayout(Func<System.Drawing.Rectangle> getBounds,
-            Action<System.Drawing.Rectangle> setBounds, Func<int> minimumWidth, Func<int> maximumWidth,
-            Func<System.Drawing.Rectangle, System.Drawing.Rectangle> workingArea = null)
-        {
-            _getBounds = getBounds; _setBounds = setBounds;
-            _minimumWidth = minimumWidth; _maximumWidth = maximumWidth;
-            _workingArea = workingArea ?? (bounds => Screen.FromRectangle(bounds).WorkingArea);
-        }
-
-        internal void Reset() { _applied = false; _addedWidth = 0; _overlay = false; }
-
-        internal bool Apply(bool open, int width, bool canResize)
-        {
-            if (_resizing) return _overlay;
-            if (!canResize) return open;
-            if (_applied == open) return open && _addedWidth == 0;
-            _resizing = true;
-            try
-            {
-                var bounds = _getBounds();
-                var area = _workingArea(bounds);
-                if (open)
-                {
-                    _collapsed = bounds;
-                    var expanded = RecipeSidebarWindowLayout.Expand(bounds, area, width, _maximumWidth());
-                    _applied = true;
-                    _overlay = expanded.Width == bounds.Width;
-                    if (!_overlay) _setBounds(expanded);
-                    _expanded = _getBounds();
-                    _addedWidth = Math.Max(0, _expanded.Width - _collapsed.Width);
-                    _overlay = _addedWidth == 0;
-                }
-                else
-                {
-                    var collapsed = RecipeSidebarWindowLayout.Collapse(bounds, area, _addedWidth,
-                        _minimumWidth(), bounds == _expanded ? _collapsed.Left : bounds.Left);
-                    Reset();
-                    _setBounds(collapsed);
-                }
-                return _overlay;
-            }
-            finally { _resizing = false; }
-        }
-    }
-
-    /// <summary>窗体水平扩展与回收的纯布局计算，不访问 PS 或窗口句柄。</summary>
-    internal static class RecipeSidebarWindowLayout
-    {
-        internal static bool NeedsOverlay(bool open, int clientWidth, int dpi)
-        {
-            return open && clientWidth < Math.Ceiling(720 * Math.Max(96, dpi) / 96.0);
-        }
-        public static System.Drawing.Rectangle Expand(System.Drawing.Rectangle bounds,
-            System.Drawing.Rectangle workingArea, int sidebarWidth, int maximumWidth)
-        {
-            long requestedWidth = (long)bounds.Width + Math.Max(0, sidebarWidth);
-            if (requestedWidth > workingArea.Width
-                || (maximumWidth > 0 && requestedWidth > maximumWidth)) return bounds;
-            int width = (int)requestedWidth;
-            int left = Math.Max(workingArea.Left, Math.Min(bounds.Left, workingArea.Right - width));
-            return new System.Drawing.Rectangle(left, bounds.Top, width, bounds.Height);
-        }
-
-        public static System.Drawing.Rectangle Collapse(System.Drawing.Rectangle bounds,
-            System.Drawing.Rectangle workingArea, int addedWidth, int minimumWidth, int preferredLeft)
-        {
-            int width = Math.Max(Math.Max(1, minimumWidth), bounds.Width - Math.Max(0, addedWidth));
-            int left = width <= workingArea.Width
-                ? Math.Max(workingArea.Left, Math.Min(preferredLeft, workingArea.Right - width))
-                : preferredLeft;
-            return new System.Drawing.Rectangle(left, bounds.Top, width, bounds.Height);
-        }
-    }
 }

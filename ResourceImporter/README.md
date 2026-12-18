@@ -36,9 +36,9 @@
 | STEP / STP | 使用随插件部署的 OCCT STEP 读取器生成单个 JT。部分面细分或写入失败时按面跳过并保留其余面，文件行提示缺面数量。零件网格缺失、损坏或没有可转换三角面时只跳过该零件；单行提示其余零件继续导入。装配坐标或 JT 精度下退化的三角面按实例清理。整个装配没有可用面时导入失败 |
 | 3DXML | 将包内可用的 CGR 或 XML 细分面合成为一个 JT。包内同名重复条目按第一个使用并在文件行提示，不中断导入。装配位姿或 JT float32 精度下退化的三角面按实例清理并提示；缺失、无法解析或没有可转换三角面的几何表示按实例跳过，文件行提示列出跳过项。整个装配没有可用面时导入失败 |
 | CGR / CATPart | 使用 CatiaPartTree 转换器读取 CGR 或 CATPart 内嵌几何缓存 |
-| CATProduct | 读取同目录的 `<文件名>.CATProduct.jtcoords.json`，校验源装配、引用文件及变换后合成为一个 JT |
+| CATProduct | 直接读取 V5 CFV2 文件中的实例层级、文档引用和位姿，将引用零件转换为一个装配 JT。无需安装 CATIA 或预生成索引 |
 
-CATProduct 使用 `cad-drop.offline-assembly.v1` 索引。所引用的 CATProduct 和 CATPart 文件须与索引摘要一致，并位于源装配目录内。直接从原生 CATProduct 解码装配引用和实例变换尚未支持。转换在本机离线运行。装配 JT 中相同来源几何只保留一份定义，各实例通过几何变换复用；非刚性变换回退为逐实例几何。
+CATProduct 引用的 CATProduct、CATPart 和 CGR 须在所选装配目录树内。移动整套装配时请保留相对目录。相同来源几何只保留一份定义，各实例分别应用累计变换。若同目录存在旧版 `<文件名>.CATProduct.jtcoords.json`，仍优先读取并校验 `cad-drop.offline-assembly.v1` 索引及文件摘要，校验失败会停止转换。
 
 ## 命令与文件
 
@@ -50,7 +50,8 @@ CATProduct 使用 `cad-drop.offline-assembly.v1` 索引。所引用的 CATProduc
 | `ResourceImporterForm.cs` | 文件列表、原型列、拖放分配与导入操作 |
 | `ResourceImportSession.cs` | 单文件导入状态、批次编排与结果核验 |
 | `ResourceConversion.cs` | 各格式到 JT 的转换调度与并行控制 |
-| `CatProductConversion.cs` | CATProduct 离线装配索引读取与单 JT 合成 |
+| `../CatiaPartTree/Core/NativeProductReader.cs` | V5 原生装配对象、引用表及位姿解析 |
+| `CatProductConversion.cs` | 旧版装配索引兼容与校验 |
 | `ResourcePrototype.cs`、`ResourcePrototypeImages.cs` | 原型 Family 解析与类型图标 |
 | `ResourceCustomizationInstallation.cs` | Planning 类型读取、`metadata.xml` 与 `defaultCust.ppc` 兜底 |
 | `CojtFolderTree.cs`、`CojtFolderEdits.cs` | 库目录树读取、待用文件夹预建与重命名 |

@@ -168,7 +168,7 @@ namespace TxTools.OpenResourceFolder
         /// 策略 2：反射常见路径属性
         /// 失败返回 null。
         /// </summary>
-        private static string TryResolveStoragePath(ITxObject obj)
+        internal static string TryResolveStoragePath(ITxObject obj)
         {
             if (obj == null) return null;
 

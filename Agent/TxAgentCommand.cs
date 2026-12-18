@@ -265,8 +265,15 @@ namespace TxTools.Agent
         private static void OpenRecipeManager()
         {
             _quickRecipes?.Hide();
+            // 配方页面已抽离为独立的“小工具集合”窗口，不再依赖 Agent 会话。
+            TxTools.ToolsHub.ToolsHubCommand.Open();
+        }
+
+        /// <summary>小工具集合的“整理为配方”需要模型参与：打开 Agent 并在输入框预填整理指令。</summary>
+        internal static void OpenAgentWithPrefill(string text)
+        {
             new TxAgentCommand().Execute(null);
-            _content?.OpenRecipeManager();
+            _content?.PrefillUserText(text);
         }
 
         internal static void SetPetEnabled(bool enabled)

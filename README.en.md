@@ -12,6 +12,7 @@ TxTools is a C# plugin collection for **Siemens Tecnomatix Process Simulate (PDP
 - **CATIA export:** export weld guns and point clouds with [ExportGun](ExportGun/README.md), or export layout resources as CGR and mesh files with [ExportByColor](ExportByColor/README.md).
 - **Excel annotation:** export viewport screenshots and weld-point labels with [WeldAnnotator](WeldAnnotator/README.md).
 - **AI and automation:** query actual scene data and run reusable recipes with [TxAgent](Agent/README.md); expose its tools to MCP clients with [McpBridge](McpBridge/README.md).
+- **Offline tools and recipes:** run saved recipes with the standalone/dockable **ToolsHub** window (`ToolsHubCommand`, registered as `ToolsHubDockViewer`), see [ToolsHub](ToolsHub/README.md).
 
 ## Requirements
 

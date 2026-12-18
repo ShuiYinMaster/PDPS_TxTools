@@ -191,7 +191,7 @@ namespace TxTools.ProcessDesigner
                 switch (Path.GetExtension(path).ToLowerInvariant())
                 {
                     case ".catproduct":
-                        _ = ReadParts(() => RunSta(() => CatiaImportSource.ReadProductFile(path)));
+                        _ = ReadParts(() => Task.Run(() => NativeProductReader.Read(path, _work.Token), _work.Token));
                         return true;
                     case ".3dxml":
                         _ = ReadParts(() => Task.Run(() => ThreeDXmlSource.Read(path, _work.Token, allowXmlGeometry: true,

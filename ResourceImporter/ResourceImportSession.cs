@@ -82,7 +82,8 @@ namespace TxTools.ResourceImporter
         }
 
         internal async Task ImportBatchAsync(IReadOnlyList<ResourceImportItem> items, bool skipHidden, CancellationToken cancel,
-            IProgress<int> conversionProgress, Action<string> sceneProgress, bool useModelName = true, bool flattenRoot = false)
+            IProgress<int> conversionProgress, Action<string> sceneProgress, bool useModelName = true, bool flattenRoot = false,
+            Func<TxCompoundResource> pickParent = null)
         {
             foreach (var item in items)
             {
@@ -91,7 +92,7 @@ namespace TxTools.ResourceImporter
                 item.SkippedHidden = false;
             }
             EnsureDocument();
-            var target = SelectedCompoundResource();
+            var target = pickParent == null ? SelectedCompoundResource() : pickParent();
             var entries = PlanBatch(items, cancel);
             int completed = items.Count - entries.Count;
             var progressGate = new object();

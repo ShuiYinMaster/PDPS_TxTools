@@ -1,0 +1,12 @@
+{
+  "format": "ToolsHub viewer registration requirements (not a Process Simulate import file)",
+  "viewerName": "ToolsHubDockViewer",
+  "assemblyFile": "TxTools.dll",
+  "namespace": "TxTools.ToolsHub.UI",
+  "className": "ToolsHubDockViewer",
+  "assemblyQualifiedType": "TxTools.ToolsHub.UI.ToolsHubDockViewer, TxTools",
+  "singleInstance": true,
+  "openWith": false,
+  "canAutoHide": true,
+  "targetConfigurationSchemaRequired": true
+}

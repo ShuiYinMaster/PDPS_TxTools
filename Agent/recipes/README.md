@@ -23,11 +23,13 @@
 - 创建前统一校验候选中心与姿态，直接通过 `OperationRoot.CreateWeldLocationOperation` 创建；制造焊点用中心平移向量、位置操作用完整 `GeometricCenter`。圆柱取中心，不取端面；法向、零件绑定及焊枪工艺参数由使用者设置。
 - 筛选按名称包含输入的关键字，不区分大小写，留空匹配全部；不固定排除 CO2，也不要求 DPUB 格式。名称符合 DPUB 时仍整理为工位／零件号／编号，例如 `DPUB-501021339-XWS_00.001_T1EJ-0000116179-RSW` → `T1EJ_501021339_116179`；其他格式沿用几何体原名，无名称时使用 `WP_001` 等编号。名称仅用于关键字匹配及命名，不用于去重。同名且位置不同的焊点分别创建；位置去重容差默认 0，可按需调整。
 - [批量调整机器人与资源姿态](批量调整机器人与资源姿态.md) 可手动导入。默认仅处理绑定范围，执行后直接调整；选中设备内部几何或链接时定位最近所属设备。全研究扫描须显式选择，静态资源和缺少命名姿态的设备跳过。所有候选读取完成后才调整，单设备写入失败尝试恢复，恢复失败停止后续执行。
+- [高级重命名工具](高级重命名工具.md) 可手动导入。按“前缀 + 组号 + 分隔符 + 组内序号”分组重命名，默认每组 3 个，生成 `Robot1-1`、`Robot1-2`、`Robot1-3`、`Robot2-1` 等序列；可配置起始序号、补零位数、分隔符，以及原名称自然升序/降序或绑定顺序。先预览新旧名称对照表，再应用写入；只处理绑定对象并按对象 Id 去重，写入前拦截未绑定对象重名和不可重命名对象，两阶段改名避免批内名称互换冲突，写入失败时尝试恢复原名。
 - [操作节点创建入口探测](操作节点创建入口探测.md) 可手动导入。反射 `OperationRoot` 与已有操作容器上的 `Create*Operation` 入口，用 `CanCreateChildOperationOfType` 判定可建类型；只读探测不改变场景，创建测试默认建完即删，按名称前缀清理。设备类创建数据缺引用时用物理根下第一个同类型对象兜底填充。
 - [复合资源与复合操作创建探测](复合资源与复合操作创建探测.md) 可手动导入。对照三类节点的创建数据：`TxCompoundResourceCreationData` 与 `TxCompoundPartCreationData` 有可写 `TypeName`（创建时可指定类型，但为自由字符串，SDK 不提供候选清单），`TxCompoundOperationCreationData` 只有 `Name`/`Duration`/`Description`，没有类型字段。实测建节点并读 `eMSType` 与类型相关属性，可逐个试候选类型名；建完默认删除。
 - [强制结束建模](强制结束建模.md) 可手动导入。无参数、单按钮：对当前选择集调用 `ITxComponent.EndModeling`，**只强制目标文件名为 ASCII**（`<名>_<hash8>.cojt`），目录不限制。实测中文目录不影响，中文文件名必报 `TxComponentSaveAsFailedException`；原因在 `ComponentOperations.CopyComponentToLibrary` 内部把文件名转窄字符（ANSI），而 `path` 本身走宽字符 BSTR。目标目录优先库内 `_TxToolsEM`，不可写时退 `ProgramData`；`AppFuncCompatibility` 补丁可用时调用在补丁内执行。
 - [导出操作坐标](导出操作坐标.md) 可手动导入。导出所选操作的 X/Y/Z（mm）与 RX/RY/RZ，位置取 `ITxLocatableObject.AbsoluteLocation.Translation`，姿态取 `TxTransformation.RotationRPY_ZYX`（弧度，按参数换算度或保持弧度）。复合操作可递归收集子操作，只收 `ITxOperation`，焊点与几何不混入。保存为 `.xlsx`（复用 `XlsxWriter.Write`），保存路径由 `SaveFileDialog` 选出（反射调用，配方不引用 WinForms）；同时输出 Markdown 表格。
 - [还原焊点位置](还原焊点位置.md) 可手动导入。对选中操作（含复合操作子操作）的焊点位置施加 `逆(参考系) × 当前`，使参考系落到世界原点、姿态与世界系对齐；参考系取 `TxFrame` / 设备 / 资源的 `AbsoluteLocation`（未绑定时提示），参考系对象本身不动。先预览表格，`apply=true` 才写回 `ITxLocatableObject.AbsoluteLocation`。
+- [创建复合操作](创建复合操作.md) 可手动导入。操作根或操作父节点上 `CreateCompoundOperation(TxCompoundOperationCreationData)` 只能建 `PmCompoundOperation`（该创建数据及其内部实现都没有 `TypeName`，不再反射写入）。`PrStationProcess` / `PrLineProcess` 是 `PmProcess`（Process Designer twin）子类，仅在绑定已有 `TxTcProcess` 父节点、该父节点提供 `CreateTcProcess` 时才走 TC 路线：`TxTcProcessCreationData.TypeName` 默认 `Mfg0MEProcStatnRevision` / `Mfg0MEProcLineRevision`，可用 `tc_type` 覆盖；否则明确提示单机/该父节点不支持，不降级建 `PmCompoundOperation`。创建后回读 `PlanningRepresentation.PlanningType` 核对类型，`count` 支持批量与序号。
 
 ## 验证范围
 

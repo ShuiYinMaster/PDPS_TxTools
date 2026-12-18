@@ -1,0 +1,305 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>小工具集合</title>
+<link rel="stylesheet" href="recipe-sidebar.css">
+<style>
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+body {
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    background: var(--panel-bg, #ffffff);
+    color: var(--text-color, #374151);
+    font: 13px "Microsoft YaHei UI", -apple-system, "Segoe UI", sans-serif;
+}
+.hub-head {
+    flex: 0 0 auto;
+    display: flex;
+    align-items: baseline;
+    gap: 10px;
+    padding: 10px 12px;
+    border-bottom: 1px solid var(--panel-border, #e5e7eb);
+    background: var(--panel-bg-2, #f9fafb);
+}
+.hub-head h1 { margin: 0; font-size: 14px; font-weight: 600; letter-spacing: .3px; }
+.hub-head .hub-sub { color: var(--text-dim, #6b7280); font-size: 11px; }
+#hub-recipe { flex: 1 1 auto; min-height: 0; display: flex; }
+
+/* 文档弹层：在独立页面内查看配方或待固化片段全文。 */
+#doc-modal {
+    position: fixed;
+    inset: 0;
+    z-index: 3000;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 18px;
+    background: rgba(15, 23, 42, .32);
+}
+#doc-modal[hidden] { display: none; }
+.doc-card {
+    width: min(720px, 100%);
+    max-height: 100%;
+    display: flex;
+    flex-direction: column;
+    border: 1px solid var(--panel-border, #e5e7eb);
+    border-radius: 10px;
+    background: var(--panel-bg, #ffffff);
+    box-shadow: 0 18px 48px rgba(15, 23, 42, .22);
+    overflow: hidden;
+}
+.doc-head {
+    flex: 0 0 auto;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 10px 12px;
+    border-bottom: 1px solid var(--panel-border, #e5e7eb);
+    background: var(--panel-bg-2, #f9fafb);
+}
+.doc-head h2 { flex: 1 1 auto; margin: 0; font-size: 13px; font-weight: 600; overflow-wrap: anywhere; }
+.doc-body { flex: 1 1 auto; min-height: 0; overflow: auto; padding: 12px 14px; }
+
+/* 与聊天区一致的 Markdown 排版（文档弹层内使用）。 */
+.markdown { overflow-wrap: anywhere; line-height: 1.65; min-width: 0; }
+.markdown > :first-child { margin-top: 0; }
+.markdown > :last-child { margin-bottom: 0; }
+.markdown p { margin: 6px 0; }
+.markdown h1, .markdown h2, .markdown h3, .markdown h4, .markdown h5, .markdown h6 { margin: 12px 0 6px; font-size: 1.1em; font-weight: 600; line-height: 1.5; }
+.markdown ul, .markdown ol { padding-left: 20px; margin: 6px 0; }
+.markdown li { margin: 2px 0; }
+.markdown blockquote { margin: 8px 0; padding-left: 10px; border-left: 3px solid #d1d5db; color: #6b7280; }
+.markdown a { color: #3566ba; text-decoration: underline; }
+.markdown code { font-family: Consolas, monospace; background: #e9eef6; padding: 1px 4px; border-radius: 3px; font-size: .95em; }
+.markdown .code-block { border: 1px solid #d8e1ee; border-radius: 6px; overflow: hidden; margin: 8px 0; background: #f5f7fb; color: #24324b; }
+.markdown .code-block-head { display: flex; justify-content: space-between; align-items: center; padding: 4px 7px; background: #eaf0f8; font-size: 10px; color: #61728d; }
+.markdown .code-copy-btn { border: 0; background: none; color: #466b9f; padding: 2px 5px; font-size: 10px; cursor: pointer; }
+.markdown .code-block pre { margin: 0; padding: 8px; max-height: 320px; overflow: auto; white-space: pre; font: 11px/1.6 Consolas, monospace; }
+.markdown pre code { background: none; border-radius: 0; padding: 0; font: inherit; }
+.markdown .md-table-wrap { max-width: 100%; overflow-x: auto; margin: 8px 0; }
+.markdown table { border-collapse: collapse; font-size: 11px; min-width: 100%; color: inherit; }
+.markdown th, .markdown td { border: 1px solid #d8e1ee; padding: 5px 7px; vertical-align: top; }
+.markdown th { background: #eaf0f8; font-weight: 600; }
+</style></head>
+<body>
+<header class="hub-head">
+    <h1>小工具集合</h1>
+    <span class="hub-sub">离线配方与常用工具</span>
+</header>
+<div id="hub-recipe"></div>
+
+<div id="doc-modal" hidden role="dialog" aria-modal="true" aria-labelledby="doc-title">
+    <div class="doc-card">
+        <div class="doc-head">
+            <h2 id="doc-title"></h2>
+            <button id="doc-close" type="button" class="rcp-btn">关闭</button>
+        </div>
+        <div class="doc-body">
+            <div id="doc-content" class="markdown rcp-markdown"></div>
+        </div>
+    </div>
+</div>
+
+<script>
+'use strict';
+// Markdown 渲染与快捷配方窗口保持同一套规则（先转义 HTML）。
+function escapeHtml(s) {
+    if (s == null) return "";
+    return String(s)
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#39;");
+}
+
+function renderMarkdown(text) {
+    if (!text) return "";
+    text = text.replace(/\r\n?/g, "\n");
+    text = escapeHtml(text);
+
+    const codeBlocks = [];
+    text = text.replace(/^(`{3,}|~{3,})([\w-]*)[^\S\n]*\n([\s\S]*?)^\1[\t ]*(?=\n|$)/gm, (m, fence, lang, code) => {
+        const body = code.replace(/\n$/, "");
+        codeBlocks.push(
+            '<div class="code-block">' +
+                '<div class="code-block-head">' +
+                    '<span class="code-block-lang">' + (lang || "code") + '</span>' +
+                    '<button class="code-copy-btn" type="button">复制</button>' +
+                '</div>' +
+                '<pre><code>' + body + '</code></pre>' +
+            '</div>'
+        );
+        return "\n\n\u0001CB" + (codeBlocks.length - 1) + "\u0001\n\n";
+    });
+
+    const inlineCodes = [];
+    text = text.replace(/`([^`\n]+)`/g, (m, code) => {
+        inlineCodes.push('<code>' + code + '</code>');
+        return "\u0001IC" + (inlineCodes.length - 1) + "\u0001";
+    });
+
+    for (let i = 6; i >= 1; i--) {
+        const re = new RegExp("^" + "#".repeat(i) + " +(.+)$", "gm");
+        text = text.replace(re, "<h" + i + ">$1</h" + i + ">");
+    }
+
+    text = text.replace(/\*\*([^\*\n]+)\*\*/g, "<strong>$1</strong>");
+    text = text.replace(/(^|[^\*])\*([^\*\n]+)\*/g, "$1<em>$2</em>");
+
+    text = text.replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g,
+        '<a href="$2" target="_blank" rel="noopener">$1</a>');
+
+    text = text.replace(
+        /(?:^|\n)((?:[ \t]*\|.+\|[ \t]*\n)(?:[ \t]*\|[\s|:\-]*-[\s|:\-]*\|[ \t]*\n)(?:[ \t]*\|.*\|[ \t]*\n?)*)/g,
+        function (m, block) {
+            const lines = block.trim().split(/\n/);
+            if (lines.length < 2) return m;
+
+            function splitRow(line) {
+                let s = line.trim();
+                if (s.startsWith("|")) s = s.substring(1);
+                if (s.endsWith("|")) s = s.substring(0, s.length - 1);
+                return s.split("|").map(function (x) { return x.trim(); });
+            }
+
+            const headers = splitRow(lines[0]);
+            const aligns = splitRow(lines[1]).map(function (seg) {
+                const l = seg.startsWith(":");
+                const r = seg.endsWith(":");
+                if (l && r) return "center";
+                if (r) return "right";
+                if (l) return "left";
+                return null;
+            });
+            const rows = lines.slice(2).map(splitRow);
+
+            let html = '<div class="md-table-wrap"><table class="md-table"><thead><tr>';
+            headers.forEach(function (h, i) {
+                const a = aligns[i];
+                html += a ? '<th style="text-align:' + a + '">' : "<th>";
+                html += h + "</th>";
+            });
+            html += "</tr></thead><tbody>";
+            rows.forEach(function (row) {
+                html += "<tr>";
+                const ncols = Math.max(headers.length, row.length);
+                for (let i = 0; i < ncols; i++) {
+                    const a = aligns[i];
+                    html += a ? '<td style="text-align:' + a + '">' : "<td>";
+                    html += (row[i] != null ? row[i] : "") + "</td>";
+                }
+                html += "</tr>";
+            });
+            html += "</tbody></table></div>\n";
+            return "\n" + html;
+        }
+    );
+
+    text = text.replace(/(?:^[ \t]*[-*+][ \t]+.+(?:\n|$))+/gm, (m) => {
+        const items = m.trim().split(/\n/)
+            .map(l => "<li>" + l.replace(/^[ \t]*[-*+][ \t]+/, "") + "</li>")
+            .join("");
+        return "<ul>" + items + "</ul>\n";
+    });
+
+    text = text.replace(/(?:^[ \t]*\d+\.[ \t]+.+(?:\n|$))+/gm, (m) => {
+        const items = m.trim().split(/\n/)
+            .map(l => "<li>" + l.replace(/^[ \t]*\d+\.[ \t]+/, "") + "</li>")
+            .join("");
+        return "<ol>" + items + "</ol>\n";
+    });
+
+    text = text.replace(/(?:^&gt;[ \t]?.*(?:\n|$))+/gm, (m) => {
+        const inner = m.split(/\n/).map(l => l.replace(/^&gt;[ \t]?/, "")).join("<br>");
+        return "<blockquote>" + inner + "</blockquote>\n";
+    });
+
+    const parts = text.split(/\n{2,}/);
+    text = parts.map(p => {
+        p = p.trim();
+        if (!p) return "";
+        if (/^\u0001CB\d+\u0001$/.test(p)) return p;
+        if (/^\s*<(h[1-6]|ul|ol|pre|blockquote|table|div)/.test(p)) return p;
+        return "<p>" + p.replace(/\n/g, "<br>") + "</p>";
+    }).join("\n");
+
+    text = text.replace(/\u0001CB(\d+)\u0001/g, (m, i) => codeBlocks[+i]);
+    text = text.replace(/\u0001IC(\d+)\u0001/g, (m, i) => inlineCodes[+i]);
+    return text;
+}
+
+async function copyText(text) {
+    try {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+            await navigator.clipboard.writeText(String(text));
+            return true;
+        }
+    } catch (e) { }
+    try {
+        const input = document.createElement("textarea");
+        input.value = String(text);
+        input.style.position = "fixed";
+        input.style.opacity = "0";
+        document.body.appendChild(input);
+        input.select();
+        let ok = false;
+        try { ok = document.execCommand("copy"); } finally { input.remove(); }
+        return ok;
+    } catch (e) { return false; }
+}
+window.copyText = copyText;
+
+// 独立页面内的文档弹层（配方原文 / 待固化片段说明）。
+const docModal = document.getElementById("doc-modal");
+const docTitle = document.getElementById("doc-title");
+const docContent = document.getElementById("doc-content");
+const docClose = document.getElementById("doc-close");
+function closeDocument() {
+    if (docModal.hidden) return;
+    docModal.hidden = true;
+    docContent.innerHTML = "";
+    docTitle.textContent = "";
+}
+window.txShowDocument = function (title, markdown) {
+    docTitle.textContent = title || "文档";
+    docContent.innerHTML = renderMarkdown(String(markdown || ""));
+    docModal.hidden = false;
+    docClose.focus();
+};
+docClose.onclick = closeDocument;
+docModal.addEventListener("mousedown", function (event) {
+    if (event.target === docModal) closeDocument();
+});
+document.addEventListener("keydown", function (event) {
+    if (event.key === "Escape") closeDocument();
+});
+document.addEventListener("click", async function (event) {
+    const button = event.target.closest(".code-copy-btn");
+    if (!button) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const block = button.closest(".code-block");
+    const code = block && block.querySelector("pre code");
+    if (!code) return;
+    const ok = await copyText(code.textContent);
+    button.textContent = ok ? "已复制" : "复制失败";
+    setTimeout(function () { if (button.isConnected) button.textContent = "复制"; }, 1200);
+});
+</script>
+<script src="recipe-sidebar.js"></script>
+<script>
+if (window.chrome && window.chrome.webview) {
+    window.chrome.webview.addEventListener("message", function (event) {
+        try {
+            var msg = (typeof event.data === "string") ? JSON.parse(event.data) : event.data;
+            if (msg && window.txRecipes) window.txRecipes.onHostMessage(msg);
+        } catch (err) { console.error("tools hub message:", err); }
+    });
+}
+try {
+    window.txRecipes.mount(document.getElementById("hub-recipe"), { standalone: true });
+} catch (err) { console.error("tools hub mount:", err); }
+</script>
+</body></html>

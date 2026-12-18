@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="zh-CN"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TxTools 资源库</title>
+<link rel="stylesheet" href="Library.css">
+<script defer src="Viewer.js"></script><script defer src="Workbench.js"></script><script defer src="Library.js"></script>
+</head><body>
+<header>
+  <strong><i data-icon="cube"></i>TxTools 资源库</strong>
+  <button id="capture"><i data-icon="add"></i>资源入库</button>
+  <button id="manage"><i data-icon="database"></i>库管理</button>
+  <button id="refresh"><i data-icon="refresh"></i>刷新索引</button>
+  <button id="templates"><i data-icon="layers"></i>组合与工位</button>
+  <button id="analysis"><i data-icon="focus"></i>焊钳分析</button>
+  <select id="scale" title="窗口及界面缩放" aria-label="窗口及界面缩放">
+    <option value="60">60%</option><option value="75">75%</option><option value="85">85%</option><option value="100">100%</option>
+  </select>
+  <button id="queue"><i data-icon="tray"></i>待导入清单 <b id="queued">0</b></button>
+</header>
+<main>
+  <aside>
+    <button id="favorites"><i data-icon="star"></i>我的收藏</button>
+    <button id="recent"><i data-icon="time"></i>最近使用</button>
+    <div class="row queueTools">
+      <button id="queueScope" title="仅显示当前库的待导入资源"><i data-icon="tray"></i>只看清单 <b id="scopeCount">0</b></button>
+      <button id="quickQueue" title="将所选资源加入清单"><i data-icon="plus"></i></button>
+    </div>
+    <h4>资源目录</h4>
+    <nav>
+      <button data-kind="project"><i data-icon="monitor"></i>当前项目库</button>
+      <button data-kind="personal"><i data-icon="folder"></i>个人资源库</button>
+      <button data-kind="shared"><i data-icon="layers"></i>公司共享库</button>
+      <details id="vendorTree" open><summary><i data-icon="database"></i>供应商库</summary>
+        <div id="vendors"></div>
+        <button id="newVendor" class="link"><i data-icon="plus"></i>添加供应商库</button>
+      </details>
+    </nav>
+    <form id="filters">
+      <h3><i data-icon="filter"></i><span id="filterTitle">参数筛选</span><button type="reset">重置</button></h3>
+      <fieldset id="guns">
+        <legend>钳型</legend>
+        <div class="toggle">
+          <label><input type="radio" name="type" value="" checked>全部</label>
+          <label><input type="radio" name="type" value="C">C 型</label>
+          <label><input type="radio" name="type" value="X">X 型</label>
+        </div>
+        <div id="ranges"></div>
+        <label>法兰位置<select id="flange"></select></label>
+        <label>变压器<select id="transformer"></select></label>
+      </fieldset>
+      <fieldset id="folders" hidden>
+        <legend>模型格式</legend>
+        <input type="hidden" id="format" value="">
+        <div id="formats"></div>
+        <section id="devices" hidden>
+          <div class="row"><span id="deviceTitle">设备类型</span><span class="tag" data-format="COJT">COJT</span><button type="button" id="clearDevices">清除</button></div>
+          <div id="deviceTypes" role="group" aria-labelledby="deviceTitle"></div>
+        </section>
+        <label>所在目录<select id="folder"></select></label>
+      </fieldset>
+    </form>
+  </aside>
+  <section id="browser">
+    <div class="row"><h1 id="title">菲斯特焊钳</h1><span id="total"></span><div id="alert" hidden></div>
+      <button id="compare"><i data-icon="compare"></i>型号对比 <b id="compared">0</b></button></div>
+    <div class="row tools">
+      <label class="search"><i data-icon="search"></i><input type="search" id="search" placeholder="搜索型号、变压器或关键词" title="Ctrl + F 搜索"></label>
+      <select id="sort" aria-label="排序"><option value="Model">型号排序</option><option value="Depth">喉深 ↑</option><option value="Width">喉宽 ↑</option><option value="Force">加压力 ↓</option></select>
+      <div class="switcher">
+        <button id="gridMode" title="卡片视图" aria-label="卡片视图"><i data-icon="grid"></i></button>
+        <button id="mode" title="列表视图" aria-label="列表视图"><i data-icon="list"></i></button>
+      </div>
+    </div>
+    <div id="cards" tabindex="0" role="listbox" aria-label="模型浏览，空格键加入或移出清单"></div>
+    <div class="row pages">
+      <span id="range"></span>
+      <button id="locate" title="滚动至已选资源"><i data-icon="focus"></i>定位所选</button>
+      <div class="row stepper"><button id="previous" aria-label="上一项" title="上一项"><i data-icon="left"></i></button>
+        <span id="selection"></span>
+        <button id="nextItem" aria-label="下一项" title="下一项"><i data-icon="right"></i></button>
+      </div>
+    </div>
+  </section>
+  <article>
+    <div id="blank">选择资源查看详情</div>
+    <div id="details" hidden>
+      <div class="row model"><h2 id="model"></h2><b id="tag"></b><button id="favorite" aria-label="收藏"></button></div>
+      <div class="row" id="versions" hidden>
+        <select id="version" aria-label="模型版本"></select><button class="link" id="bind">＋ 关联模型</button>
+        <button id="unlink" hidden>解除关联</button>
+      </div>
+      <div class="row tabs">
+        <button id="three">三维预览</button><button id="picture">供应商图片</button>
+        <button id="dwg" title="用默认 CAD 软件打开 DWG">二维图纸 ↗</button><button id="expand" title="放大预览"><i data-icon="full"></i></button>
+      </div>
+      <div id="viewport">
+        <img id="photo" alt="模型图片" hidden><canvas id="canvas" hidden></canvas>
+        <span id="state" role="status"></span>
+        <span id="hint">滚轮缩放 · Shift + 滚轮切换模型</span>
+        <div id="viewTools" hidden>
+          <button id="resetView" title="适应视图 · 双击复位"><i data-icon="focus"></i></button>
+          <button id="rotate" title="旋转"><i data-icon="rotate"></i></button>
+          <button id="pan" title="平移"><i data-icon="pan"></i></button>
+          <button id="zoomIn" title="放大"><i data-icon="plus"></i></button>
+          <button id="zoomOut" title="缩小"><i data-icon="minus"></i></button>
+        </div>
+      </div>
+      <div class="row specs"><h3 id="specTitle">技术参数</h3><button id="addCompare"></button></div>
+      <dl id="specs"></dl>
+      <div class="bottom">
+        <div class="target"><i data-icon="folder"></i>当前工程 <strong id="study"></strong><p id="next"></p></div>
+        <div class="row actions"><button id="addQueue"></button><button id="import" class="blue">导入到项目 →</button></div>
+      </div>
+    </div>
+  </article>
+</main>
+<footer><span id="status">正在连接资源库…</span><span id="toast" class="ell" hidden role="status"></span><span id="root" class="ell"></span><span id="project"></span></footer>
+<dialog id="popup"><div class="row"><h2 id="caption"></h2><button id="close" aria-label="关闭">×</button></div><div id="dialogNotice" role="status"></div><div id="content"></div></dialog>
+<div id="context" role="menu" hidden></div>
+</body></html>

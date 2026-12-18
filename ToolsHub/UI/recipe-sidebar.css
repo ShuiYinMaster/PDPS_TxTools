@@ -1,6 +1,7 @@
-/* TxAgent / web / recipe-sidebar.css
+/* ToolsHub / UI / recipe-sidebar.css
  *
- * 配方侧边栏。常驻在聊天区右侧，可收起成一条竖边。
+ * 配方页面样式，由“小工具集合”独立窗口（tools-hub.html）整页挂载。
+ * 侧栏类和开关把手保留用于桌面宠物内部的兼容挂载。
  *
  * 变量优先取 chat.html 已有的主题变量，取不到时回退到这里的默认值 ——
  * 这样它跟着主色走，你改 chat.html 的配色不用回来动这个文件。
@@ -32,6 +33,16 @@
        因为聊天区是 flex 兄弟，要它跟着一起让位。 */
     transition: width .18s ease;
     overflow: hidden;
+}
+
+/* 独立页面（小工具集合）挂载：整页展开，不参与侧栏收起与窗体扩展。 */
+.rcp-root.rcp-standalone {
+    width: 100%;
+    height: 100%;
+    flex: 1 1 auto;
+    min-height: 0;
+    border-left: none;
+    transition: none;
 }
 
 /* 收起:不再留一条 30px 的竖边,整个面板宽度归零让位给聊天区。

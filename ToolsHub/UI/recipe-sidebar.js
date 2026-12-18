@@ -1,6 +1,7 @@
-/* TxAgent / web / recipe-sidebar.js
+/* ToolsHub / UI / recipe-sidebar.js
  *
- * 配方侧边栏。把已经跑稳的脚本固化成"选对象 → 点执行"的离线工具，
+ * 配方页面脚本，由“小工具集合”独立窗口整页挂载（standalone 模式）；
+ * 保留侧栏挂载能力用于兼容旧入口。把已经跑稳的脚本固化成"选对象 → 点执行"的离线工具，
  * 不经过模型、不花 token。
  *
  * ── 与宿主的约定 ──
@@ -48,7 +49,11 @@
 
     function reveal(payload) {
         send('recipe.reveal', payload, function (r) {
-            if (!r || r.ok === false) notice(false, (r && r.error) || '查看详情失败。');
+            if (!r || r.ok === false) { notice(false, (r && r.error) || '查看详情失败。'); return; }
+            // 独立页面宿主直接回传文档内容，在本页弹层查看，不依赖聊天窗口。
+            if (r.document != null && typeof window.txShowDocument === 'function') {
+                window.txShowDocument(r.title || '配方文档', r.document);
+            }
         });
     }
 
@@ -495,7 +500,7 @@
         act.appendChild(stat);
 
         var codeBtn = iconButton('file', '查看配方内容');
-        codeBtn.title = '在对话里查看配方文档';
+        codeBtn.title = '查看配方文档';
         codeBtn.onclick = function () { reveal({ recipeId: rec.id }); };
         metaTools.appendChild(codeBtn);
 
@@ -708,7 +713,7 @@
         actions.appendChild(s);
 
         var view = iconButton('file', '查看详情');
-        view.title = '在对话里查看用途说明和完整代码';
+        view.title = '查看用途说明和完整代码';
         view.onclick = function () { reveal({ snippetName: c.name }); };
         actions.appendChild(view);
 
@@ -719,6 +724,7 @@
             send('recipe.promote', { snippetName: c.name }, function (r) {
                 btn.disabled = false;
                 if (r && r.ok === false) notice(false, r.error || '固化失败。');
+                else notice(true, '已打开 Agent 并填入整理指令，请发送后由 AI 生成配方。');
                 // 固化走的是一轮对话（AI 要给参数命名、写说明），
                 // 结果由宿主推 recipe.changed 回来刷新，这里不自作主张改列表。
             });
@@ -842,8 +848,9 @@
         send('recipe.sidebar', { open: open, width: width, pixelRatio: window.devicePixelRatio || 1 });
     }
 
-    function mount(container) {
-        root = el('div', 'rcp-root rcp-collapsed');
+    function mount(container, options) {
+        var standalone = !!(options && options.standalone);
+        root = el('div', 'rcp-root ' + (standalone ? 'rcp-standalone' : 'rcp-collapsed'));
 
         var head = el('div', 'rcp-head');
         head.appendChild(el('span', 'rcp-title', '配方'));
@@ -906,28 +913,32 @@
 
         container.appendChild(root);
 
-        // 展开/收起把手：独立于面板、固定在聊天区右侧垂直居中。
-        // 展开/收起都在同一位置切换，避免“展开在中间、收起在左上角”的跳变。
-        // 必须 append 在 root 之后，配合 .rcp-root.rcp-collapsed + .rcp-toggle 取位。
-        var toggle = el('button', 'rcp-toggle', '⟨');
-        toggle.title = '收起 / 展开配方栏';
-        toggle.onclick = function () {
-            root.classList.toggle('rcp-collapsed');
-            var collapsed = root.classList.contains('rcp-collapsed');
-            toggle.textContent = collapsed ? '⟨' : '⟩';
-            notifySidebarLayout(!collapsed);
-            if (!collapsed) render();
-        };
-        container.appendChild(toggle);
+        // 独立页面（小工具集合）整页展开，没有可收起的聊天区，不挂开关把手也不通知宿主调整宽度。
+        if (!standalone) {
+            // 展开/收起把手：独立于面板、固定在聊天区右侧垂直居中。
+            // 展开/收起都在同一位置切换，避免“展开在中间、收起在左上角”的跳变。
+            // 必须 append 在 root 之后，配合 .rcp-root.rcp-collapsed + .rcp-toggle 取位。
+            var toggle = el('button', 'rcp-toggle', '⟨');
+            toggle.title = '收起 / 展开配方栏';
+            toggle.onclick = function () {
+                root.classList.toggle('rcp-collapsed');
+                var collapsed = root.classList.contains('rcp-collapsed');
+                toggle.textContent = collapsed ? '⟨' : '⟩';
+                notifySidebarLayout(!collapsed);
+                if (!collapsed) render();
+            };
+            container.appendChild(toggle);
 
-        // 页面重载后初始状态为收起，同步宿主以回收之前展开时增加的宽度。
-        notifySidebarLayout(false);
+            // 页面重载后初始状态为收起，同步宿主以回收之前展开时增加的宽度。
+            notifySidebarLayout(false);
+        }
         refresh();
     }
 
     window.txRecipes = {
         open: function () {
             if (!root) return;
+            if (root.classList.contains('rcp-standalone')) { refresh(); return; }
             root.classList.remove('rcp-collapsed');
             var toggle = document.querySelector('.rcp-toggle');
             if (toggle) toggle.textContent = '⟩';

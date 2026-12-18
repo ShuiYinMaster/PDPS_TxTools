@@ -63,7 +63,7 @@ namespace TxTools.CatiaPartTree.Core
 
         internal static CatiaImportSource ReadProductFile(string path)
         {
-            using (var reader = new Reader()) return reader.ReadProductFile(path);
+            return NativeProductReader.Read(path);
         }
 
         private sealed class Reader : IDisposable
@@ -102,29 +102,6 @@ namespace TxTools.CatiaPartTree.Core
                 string hint = ActiveArchiveHint(app);
                 if (hint != null) return ReadArchive(hint, null);
                 throw new InvalidOperationException("无法取得 CATIA 当前文档。请确认 CATIA 中已打开要读取的文档。");
-            }
-            internal CatiaImportSource ReadProductFile(string path, object application = null)
-            {
-                string file = Path.GetFullPath(path);
-                if (!Path.GetExtension(file).Equals(".CATProduct", StringComparison.OrdinalIgnoreCase) || !File.Exists(file))
-                    throw new IOException("请选择存在的 CATProduct 装配文件。");
-
-                var documents = Get(Connect(application), "Documents");
-                int count = Convert.ToInt32(Get(documents, "Count"), CultureInfo.InvariantCulture);
-                for (int i = 1; i <= count; i++)
-                {
-                    var document = Call(documents, "Item", i);
-                    string fullName;
-                    try { fullName = Text(document, "FullName"); }
-                    catch (Exception error) when (MissingProperty(error) || error.GetBaseException() is COMException) { continue; }
-                    if (!string.IsNullOrWhiteSpace(fullName) && Path.IsPathRooted(fullName) &&
-                        string.Equals(Path.GetFullPath(fullName), file, StringComparison.OrdinalIgnoreCase))
-                        return ReadDocument(document);
-                }
-
-                var opened = Call(documents, "Open", file);
-                try { return ReadDocument(opened); }
-                finally { Call(opened, "Close"); }
             }
             private object OptionalProperty(object value, string member)
             {

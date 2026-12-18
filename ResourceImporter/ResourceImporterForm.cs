@@ -6,13 +6,14 @@ using System.Linq;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Windows.Forms;
+using Tecnomatix.Engineering;
 using Tecnomatix.Engineering.Ui;
 using TxTools.Common;
 using TxTools.CrossEnvIO;
 
 namespace TxTools.ResourceImporter
 {
-    internal sealed class ResourceImporterForm : TxForm
+    internal sealed class ResourceImporterForm : PickAwareTxForm
     {
         private const int EmSetCueBanner = 0x1501;
         private static readonly Size Design = new Size(760, 610);
@@ -78,9 +79,15 @@ namespace TxTools.ResourceImporter
         private bool _scaled, _applyingBatch;
         // 从主窗口拖进来时带的初始文件：窗体建好、原型与图片都加载完之后才铺进列表。
         private readonly IEnumerable<string> _initialFiles;
+        private readonly bool _suggestGun;
+        private readonly TxObjEditBoxCtrl _parentPick;
 
         internal ResourceImporterForm(ResourceImportSession session, IEnumerable<string> initialFiles = null)
+            : this(session, initialFiles, false, false) { }
+
+        internal ResourceImporterForm(ResourceImportSession session, IEnumerable<string> initialFiles, bool suggestGun, bool pickParent)
         {
+            _suggestGun = suggestGun;
             _session = session;
             _initialFiles = initialFiles;
             FormUiKit.InitStandardForm(this, "资源导入", Design, new Size(700, 460));
@@ -137,9 +144,24 @@ namespace TxTools.ResourceImporter
             var options = ButtonRow(_skipHidden, _useModelName, _flattenRoot);
             frame.Controls.Add(options, 0, 1);
             frame.SetColumnSpan(options, 2);
-            frame.Controls.Add(_progressBar, 0, 2);
+            if (pickParent)
+            {
+                frame.RowCount++;
+                frame.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+                var parentRow = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, AutoSize = true };
+                parentRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+                parentRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+                parentRow.Controls.Add(new Label { Text = "当前工程父级 · 复合资源（留空插入根节点）",
+                    AutoSize = true, Anchor = AnchorStyles.Left }, 0, 0);
+                _parentPick = new TxObjEditBoxCtrl { Dock = DockStyle.Top, Font = FormUiKit.BaseFont, ListenToPick = false };
+                PickFocus.Wire(_parentPick);
+                parentRow.Controls.Add(_parentPick, 1, 0);
+                frame.Controls.Add(parentRow, 0, 2);
+                frame.SetColumnSpan(parentRow, 2);
+            }
+            frame.Controls.Add(_progressBar, 0, frame.RowCount - 2);
             frame.SetColumnSpan(_progressBar, 2);
-            frame.Controls.Add(footer, 0, 3);
+            frame.Controls.Add(footer, 0, frame.RowCount - 1);
             frame.SetColumnSpan(footer, 2);
             Controls.Add(frame);
             // 勾选状态跨会话记忆，只影响后续导入，不改已导入资源。
@@ -347,6 +369,14 @@ namespace TxTools.ResourceImporter
             SizeColumns();
             // 拖进来的文件在原型、图标、目录树都就绪之后再加，行上的原型单元格才能正常刷新。
             if (_initialFiles != null) AddFiles(_initialFiles);
+            if (_suggestGun && _files.Items.Count > 0)
+            {
+                var guns = _session.Prototypes.Where(p =>
+                    new[] { "PmGunPrototype", "PmWeldGunPrototype", "PmWeldingGunPrototype" }
+                    .Contains(p.Type, StringComparer.OrdinalIgnoreCase)).ToArray();
+                if (guns.Length == 1) ApplyPrototype(Rows().ToArray(), guns[0]);
+                else SetStatus("请为焊钳选择当前工程的原型，再分配项目库目录。");
+            }
         }
 
         /// <summary>
@@ -826,6 +856,7 @@ namespace TxTools.ResourceImporter
 
         private void UpdateControls()
         {
+            if (_parentPick != null) _parentPick.Enabled = _active == null;
             bool idle = _active == null;
             var selected = SelectedItems();
             _add.Enabled = idle;
@@ -840,6 +871,14 @@ namespace TxTools.ResourceImporter
             bool converting = !idle && !_applyingBatch;
             _cancel.Visible = converting;
             _cancel.Enabled = converting && !_active.IsCancellationRequested;
+        }
+
+        private TxCompoundResource PickedParent()
+        {
+            var picked = _parentPick.Object;
+            if (picked == null) return null;
+            if (picked is TxCompoundResource target && target.IsValid()) return target;
+            throw new InvalidOperationException("请在当前工程选取一个有效复合资源，或清空父级后插入根节点。");
         }
 
         private async void ImportClick(object sender, EventArgs e)
@@ -886,7 +925,7 @@ namespace TxTools.ResourceImporter
                     UpdateControls();
                     _status.Text = phase;
                     _status.Update();
-                }, useModelName, flattenRoot);
+                }, useModelName, flattenRoot, _parentPick == null ? null : new Func<TxCompoundResource>(PickedParent));
             }
             catch (OperationCanceledException) { stop = "已取消导入"; }
             catch (Exception error) { stop = error.Message; }

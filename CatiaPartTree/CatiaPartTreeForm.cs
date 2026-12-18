@@ -216,7 +216,7 @@ namespace TxTools.CatiaPartTree
             layout.ResumeLayout(true);
             switch (SelectedKind)
             {
-                case SourceKind.CatProductFile: _sourceLabel.Text = "启动 CATIA，点击读取并选择 CATProduct。导入位置以所选根装配为基准。"; break;
+                case SourceKind.CatProductFile: _sourceLabel.Text = "直接选择 CATProduct 文件，无需启动 CATIA。导入位置以所选根装配为基准。"; break;
                 case SourceKind.ThreeDXml: _sourceLabel.Text = "选择 3DXML 文件。读取产品树后，可将包内网格拆分成独立 JT。"; break;
                 case SourceKind.StepFile: _sourceLabel.Text = "选择 STEP 文件（.stp 或 .step），读取零件与装配结构后转换为 JT。"; break;
                 case SourceKind.PsBranch: _sourceLabel.Text = "在当前 PS 工程的原生选取框中选择来源分支与目标。"; break;
@@ -261,12 +261,12 @@ namespace TxTools.CatiaPartTree
             if (!ReferenceEquals(_document, TxApplication.ActiveDocument) || _generation != SceneUndoScope.DocumentGeneration)
                 throw new InvalidOperationException("PS 工程已切换或重载，请重新读取来源并重新选择目标。");
         }
-        private static Task<CatiaImportSource> ReadCatiaAsync(string assemblyPath = null)
+        private static Task<CatiaImportSource> ReadCatiaAsync()
         {
             var completion = new TaskCompletionSource<CatiaImportSource>();
             var thread = new Thread(() =>
             {
-                try { completion.SetResult(assemblyPath == null ? CatiaImportSource.ReadActive() : CatiaImportSource.ReadProductFile(assemblyPath)); }
+                try { completion.SetResult(CatiaImportSource.ReadActive()); }
                 catch (Exception ex) { completion.SetException(ex); }
             });
             thread.SetApartmentState(ApartmentState.STA); thread.IsBackground = true; thread.Start(); return completion.Task;
@@ -339,8 +339,8 @@ namespace TxTools.CatiaPartTree
                     path = dialog.FileName;
                 }
             }
-            _issues.Text = "正在通过 CATIA 读取装配引用及各零件实例位姿…";
-            return await ReadCatiaAsync(path);
+            _issues.Text = "正在从 CATProduct 文件读取装配引用和实例位姿…";
+            return await Task.Run(() => CatiaImportSource.ReadProductFile(path));
         }
         private async Task<CatiaImportSource> ReadStepFile(string path)
         {

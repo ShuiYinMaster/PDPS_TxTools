@@ -117,6 +117,7 @@ namespace TxTools.ResourceImporter
                     case ".3dxml":
                         option = "assembly=" + PrepareAssembly(source, extension == ".3dxml", skipHidden, workspace, cancel, warnings, out digest, flattenRoot, modelName);
                         break;
+                    case ".3drep":
                     case ".cgr":
                         digest = CatiaImportSource.Hash(input);
                         option = "cgr";
@@ -126,10 +127,10 @@ namespace TxTools.ResourceImporter
                         break;
                     case ".catproduct":
                         string index = source + ".jtcoords.json";
-                        if (!File.Exists(index))
-                            throw new FileNotFoundException("CATProduct 缺少同名离线装配索引：" + Path.GetFileName(index), index);
                         digest = CatiaImportSource.Hash(input);
-                        option = "assembly=" + CatProductConversion.WriteIndexedAssembly(source, index, digest, workspace, cancel, modelName);
+                        option = "assembly=" + (File.Exists(index)
+                            ? CatProductConversion.WriteIndexedAssembly(source, index, digest, workspace, cancel, modelName)
+                            : ReadCatiaAssembly(source, workspace, cancel, modelName, warnings));
                         break;
                     default:
                         throw new NotSupportedException("不支持的模型格式：" + extension);
@@ -145,6 +146,33 @@ namespace TxTools.ResourceImporter
             if (!File.Exists(jt) || new FileInfo(jt).Length < 105)
                 throw new IOException("转换程序未生成有效的 JT。");
             return warnings.ToArray();
+        }
+
+        private static string ReadCatiaAssembly(string file, string workspace, CancellationToken cancel, Action<string> modelName,
+            List<string> warnings)
+        {
+            var source = NativeProductReader.Read(file, cancel);
+            warnings.AddRange(source.Warnings);
+            if (!ResourceImportSession.SamePath(file, source.DocumentPath) || source.Parts.Count == 0)
+                throw new InvalidDataException("未从所选 CATProduct 读取到可转换的零件实例。");
+            var records = new List<AssemblyPartRecord>();
+            var indices = new Dictionary<string, int>();
+            foreach (var node in source.Root.Walk())
+            {
+                cancel.ThrowIfCancellationRequested();
+                if (!source.Parts.TryGetValue(node.Key, out var part)) continue;
+                if (!source.Files.TryGetValue(part.File, out var digest))
+                    throw new IOException("请检查 CATIA 装配引用，无法读取 " + part.File);
+                indices.Add(node.Key, records.Count);
+                records.Add(new AssemblyPartRecord { Name = InstanceName(node), GeometryPath = part.File,
+                    Frame = part.Frame, Digest = digest });
+            }
+            var structure = MapStructure(source.Root, indices);
+            if (structure == null) throw new InvalidDataException("CATProduct 中没有可转换的装配结构。");
+            string manifest = Path.Combine(workspace, "assembly.bin");
+            using (var stream = File.Create(manifest)) AssemblyManifest.Write(stream, records, structure, true);
+            modelName?.Invoke(structure.Name);
+            return manifest;
         }
 
         private static void CopyJt(Stream input, string output, CancellationToken cancel)

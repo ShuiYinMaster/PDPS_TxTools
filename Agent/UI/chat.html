@@ -1441,15 +1441,11 @@ button { font-family: inherit; }
 ::-webkit-scrollbar-thumb { background: #d1d5db; border-radius: 4px; }
 ::-webkit-scrollbar-thumb:hover { background: #9ca3af; }
 </style>
-<link rel="stylesheet" href="recipe-sidebar.css">
 </head>
 
 <body>
 
-<!-- 配方侧边栏:横向 flex 容器。聊天区 #app 与侧边栏做兄弟,min-width:0 不能省 ——
-     flex 子项默认 min-width:auto,聊天区一条长消息不换行就会把侧边栏挤出可视区。 -->
-<div id="shell" style="display:flex; height:100vh; overflow:hidden;">
-<div id="app" style="flex:1 1 auto; min-width:0; display:flex; flex-direction:column;">
+<div id="app" style="height:100vh; display:flex; flex-direction:column;">
 
 <div id="topbar">
     <span class="brand">TxAgent</span>
@@ -1757,7 +1753,6 @@ window.dispatchMessage = function (json) {
         case "toolCall":       onToolCall(msg.name, msg.input); break;
         case "toolResult":     onToolResult(msg.name, msg.result, msg.isErr); break;
         case "status":         onStatus(msg.text); break;
-        case "openRecipes":    window.txRecipes?.open(); break;
         case "petVisibility":
             document.getElementById("btn-pet").setAttribute("aria-checked", String(msg.enabled === true));
             document.getElementById("btn-pet").title = msg.enabled ? "隐藏桌宠（下次启动保持隐藏）" : "显示桌宠（下次启动自动显示）";
@@ -4566,39 +4561,7 @@ try {
 
 </script>
 
-<!-- 配方侧边栏:宿主回复(recipe.*)经 PostWebMessageAsJson 走页面 message 事件,
-     在这里统一接住后分流转交;其余消息仍走 dispatchMessage,不受影响。 -->
-<script>
-if (window.chrome && window.chrome.webview) {
-    window.chrome.webview.addEventListener("message", function (e) {
-        try {
-            var msg = (typeof e.data === "string") ? JSON.parse(e.data) : e.data;
-            if (msg && msg.type && msg.type.indexOf("recipe.") === 0) {
-                if (window.txRecipes) { window.txRecipes.onHostMessage(msg); }
-                return;
-            }
-            // 兜底:回包只带 seq 不带 type 的(宿主旧版),也交给侧边栏按 seq 配对。
-            // 没有这条,执行/取选择的回包会被这里静默吞掉,前端只能等到超时。
-            if (msg && !msg.type && msg.seq && window.txRecipes) {
-                window.txRecipes.onHostMessage(msg);
-                return;
-            }
-        } catch (err) { console.error("recipe message parse:", err); }
-    });
-}
-</script>
-<script src="recipe-sidebar.js"></script>
-<script>
-try {
-    if (window.txRecipes && document.getElementById("shell")) {
-        window.txRecipes.mount(document.getElementById("shell"));
-    } else {
-        console.error("txRecipes 或 #shell 不存在,配方侧边栏未挂载");
-    }
-} catch (e) { console.error("recipe sidebar mount:", e); }
-</script>
-
+<!-- 配方工具已抽离到独立的“小工具集合”窗口（ToolsHub）。 -->
 </div><!-- /#app -->
-</div><!-- /#shell -->
 </body>
 </html>

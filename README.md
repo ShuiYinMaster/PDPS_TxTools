@@ -18,6 +18,7 @@
 | 检查机器人焊点可达性和轴余量 | [RobotReachabilityChecker](RobotReachabilityChecker/README.md)：可达性、限位、静态干涉检查 |
 | 更新、分配、镜像或分组焊点 | [WeldSpotAllocator](WeldSpotAllocator/README.md) · [WeldSpotGrouper](WeldSpotGrouper/README.md) · [WeldPointMatrix](WeldPointMatrix/README.md) |
 | 从 CATIA 或文件取点并创建焊点 | [WeldPointImporter](WeldPointImporter/README.md) |
+| 浏览项目资源、筛选焊钳、预览模型及跨库导入 | [ResourceLibrary](ResourceLibrary/README.md) |
 | 在 PS 离线工程中批量导入 CAD 资源 | [ResourceImporter](ResourceImporter/README.md) |
 | 向 Process Designer on eMServer 导入零件、资源或 MFG 焊点 | [Process Designer 导入插件](ProcessDesigner/README.md) |
 | 在视口绘制线槽、水管或围栏 | [LineToSolid](LineToSolid/README.md) · [AutoFance](AutoFance/README.md) |
@@ -26,6 +27,7 @@
 | 迁移工程结构、组件和焊点 | [CrossEnvIO](CrossEnvIO/README.md) · [CatiaPartTree](CatiaPartTree/README.md) |
 | 批量录制仿真并编排镜头 | [AutoRecorder](AutoRecorder/README.md) |
 | 用 AI 查询场景，把重复操作保存为配方 | [TxAgent](Agent/README.md)：只读查询 → 核对变更 → 保存配方 → 界面复用 |
+| 离线执行已保存的小工具与配方 | [小工具集合](ToolsHub/README.md)：独立窗口 / PS 可停靠面板，选对象、填参数直接运行 |
 | 让外部 MCP 客户端调用 PS 工具 | [McpBridge](McpBridge/README.md)：stdio 桥接到指定 PDPS 实例 |
 
 ## 一、项目概述
@@ -52,7 +54,7 @@ TxTools 基于 `Tecnomatix.Engineering` SDK。单项工具可以直接使用；T
 | C# | 主项目 `LangVersion=8.0`；PS 脚本和运行时代码片段保持 **C# 7.3** 兼容 |
 | SDK 与包 | 本机 PS SDK、`packages.config` 的 NuGet 依赖；SDK DLL 不随仓库分发 |
 | CATIA 功能 | 本机 CATIA V5 与对应 COM 类型库；不使用相关功能时不需要启动 CATIA |
-| WebView2 Runtime | TxAgent、连杆运动学、机器人竞技场和机器人库的 HTML 界面需要此运行时 |
+| WebView2 Runtime | 资源库、TxAgent、连杆运动学、机器人竞技场和机器人库的 HTML 界面需要此运行时 |
 | TxAgent | 在线模型需配置端点和 Key，本机模型可使用 Ollama，`run_python` 需可用 Python 环境 |
 | JT 解码器 | 第三方 DLL 需另行准备，见 [ExportByColor 构建依赖](ExportByColor/README.md#jt-解码器构建依赖) |
 
@@ -101,13 +103,18 @@ flowchart LR
 
 ## 四、主要插件与功能简介
 
-### TxAgent：把重复工程操作变成可复用配方
+### 小工具集合：把重复工程操作变成可复用配方
 
-- **配方侧栏**：选择对象、按场景类型与名称筛选，填写参数，然后使用对应执行按钮。
-- **快捷配方**：搜索、收藏与最近使用入口，让已验证的操作更容易再次执行。
+- **独立窗口**：Ribbon 命令“小工具集合”（`ToolsHubCommand`）；注册 `ToolsHubDockViewer` 后作为 PS 内置可停靠窗口使用，支持停靠、浮动与自动隐藏。
+- **配方页面**：选择对象、按场景类型与名称筛选，填写参数，然后使用对应执行按钮；支持导入导出、页内查看配方文档与待固化片段整理。
+- **快捷配方**：桌宠入口提供搜索、收藏与最近使用；“配方管理”打开小工具集合窗口。
+
+### TxAgent：场景查询、代码执行与工具协作
+
 - **AI 与代码**：支持 DeepSeek、Kimi、千问、OpenAI、Ollama 和自定义兼容端点；提供场景查询、代码片段、知识库、工作区和多实例工具。
+- **配方来源**：通过对话和 `save_recipe` 生成或整理配方，配方执行与存储由小工具集合和快捷窗口共用。
 
-详见 [TxAgent 使用与开发说明](Agent/README.md)。
+详见 [小工具集合说明](ToolsHub/README.md) 与 [TxAgent 使用与开发说明](Agent/README.md)。
 
 ### 插件目录
 
@@ -132,9 +139,11 @@ flowchart LR
 | 跨环境与交付 | [FootingPlanExport](FootingPlanExport/README.md) | 按世界 Z 标高提取场景截面并导出 DXF |
 | 跨环境与交付 | [CrossEnvIO](CrossEnvIO/README.md) | 结构、组件、焊点与数学数据的导出和重建 |
 | 跨环境与交付 | [CatiaPartTree](CatiaPartTree/README.md) | 零件导入：从 CATIA 或 PS 结构双树预览、建树并归类 |
+| 跨环境与交付 | [ResourceLibrary](ResourceLibrary/README.md) | 项目库、个人库、共享库、菲斯特焊钳选型、多格式三维预览及资源入库 |
 | 跨环境与交付 | [ResourceImporter](ResourceImporter/README.md) | 在 PS 离线工程中批量导入 JT、STEP、3DXML 等资源，生成 COJT 并插入实例 |
 | 跨环境与交付 | [ProcessDesigner](ProcessDesigner/README.md) | 向 eMServer 工程导入零件、资源和 MFG 焊点 |
 | AI 与配方 | [TxAgent](Agent/README.md) | 进程内 AI、场景工具、C# / Python 配方与多实例协作 |
+| AI 与配方 | [小工具集合](ToolsHub/README.md) | 独立配方页面与离线小工具：可停靠内置窗口、对象选取、参数执行 |
 | AI 与配方 | [McpBridge](McpBridge/README.md) | 外部 MCP 客户端与目标 PDPS 实例之间的 stdio 桥 |
 | 运行与界面 | [AutoRecorder](AutoRecorder/README.md) | 批量仿真录像、镜头时间轴、整段预演和镜头预设 |
 | 运行与界面 | [LibPathSync](LibPathSync/README.md) | PS 库目录配置同步 |

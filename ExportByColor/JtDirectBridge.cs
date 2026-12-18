@@ -119,6 +119,9 @@ namespace TxTools.ExportByColor
             b.Append('\\',slashes*2);return b.Append('"').ToString();
         }
         public static Mesh Convert(string source,string directory,string worker,int timeoutMs)
+            => Convert(source, directory, worker, timeoutMs, default);
+
+        internal static Mesh Convert(string source,string directory,string worker,int timeoutMs,System.Threading.CancellationToken cancel)
         {
             try { source = ResolveFile(source); }
             catch (InvalidDataException ex) { throw new SourceCompatibilityException(ex.Message, ex); }
@@ -128,7 +131,8 @@ namespace TxTools.ExportByColor
             Directory.CreateDirectory(directory);
             string output=Path.Combine(directory,Guid.NewGuid().ToString("N")+".jtmesh");
             string log=output+".log";
-            int exit=JtProcessRunner.Run(worker,Quote(source)+" "+Quote(output),log,timeoutMs);
+            int exit=JtProcessRunner.Run(worker,Quote(source)+" "+Quote(output),log,timeoutMs,cancellation:cancel);
+            cancel.ThrowIfCancellationRequested();
             if (exit == 2)
                 throw new SourceCompatibilityException(JtProcessRunner.DescribeFailure("JT 版本或编码暂不支持直接解码", exit, log));
             if (exit != 0)
