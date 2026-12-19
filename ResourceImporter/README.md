@@ -38,7 +38,7 @@
 | CGR / CATPart | 使用 CatiaPartTree 转换器读取 CGR 或 CATPart 内嵌几何缓存 |
 | CATProduct | 直接读取 V5 CFV2 文件中的实例层级、文档引用和位姿，将引用零件转换为一个装配 JT。无需安装 CATIA 或预生成索引 |
 
-CATProduct 引用的 CATProduct、CATPart 和 CGR 须在所选装配目录树内。移动整套装配时请保留相对目录。相同来源几何只保留一份定义，各实例分别应用累计变换。若同目录存在旧版 `<文件名>.CATProduct.jtcoords.json`，仍优先读取并校验 `cad-drop.offline-assembly.v1` 索引及文件摘要，校验失败会停止转换。
+离线读取 CATProduct 时优先使用文档保存的路径，允许跨目录及跨盘符引用子装配、CATPart 和 CGR。找不到原文件时搜索当前装配目录及子目录，再搜索所选根装配目录树。相同来源几何只保留一份定义，各实例分别应用累计变换。原生格式不受支持或解析数据无效时，可回退到同目录的旧版 `<文件名>.CATProduct.jtcoords.json`。旧版索引仍须通过文件摘要和目录边界校验。
 
 ## 命令与文件
 

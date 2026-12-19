@@ -128,9 +128,17 @@ namespace TxTools.ResourceImporter
                     case ".catproduct":
                         string index = source + ".jtcoords.json";
                         digest = CatiaImportSource.Hash(input);
-                        option = "assembly=" + (File.Exists(index)
-                            ? CatProductConversion.WriteIndexedAssembly(source, index, digest, workspace, cancel, modelName)
-                            : ReadCatiaAssembly(source, workspace, cancel, modelName, warnings));
+                        // Real V5 documents own their references. Keep sidecars for
+                        // legacy packages and layouts the native reader cannot decode.
+                        try
+                        {
+                            option = "assembly=" + ReadCatiaAssembly(source, workspace, cancel, modelName, warnings);
+                        }
+                        catch (Exception error) when ((error is NotSupportedException || error is InvalidDataException) && File.Exists(index))
+                        {
+                            option = "assembly=" + CatProductConversion.WriteIndexedAssembly(source, index, digest, workspace, cancel, modelName);
+                            warnings.Add("原生装配解析未完成，已使用校验通过的旧版索引。" + error.Message);
+                        }
                         break;
                     default:
                         throw new NotSupportedException("不支持的模型格式：" + extension);

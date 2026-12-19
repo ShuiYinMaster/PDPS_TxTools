@@ -44,7 +44,7 @@
 | JT、COJT | 读取 JT 或包内可识别的主 JT。正式导入使用源文件 |
 | STEP、STP | 按装配位姿读取三角网格，缺面或缺少零件时显示提示 |
 | CGR、CATPart、3DXML | 复用[资源导入](../ResourceImporter/README.md)的转换器生成临时 JT，CATPart 需要可用的内嵌几何缓存 |
-| CATProduct | 选中后自动离线解析 V5 装配和实例位姿。引用的子装配、CATPart 或 CGR 需随装配保存在同一目录树中。如有旧版 `.jtcoords.json`，优先校验其摘要并使用该索引 |
+| CATProduct | 选中后自动离线解析 V5 装配。先读取文件中保存的引用路径，再搜索装配当前目录和子目录。支持跨盘引用、嵌套子装配和外部 CGR。旧版 `.jtcoords.json` 仅作兼容回退 |
 | 3DRep、STL、OBJ、JTMesh | 仅供预览。3DRep 需为转换器支持的几何缓存。STL 支持文本和二进制，OBJ 读取顶点和面并按扇形剖分，不加载外部材质。JTMesh 支持 JTMESH01 和 JTMESH02 |
 
 预览需要完整部署 `CatiaPartTree` 和 `JtDirectCs` 的解码程序。转换缓存只写入临时工作区。单次预览最多 300 万个三角面，仅用于查看几何，不验证设备运动学。

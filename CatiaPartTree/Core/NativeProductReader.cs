@@ -65,27 +65,23 @@ namespace TxTools.CatiaPartTree.Core
                 cancel.ThrowIfCancellationRequested();
                 if (++instances > 1000000) throw new InvalidDataException("CATProduct 展开的实例过多。");
                 var product = doc.Product(child);
+                string instance = path + "/" + (++ordinal);
+                if (product.Kind == "DNBIgpTagGroup")
+                {
+                    result.Warnings.Add(product.Name + " 为辅助坐标标记组，未作为零件转换。");
+                    continue;
+                }
                 string name = doc.InstanceName(product);
                 var node = new StructureNode { SourceName = name, PartNumber = product.Name };
                 parent.Add(node);
                 var frame = world.ThenChild(doc.Position(product, result.Warnings));
-                string instance = path + "/" + (++ordinal);
-                var link = product.Link;
-                link.Skip(2);
-                string reference;
-                if (link.Peek == 0xe5) reference = doc.Reference(link, name);
-                else
+                var reference = doc.ResolveLink(product);
+                if (reference.Path == null)
                 {
-                    int definition = link.Number();
-                    reference = doc.CgrShape(definition);
-                    if (reference == null)
-                    {
-                        Expand(doc, definition, node, frame, instance, depth + 1);
-                        continue;
-                    }
+                    Expand(doc, reference.Definition, node, frame, instance, depth + 1);
+                    continue;
                 }
-                string target = resolver.Locate(doc.FileName, doc.OriginalPath, reference,
-                    link.Peek == 0xe5 ? doc.Identity(link) : null);
+                string target = resolver.Locate(doc.FileName, doc.OriginalPath, reference.Path, reference.Identity);
                 if (target.EndsWith(".CATProduct", StringComparison.OrdinalIgnoreCase))
                     Expand(Load(target), 2, node, frame, instance, depth + 1);
                 else
@@ -143,6 +139,8 @@ namespace TxTools.CatiaPartTree.Core
             private readonly Dictionary<int, Entry> objects = new Dictionary<int, Entry>();
             private readonly List<string> names = new List<string>();
             private readonly Dictionary<int, (string Key, string Path)> files = new Dictionary<int, (string, string)>();
+            private readonly List<(int Slot, string Key)> references = new List<(int, string)>();
+            private readonly Dictionary<int, Cursor> catalogDescriptors = new Dictionary<int, Cursor>();
             private static readonly byte[] PositionTag = { 0xe8, 0xf4, 7, 0x37, 0x8d, 0x81 };
             private static readonly byte[] ShapeTag = { 0xe9, 0xe0, 0x18, 0x40, 0x37, 0x82, 0x81 };
             private static readonly byte[] NameTag = { 0xe8, 0xc0, 0x12, 0x37 };
@@ -156,6 +154,7 @@ namespace TxTools.CatiaPartTree.Core
                 if (data == null) throw new InvalidDataException("缺少装配 Data 流。");
                 if (properties != null) ReadLinks(properties);
                 var tables = Tables(data);
+                ReadReferenceTable(data, data.Length - tables.Left);
                 var records = tables.Block(4);
                 var links = tables.Block(8);
                 tables.Block(11);
@@ -178,7 +177,7 @@ namespace TxTools.CatiaPartTree.Core
                     var header = record.Block(6);
                     header.Skip(2);
                     string kind = Name(header.Token());
-                    if (kind != "ASMPRODUCT" && kind != "PRDBAGREP" && kind != "PRDREP") continue;
+                    if (!IsProduct(kind) && kind != "PRDBAGREP" && kind != "PRDREP") continue;
                     string label = Name(header.Token());
                     header.Expect(0xea);
                     int id = header.Int();
@@ -190,6 +189,13 @@ namespace TxTools.CatiaPartTree.Core
                     if (size > record.Left && size <= record.Left + 6) size = record.Left;
                     var values = record.Take(size);
                     var link = relation.BeforeRelations();
+                    if (link.Peek == 0x12 && kind != "ASMPRODUCT" && IsProduct(kind))
+                    {
+                        var index = link;
+                        index.Skip(1);
+                        int code = index.Number();
+                        if (!header.EndsWithAlias(code)) catalogDescriptors[code] = header.TrailingDescriptor();
+                    }
                     objects.Add(id, new Entry { Name = label, Kind = kind,
                         Values = values, Link = link, Relations = relation.Block(10) });
                 }
@@ -215,9 +221,13 @@ namespace TxTools.CatiaPartTree.Core
                 return names[token];
             }
 
+            private static bool IsProduct(string kind) =>
+                kind == "ASMPRODUCT" || kind == "Part1" || kind == "STRMember" || kind == "STRPlate" ||
+                kind == "DNBIgpTagGroup" || kind.StartsWith("ASMPRODUCTPart", StringComparison.Ordinal);
+
             internal Entry Product(int id)
             {
-                if (!objects.TryGetValue(id, out var item) || item.Kind != "ASMPRODUCT")
+                if (!objects.TryGetValue(id, out var item) || !IsProduct(item.Kind))
                     throw new InvalidDataException("未找到装配对象 " + id + "。");
                 return item;
             }
@@ -342,7 +352,9 @@ namespace TxTools.CatiaPartTree.Core
                     field.Skip(2);
                     if (field.Byte() != 1 || field.Byte() != 4 || field.Text(4) != "File") continue;
                     string type = field.Text(field.Byte());
-                    if (type != "CATPart" && type != "CATProduct" && !type.Equals("cgr", StringComparison.OrdinalIgnoreCase)) continue;
+                    if (!type.Equals("CATPart", StringComparison.OrdinalIgnoreCase) &&
+                        !type.Equals("CATProduct", StringComparison.OrdinalIgnoreCase) &&
+                        !type.Equals("cgr", StringComparison.OrdinalIgnoreCase)) continue;
                     string path = field.Text(field.Byte() + 256 * field.Byte()).Replace('/', '\\');
                     if (!path.EndsWith("." + type, StringComparison.OrdinalIgnoreCase)) continue;
                     if (ordinal == 0) OriginalPath = path;
@@ -362,22 +374,73 @@ namespace TxTools.CatiaPartTree.Core
                 }
             }
 
-            internal string Identity(Cursor link)
+            // V5 can intern frequently repeated descriptors in block 0C, just
+            // before the object table. The relation uses a one-based index.
+            private void ReadReferenceTable(byte[] data, int end)
             {
-                link.Skip(7);
-                return link.Identity();
+                for (int i = end - 7; i >= 0; i--)
+                {
+                    if (data[i] != 0x7c || data[i + 1] != 12) continue;
+                    int length = BitConverter.ToInt32(data, i + 2);
+                    if (length < 7 || length > end - i || end - i - length > 5) continue;
+                    var cursor = new Cursor(data, i + 6, i + length);
+                    int count = cursor.Number();
+                    for (int n = 0; n < count; n++)
+                    {
+                        int slot = cursor.Number();
+                        string key = Descriptor(ref cursor);
+                        references.Add((slot, key));
+                        cursor.Expect(0xe6);
+                        cursor.Number();
+                    }
+                    return;
+                }
             }
 
-            internal string Reference(Cursor link, string instance)
+            private static string Descriptor(ref Cursor link)
             {
                 link.Expect(0xe5);
                 var descriptor = link.Take(link.Int());
                 descriptor.Expect(0x11); descriptor.Expect(3);
-                string key = descriptor.Identity();
-                int slot = link.Number();
+                return descriptor.Identity();
+            }
+
+            internal (string Path, string Identity, int Definition) ResolveLink(Entry item)
+            {
+                var link = item.Link;
+                int type = link.Byte(), mode = link.Byte();
+                string key;
+                int slot;
+                if (type == 0x14 && mode == 1)
+                {
+                    int index = link.Number() - 1;
+                    if (index < 0 || index >= references.Count)
+                        throw new InvalidDataException("装配引用表越界：" + item.Name);
+                    (slot, key) = references[index];
+                }
+                else
+                {
+                    // Some catalog components put the descriptor at the end
+                    // of the object header instead of the relation record.
+                    if (type == 0x12 && item.Kind != "ASMPRODUCT")
+                    {
+                        var index = item.Link;
+                        index.Skip(1);
+                        int code = index.Number();
+                        if (!catalogDescriptors.TryGetValue(code, out link))
+                            throw new InvalidDataException("未找到标准件引用：" + item.Name);
+                    }
+                    if (link.Peek != 0xe5)
+                    {
+                        int definition = link.Number();
+                        return (CgrShape(definition), null, definition);
+                    }
+                    key = Descriptor(ref link);
+                    slot = link.Number();
+                }
                 if (!files.TryGetValue(slot, out var file) || file.Key != key || file.Path == null)
-                    throw new InvalidDataException("无法定位装配引用：" + instance + "（编号 " + slot + "）");
-                return file.Path;
+                    throw new InvalidDataException("无法定位装配引用：" + item.Name + "（编号 " + slot + "）");
+                return (file.Path, key, 0);
             }
         }
 
@@ -412,6 +475,31 @@ namespace TxTools.CatiaPartTree.Core
                         return Take(i - at);
                 throw Invalid();
             }
+            internal bool EndsWithAlias(int code)
+            {
+                for (int i = Math.Max(at, end - 6); i < end - 1; i++)
+                {
+                    if (data[i] != 0xfd) continue;
+                    var alias = new Cursor(data, i + 1, end);
+                    int size = alias.Peek == 0x80 ? 5 : alias.Peek >= 0xd1 ? 2 : 1;
+                    if (alias.Left == size && alias.Peek >= 0x80 && alias.Peek <= 0xe4 && alias.Number() == code) return true;
+                }
+                return false;
+            }
+
+            internal Cursor TrailingDescriptor()
+            {
+                for (int i = at; i <= end - 24; i++)
+                {
+                    if (data[i] != 0xe5 || data[i + 5] != 0x11 || data[i + 6] != 3) continue;
+                    int size = BitConverter.ToInt32(data, i + 1);
+                    if (size < 18 || size >= end - i - 5) continue;
+                    var slot = new Cursor(data, i + 5 + size, end);
+                    slot.Number();
+                    if (slot.Left == 0) return new Cursor(data, i, end);
+                }
+                throw Invalid();
+            }
             internal int Token()
             {
                 byte n = Byte();
@@ -440,6 +528,7 @@ namespace TxTools.CatiaPartTree.Core
                     if (test.Matches(signature)) return test;
                     if (signature.Length == 4 && extended.Matches(0xe9, 0xc0, 0x12, 4, 0x37)) return extended;
                     if (signature.Length == 6 && extended.Matches(0xe9, 0xf4, 7, 4, 0x37, 0x8d, 0x81)) return extended;
+                    if (signature.Length == 7 && extended.Matches(0xe9, 0xe0, 0x18, 0x44, 0x37, 0x82, 0x81)) return extended;
                 }
                 throw new InvalidDataException(name + " 缺少可识别的实例名称或位姿。");
             }

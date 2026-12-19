@@ -37,14 +37,13 @@ namespace TxTools.CatiaPartTree.Core
 
             // The saved absolute path or a path relative to the owning product
             // takes precedence, including parent directories and other drives.
-            path = Existing(directory, stored);
+            path = Existing(directory, stored) ?? Existing(directory, name);
             if (path == null && !string.IsNullOrEmpty(original))
             {
                 int slash = original.LastIndexOf('\\');
                 if (slash >= 0 && stored.StartsWith(original.Substring(0, slash + 1), StringComparison.OrdinalIgnoreCase))
                     path = Existing(directory, stored.Substring(slash + 1));
             }
-            if (path == null) path = Existing(directory, name);
             if (path == null) path = Search(directory, name, stored, identity);
             if (path == null && !Paths.Equals(root, directory))
                 path = Existing(root, name) ?? Search(root, name, stored, identity);

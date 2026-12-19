@@ -8,9 +8,25 @@ namespace TxTools.CatiaPartTree.Conversion
 {
     // UVR geometry in a 3DXML archive is stored as a CFV3 Skeleton stream.
     // Raw bytes and a single persistent little-endian bit stream are interleaved.
-    internal static class Cfv3MeshReader
+    internal static partial class Cfv3MeshReader
     {
         private static readonly byte[] SkeletonName = Encoding.BigEndianUnicode.GetBytes("Skeleton\0");
+
+        // Both compact and packed face styles occupy eight bytes. Callers
+        // check against their own leaf boundary before reading the record.
+        internal static byte[] FaceColor(byte[] data, int offset)
+        {
+            byte style = data[offset];
+            if ((style == 0x20 || style == 0x30 || style == 0xa0 || style == 0xb0) &&
+                data[offset + 1] == 4 && data[offset + 2] == 4)
+            {
+                byte binding = data[offset + 3];
+                if (binding == 0xff) return new[] { data[offset + 7], data[offset + 6], data[offset + 5] };
+                if (binding == 0xfd && BitConverter.ToUInt32(data, offset + 4) == 0xff) return null;
+            }
+            throw new NotSupportedException("CGR 面颜色布局未适配：" + style.ToString("X2") +
+                "（offset=" + offset + "）");
+        }
 
         private static int BigEndian(byte[] data, int offset)
         {
@@ -60,7 +76,7 @@ namespace TxTools.CatiaPartTree.Conversion
             internal readonly List<SceneNode> Children = new List<SceneNode>();
         }
 
-        private sealed class Reader
+        private sealed partial class Reader
         {
             private static readonly double[] Identity = Frame12.Identity.Components;
             private readonly byte[] _data;
@@ -113,6 +129,12 @@ namespace TxTools.CatiaPartTree.Conversion
             {
                 var root = Node(0);
                 int remaining = _end - _position;
+                if (_legacyBlocks)
+                {
+                    // Block-aligned files pad the last page with zeroes.
+                    while (_position < _end && _data[_position] == 0) _position++;
+                    remaining = _end - _position;
+                }
                 // Compact V5 MainDataStream can carry the same float scale
                 // trailer as packed Skeleton, instead of a one-byte terminator.
                 if (remaining == 4 && Float() != 1)
@@ -153,6 +175,8 @@ namespace TxTools.CatiaPartTree.Conversion
                 {
                     if (_skippedMeshLeaves != 0)
                         throw new NotSupportedException("CFV3 网格未完整解码，无法确认是否有可转换的三角面。" + issue);
+                    if (!_packed && _faceCount == 0 && !_hasAlternateFaces && issue == null)
+                        throw new NoFaceMeshException();
                     throw new NotSupportedException("CFV3 表示中没有可转换的三角面（叶=" + _leafCount +
                         "，面=" + _faceCount + "，空叶=" + _emptyLeafCount + "）" +
                         (issue == null ? "" : "。" + issue));
@@ -193,7 +217,9 @@ namespace TxTools.CatiaPartTree.Conversion
                 int start = _position;
                 byte tag = Byte();
                 if (tag == 0x95) return new SceneNode { Mesh = Leaf(start) };
-                if (_packed && (tag == 0x64 || tag == 0x73 || tag == 0x78 || tag == 0xa1))
+                if (!_packed && tag == 0x67) return new SceneNode { Mesh = LegacyLeaf(start) };
+                if (tag == 0x64 || tag == 0x78 || tag == 0x73 || (_packed && tag == 0xa1) ||
+                    (_legacyBlocks && (tag == 0x71 || tag == 0x74)))
                 {
                     SkipNonMeshNode(start, tag);
                     return new SceneNode();
@@ -232,17 +258,30 @@ namespace TxTools.CatiaPartTree.Conversion
                                 ", value=" + header + "）");
                     }
                 }
-                else if (tag == 0x62)
+                else if (tag == 0x62 || (_legacyBlocks && tag == 0x70))
                 {
-                    if (_packed)
+                    // Legacy annotation groups have a shorter bounding record,
+                    // then the same transform and child links as a scene group.
+                    bool annotation = tag == 0x70;
+                    if (annotation) Skip(30);
+                    else if (_packed)
                     {
                         Count();
                         Skip(34);
                     }
-                    else Skip(35);
-                    if (!TryReadPackedSceneMaterial())
+                    else
                     {
-                        Skip(4);
+                        // Some compact CATPart scenes use a four-byte prefix
+                        // before the style, extending the node by three bytes.
+                        bool extended = _end - start >= 44 && (_legacyBlocks || BitConverter.ToUInt32(_data, start + 1) == 0) &&
+                            _data[start + 7] == 4 && _data[start + 39] == 0xff &&
+                            (_data[start + 40] == 3 || _data[start + 40] == 0xff);
+                        Skip(extended ? 38 : 35);
+                        if (extended && _shortStyle) Skip(4);
+                    }
+                    if (annotation || (!_shortStyle && !TryReadPackedSceneMaterial()))
+                    {
+                        if (!annotation) Skip(4);
                         byte matrixFlag = Byte();
                         if (matrixFlag == 1)
                         {
@@ -298,8 +337,8 @@ namespace TxTools.CatiaPartTree.Conversion
                 if (Byte() != 0xff)
                     throw new NotSupportedException("CFV3 点线节点长度标记未适配（offset=" + start + "）");
                 int size = unchecked((int)UInt32());
-                // Point and curve variants 64/78 store the negated span including the tag.
-                long end = tag == 0x64 || tag == 0x78 ? (long)start - size : (long)start + 2 + size;
+                // Point, text and curve variants 64/71/78 include the tag in a negated span.
+                long end = tag == 0x64 || tag == 0x71 || tag == 0x78 ? (long)start - size : (long)start + 2 + size;
                 if (end <= _position || end > _end)
                     throw new InvalidDataException("CFV3 点线节点长度超出父场景（offset=" + start + "）");
                 if (group)
@@ -315,13 +354,13 @@ namespace TxTools.CatiaPartTree.Conversion
 
             private bool TryReadPackedSceneMaterial()
             {
-                if (!_packed || _end - _position < 5) return false;
+                if (_end - _position < 5) return false;
                 byte prefix = _data[_position];
                 uint flags = BitConverter.ToUInt32(_data, _position + 1);
                 bool hasAppearanceSlot;
-                if (prefix == 0xff && (flags == 0x00010103 || flags == 0x01010103))
-                    hasAppearanceSlot = flags == 0x01010103;
-                else if (prefix == 0 && flags == 0x01010100)
+                if (prefix == 0xff && (flags == 0x00010103 || flags == 0x01010103 || (!_packed && flags == 0x01010003)))
+                    hasAppearanceSlot = (flags >> 24) != 0;
+                else if (_packed && prefix == 0 && flags == 0x01010100)
                     hasAppearanceSlot = true;
                 else return false;
                 Skip(5);
@@ -355,7 +394,11 @@ namespace TxTools.CatiaPartTree.Conversion
                 if (_data[_position] == 0xff)
                 {
                     // The image is embedded on its first use. Later slots may reference it.
-                    Skip(6);
+                    // Older compact images omit the format byte before the width.
+                    Need(6);
+                    bool legacyImage = !_packed && BitConverter.ToUInt32(_data, _position) == 0xda01ffff &&
+                        _data[_position + 4] == 0xfa && _data[_position + 5] == 0xff;
+                    Skip(legacyImage ? 5 : 6);
                     int width = Count(), height = Count(), bytes = Count();
                     if (width == 0 || height == 0 || bytes % 4 != 0 || (long)width * height != bytes / 4)
                         throw new InvalidDataException("CFV3 场景环境贴图长度无效");
@@ -423,9 +466,10 @@ namespace TxTools.CatiaPartTree.Conversion
                 byte variant = Byte(), reserved = Byte(), hasVertices = Byte();
                 if ((variant != 0 && variant != 2) || reserved != 0)
                     throw new NotSupportedException("CFV3 网格叶类型未适配：" + variant);
-                if (_packed && variant == 2 && hasVertices == 0)
+                if (variant == 2 && hasVertices == 0)
                 {
-                    ReadUnindexedLineLeaf();
+                    if (_packed) ReadUnindexedLineLeaf();
+                    else _position = _end;
                     indexWidth = 0;
                     _emptyLeafCount++;
                     return null;
@@ -447,8 +491,7 @@ namespace TxTools.CatiaPartTree.Conversion
                 else width = nv > 65535 ? 24 : nv > 255 ? 16 : 8;
                 indexWidth = width;
 
-                int alternateDomains = _packed ? Count() : Byte();
-                if (!_packed && alternateDomains != 0) throw new InvalidDataException("CFV3 图元过渡无效");
+                int alternateDomains = Count();
                 Need(alternateDomains);
                 for (int i = 0; i < alternateDomains; i++)
                 {
@@ -535,9 +578,22 @@ namespace TxTools.CatiaPartTree.Conversion
                 return filtered;
             }
 
+            private bool _hasAlternateFaces;
+
             private List<int[]> ReadFaceDomain(int width, out double[] normal, bool keepFaces = true)
             {
-                if (Byte() != 1) throw new NotSupportedException("CFV3 图元标志未适配");
+                byte opcode = Byte();
+                int alternateLimit = int.MaxValue;
+                if (!_packed && !keepFaces && opcode == 4)
+                {
+                    // Reduced LODs can specify a smaller vertex range using
+                    // the primary index width, then narrow their own indices.
+                    alternateLimit = Index();
+                    if (alternateLimit == 0) throw new InvalidDataException("CGR 备用网格顶点数无效");
+                    width = alternateLimit > 65535 ? 24 : alternateLimit > 255 ? 16 : 8;
+                }
+                else if (opcode != 1)
+                    throw new NotSupportedException("CFV3 图元标志未适配（offset=" + (_position - 1) + "）");
                 byte flags = Byte();
                 // Packed triangle lists can omit bit 6. An empty 0x40 domain still has a style record.
                 if ((flags < 0x40 || flags > 0x4f) && (!_packed || flags != 1))
@@ -574,7 +630,10 @@ namespace TxTools.CatiaPartTree.Conversion
                 }
                 if (!keepFaces)
                 {
-                    for (int j = 0; j < total; j++) Index();
+                    if (total != 0) _hasAlternateFaces = true;
+                    for (int j = 0; j < total; j++)
+                        if (Index() >= alternateLimit)
+                            throw new InvalidDataException("CGR 备用网格索引越界");
                     return null;
                 }
                 var faces = new List<int[]>();
@@ -600,21 +659,8 @@ namespace TxTools.CatiaPartTree.Conversion
 
             private byte[] ReadFaceColor()
             {
-                int styleStart = _position;
-                byte style = Byte();
-                if ((style == 0x20 || style == 0x30 || style == 0xa0 || style == 0xb0) && Byte() == 4 && Byte() == 4)
-                {
-                    byte binding = Byte();
-                    if (binding == 0xff)
-                    {
-                        Byte(); // JT output stores RGB independently of source opacity.
-                        byte b = Byte(), g = Byte(), r = Byte();
-                        return new[] { r, g, b };
-                    }
-                    if (binding == 0xfd && UInt32() == 0xff) return null; // No explicit face color.
-                }
-                throw new NotSupportedException("CFV3 面颜色布局未适配：" + style.ToString("X2") +
-                    "（offset=" + styleStart + "）");
+                Skip(8);
+                return FaceColor(_data, _position - 8);
             }
 
             private void ReadLineDomains(int indexWidth)

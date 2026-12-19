@@ -52,7 +52,11 @@ namespace TxTools.CatiaPartTree.Conversion
             // IDs are unsigned; reconstruct words without treating them as offsets.
             string identity=string.Join("_",Enumerable.Range(0,4).Select(k=>((uint)data[uuid+k*4]<<24|(uint)data[uuid+k*4+1]<<16|(uint)data[uuid+k*4+2]<<8|data[uuid+k*4+3]).ToString("x")));
             var caches=records.Where(r=>r.Kind==2&&r.Name=="Cont_"+identity).ToArray();
-            if(caches.Length!=1)throw new InvalidDataException("CATCGRCont stream identity mismatch（"+identity+"，匹配 "+caches.Length+" 个，流 "+string.Join(",",records.Select(r=>r.Name??"?").Take(10))+"）");Container(caches[0].Data);return caches[0].Data;
+            if(caches.Length!=1)throw new InvalidDataException("CATCGRCont stream identity mismatch（"+identity+"，匹配 "+caches.Length+" 个，流 "+string.Join(",",records.Select(r=>r.Name??"?").Take(10))+"）");
+            var cache = caches[0].Data;
+            if (cache.Length == 0 || cache.All(value => value == 0))
+                throw new InvalidDataException("CATPart 的 CGR 可视化缓存为空或全零，无法判断是否包含面网格。");
+            return cache;
         }
         sealed class Cursor
         {
@@ -116,6 +120,13 @@ namespace TxTools.CatiaPartTree.Conversion
         }
         internal static MeshShape Mesh(byte[] cgr,string name,string instance,string source,string hash,out string warning)
         {
+            int legacy = Cfv3MeshReader.LegacyRoot(cgr);
+            if (legacy >= 0)
+            {
+                var mesh = Cfv3MeshReader.ReadLegacy(cgr, legacy, name, source, hash, out warning);
+                mesh.instanceId = instance;
+                return mesh;
+            }
             byte[] graph = CgrSceneGraph(cgr);
             if (graph.Length > 0 && graph[0] == 0x62)
             {
@@ -128,7 +139,16 @@ namespace TxTools.CatiaPartTree.Conversion
         internal static byte[] CgrSceneGraph(byte[] cgr)
         {
             var records=Container(cgr);var owners=records.Where(r=>r.Kind==1&&r.Name=="SceneGraph").Select(r=>r.Id).ToArray();
-            return records.Single(r=>r.Kind==2&&r.Name=="MainDataStream"&&owners.Contains(r.Parent)).Data;
+            var graphs=records.Where(r=>r.Kind==2&&r.Name=="MainDataStream"&&owners.Contains(r.Parent)).ToArray();
+            if (graphs.Length == 0)
+            {
+                var direct = records.Where(r => r.Kind == 2 && r.Name == "SceneGraph").ToArray();
+                if (direct.Length == 1 && direct[0].Data.Length >= 6 && direct[0].Data[0] == 1 &&
+                    BitConverter.ToUInt32(direct[0].Data, 1) == 0 && direct[0].Data[5] == 0x62)
+                    return Slice(direct[0].Data, 5, direct[0].Data.Length - 5);
+            }
+            if(graphs.Length!=1)throw new InvalidDataException("CGR 场景主数据流数量异常："+graphs.Length);
+            return graphs[0].Data;
         }
         // The word and nibble ranges are checked by the caller before decoding.
         // An unrecognised binding can only invalidate lighting data, not node positions.
@@ -234,6 +254,14 @@ namespace TxTools.CatiaPartTree.Conversion
                     cur.Float(requireFinite:false); // Tessellation metadata is unused by the JT writer.
                     // Transition kinds 2..5 share one primitive layout; 5 only changes
                     // the tessellation variant, not the record framing.
+                    cur.Need(1);
+                    if(cur.D[cur.P]!=0)
+                    {
+                        // Alternate LODs require the structured reader to walk the entire scene.
+                        var scene = Cfv3MeshReader.ReadCompactCgr(graph,name,source,hash,out warning);
+                        scene.instanceId = instance;
+                        return scene;
+                    }
                     if(cur.Byte()!=0||!new[]{2,3,4,5}.Contains(cur.Byte())||cur.Byte()!=2||cur.Byte()!=10)throw new NotSupportedException("Native primitive transition");
                     int domains=cur.Count();if(domains>cur.End-cur.P)throw new InvalidDataException("Native primitive domains exceed remaining data");
                     var groups=new List<List<int[]>>();var domainNormals=new List<double[]>();int width=nv>65535?3:nv>255?2:1;
@@ -288,13 +316,9 @@ namespace TxTools.CatiaPartTree.Conversion
                         {
                             try
                             {
-                                int style=cur.Byte();
-                                if((style!=0x30&&style!=0x20&&style!=0xa0&&style!=0xb0)||
-                                    cur.Byte()!=4||cur.Byte()!=4||cur.Byte()!=255)
-                                    throw new NotSupportedException("Native RGB/alpha layout: "+style);
-                                cur.Byte(); // Opacity is independent of the RGB values written to JT.
-                                byte b=(byte)cur.Byte(),g=(byte)cur.Byte(),r=(byte)cur.Byte();
-                                color=new[]{r,g,b};
+                                cur.Need(8);
+                                color = Cfv3MeshReader.FaceColor(graph, cur.P) ?? defaultColor;
+                                cur.P += 8;
                             }
                             catch (Exception error) when (IsMeshFormatError(error))
                             {
@@ -338,8 +362,15 @@ namespace TxTools.CatiaPartTree.Conversion
                 }
                 if (ts.Count > firstTriangle) leafEnds.Add(ts.Count);
             }
-            if(leaves==0)throw new NotSupportedException("未从该零件的 CATIA 可视化缓存读到可转换的三角面"+
-                (firstIssue==null?"":"。首个问题："+firstIssue));
+            if(leaves==0)
+            {
+                if(firstIssue!=null)throw new NotSupportedException("CATPart 面网格解码失败："+firstIssue);
+                // An absent 95 signature is not proof of an empty cache. Walk
+                // every node before distinguishing wireframes from decode errors.
+                var scene = Cfv3MeshReader.ReadCompactCgr(graph, name, source, hash, out warning);
+                scene.instanceId = instance;
+                return scene;
+            }
             if(ts.Count==0)throw new NotSupportedException(skippedFaces==0?
                 "该零件的 CATIA 可视化缓存没有有效面，网格为空或只包含零面积三角面":
                 "该零件的 CATIA 可视化缓存没有有效面，部分三角面索引越界");
