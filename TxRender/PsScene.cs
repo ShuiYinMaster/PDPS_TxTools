@@ -25,6 +25,7 @@ namespace TxTools.TxRender
         internal readonly string[] Names = new string[2];
         internal int FaceCount { get; private set; }
         internal int Skipped { get; private set; }
+        internal TxRobot Robot { get; private set; }
 
         internal void CheckDocument()
         {
@@ -37,6 +38,7 @@ namespace TxTools.TxRender
             if (document == null) throw new InvalidOperationException("请先打开工程。");
             var roots = (TxApplication.ActiveSelection.GetItems() ?? new TxObjectList()).Cast<ITxObject>().ToArray();
             if (roots.Length != 2) throw new InvalidOperationException("请在 PS 中同时选中机器人和夹具，再点击「读取选择」。");
+            Robot = roots.OfType<TxRobot>().FirstOrDefault();
             var seen = new Dictionary<string, int>();
             for (int group = 0; group < roots.Length; group++)
             {

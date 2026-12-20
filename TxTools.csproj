@@ -505,6 +505,9 @@
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>
     <EmbeddedResource Include="TxRender\View.html" />
+    <Compile Include="TxRender\SceneEffects.cs" />
+    <EmbeddedResource Include="TxRender\Pipeline.js" />
+    <EmbeddedResource Include="TxRender\Effects.js" />
     <Compile Include="MechArena\MechArenaEngine.cs" />
     <Compile Include="MechArena\MechArenaForm.cs">
       <SubType>Form</SubType>

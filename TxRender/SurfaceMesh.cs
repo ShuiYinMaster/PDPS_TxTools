@@ -77,6 +77,7 @@ namespace TxTools.TxRender
         private sealed class Instance
         {
             internal int Index;
+            internal double Margin;
             internal SurfaceMesh Mesh;
             internal Matrix3D Pose;
             internal Rect3D Bounds;
@@ -86,13 +87,72 @@ namespace TxTools.TxRender
                 var b = node.Bounds;
                 double x = b.SizeX/2, y = b.SizeY/2, z = b.SizeZ/2;
                 var c = Pose.Transform(new Point3D(b.X+x, b.Y+y, b.Z+z));
-                double dx = Math.Abs(Pose.M11)*x + Math.Abs(Pose.M21)*y + Math.Abs(Pose.M31)*z + Epsilon;
-                double dy = Math.Abs(Pose.M12)*x + Math.Abs(Pose.M22)*y + Math.Abs(Pose.M32)*z + Epsilon;
-                double dz = Math.Abs(Pose.M13)*x + Math.Abs(Pose.M23)*y + Math.Abs(Pose.M33)*z + Epsilon;
+                double dx = Math.Abs(Pose.M11)*x + Math.Abs(Pose.M21)*y + Math.Abs(Pose.M31)*z + Epsilon + Margin;
+                double dy = Math.Abs(Pose.M12)*x + Math.Abs(Pose.M22)*y + Math.Abs(Pose.M32)*z + Epsilon + Margin;
+                double dz = Math.Abs(Pose.M13)*x + Math.Abs(Pose.M23)*y + Math.Abs(Pose.M33)*z + Epsilon + Margin;
                 return new Rect3D(c.X-dx, c.Y-dy, c.Z-dz, 2*dx, 2*dy, 2*dz);
             }
 
             internal Point3D Vertex(int face, int k) => Pose.Transform(Mesh.Points[Mesh.Indices[face*3+k]]);
+        }
+
+        // Optional, frozen-frame clearance pass. One byte per source face; 0 = outside range.
+        internal sealed class Clearance
+        {
+            internal readonly byte[] Values;
+            internal readonly double Range;
+
+            internal Clearance(int faces, double range)
+            {
+                Range = range;
+                Values = new byte[faces];
+            }
+
+            internal void Measure(int first, int second, Point3D a, Point3D b, Point3D c,
+                Point3D d, Point3D e, Point3D f)
+            {
+                if (Values[first] == 254 && Values[second] == 254) return;
+                if (Vector3D.CrossProduct(b-a,c-a).LengthSquared == 0 ||
+                    Vector3D.CrossProduct(e-d,f-d).LengthSquared == 0) return;
+                double distance = Intersects(a,b,c,d,e,f) ? 0 : Math.Sqrt(DistanceSquared(a,b,c,d,e,f));
+                if (distance > Range) return;
+                byte value = (byte)(254 - Math.Round(distance / Range * 253));
+                if (value > Values[first]) Values[first] = value;
+                if (value > Values[second]) Values[second] = value;
+            }
+
+            // Disjoint triangles attain their minimum at a vertex/face or an edge/edge pair.
+            private static double DistanceSquared(Point3D a, Point3D b, Point3D c, Point3D d, Point3D e, Point3D f)
+            {
+                double best = double.PositiveInfinity;
+                void Vertex(Point3D p, Point3D x, Point3D y, Point3D z)
+                {
+                    var n = Vector3D.CrossProduct(y-x,z-x);
+                    if (Vector3D.DotProduct(n,Vector3D.CrossProduct(y-x,p-x)) < 0 ||
+                        Vector3D.DotProduct(n,Vector3D.CrossProduct(z-y,p-y)) < 0 ||
+                        Vector3D.DotProduct(n,Vector3D.CrossProduct(x-z,p-z)) < 0) return;
+                    double h = Vector3D.DotProduct(n,p-x);
+                    best = Math.Min(best,h*h/n.LengthSquared);
+                }
+                double Clamp(double t) => Math.Max(0, Math.Min(1,t));
+                void Edges(Point3D x, Point3D y, Point3D u, Point3D v)
+                {
+                    var s = y-x; var t = v-u; var r = x-u;
+                    double ss=s.LengthSquared, tt=t.LengthSquared, st=Vector3D.DotProduct(s,t);
+                    double sr=Vector3D.DotProduct(s,r), tr=Vector3D.DotProduct(t,r);
+                    double det = Vector3D.CrossProduct(s,t).LengthSquared;
+                    double h = det > 0 ? Clamp((st*tr-tt*sr)/det) : 0;
+                    double k = Clamp((st*h+tr)/tt);
+                    h = Clamp((st*k-sr)/ss);
+                    best = Math.Min(best, (r+h*s-k*t).LengthSquared);
+                }
+                Vertex(a,d,e,f); Vertex(b,d,e,f); Vertex(c,d,e,f);
+                Vertex(d,a,b,c); Vertex(e,a,b,c); Vertex(f,a,b,c);
+                Edges(a,b,d,e); Edges(a,b,e,f); Edges(a,b,f,d);
+                Edges(b,c,d,e); Edges(b,c,e,f); Edges(b,c,f,d);
+                Edges(c,a,d,e); Edges(c,a,e,f); Edges(c,a,f,d);
+                return best;
+            }
         }
 
         internal sealed class ContactPair
@@ -103,12 +163,12 @@ namespace TxTools.TxRender
         }
 
         internal static HashSet<int> Contacts(SurfaceMesh[] meshes, Matrix3D[] poses, CancellationToken token,
-            List<ContactPair> pairs = null)
+            List<ContactPair> pairs = null, Clearance clearance = null)
         {
             var sorted = new Instance[meshes.Length];
             for (int i = 0; i < meshes.Length; i++)
             {
-                var obj = new Instance { Index = i, Mesh = meshes[i], Pose = poses[i] };
+                var obj = new Instance { Index = i, Mesh = meshes[i], Pose = poses[i], Margin = (clearance?.Range ?? 0) / 2 };
                 obj.Bounds = obj.World(meshes[i].root);
                 sorted[i] = obj;
             }
@@ -124,7 +184,7 @@ namespace TxTools.TxRender
                     var b = sorted[j];
                     if (b.Bounds.X > a.Bounds.X + a.Bounds.SizeX) break;
                     if (a.Mesh.Group == b.Mesh.Group || !a.Bounds.IntersectsWith(b.Bounds)) continue;
-                    Visit(a, a.Mesh.root, a.Bounds, b, b.Mesh.root, b.Bounds, pair, token);
+                    Visit(a, a.Mesh.root, a.Bounds, b, b.Mesh.root, b.Bounds, pair, token, clearance);
                     if (pair.Faces.Count == 0) continue;
                     pair.First = a.Mesh.Group == 0 ? a.Index : b.Index;
                     pair.Second = a.Mesh.Group == 0 ? b.Index : a.Index;
@@ -137,20 +197,20 @@ namespace TxTools.TxRender
         }
 
         private static void Visit(Instance a, Node na, Rect3D ba, Instance b, Node nb, Rect3D bb,
-            ContactPair pair, CancellationToken token)
+            ContactPair pair, CancellationToken token, Clearance clearance)
         {
             if (!ba.IntersectsWith(bb)) return;
             token.ThrowIfCancellationRequested();
             if (na.Left != null && (nb.Left == null || na.End-na.Start >= nb.End-nb.Start))
             {
-                Visit(a, na.Left, a.World(na.Left), b, nb, bb, pair, token);
-                Visit(a, na.Right, a.World(na.Right), b, nb, bb, pair, token);
+                Visit(a, na.Left, a.World(na.Left), b, nb, bb, pair, token, clearance);
+                Visit(a, na.Right, a.World(na.Right), b, nb, bb, pair, token, clearance);
                 return;
             }
             if (nb.Left != null)
             {
-                Visit(a, na, ba, b, nb.Left, b.World(nb.Left), pair, token);
-                Visit(a, na, ba, b, nb.Right, b.World(nb.Right), pair, token);
+                Visit(a, na, ba, b, nb.Left, b.World(nb.Left), pair, token, clearance);
+                Visit(a, na, ba, b, nb.Right, b.World(nb.Right), pair, token, clearance);
                 return;
             }
             for (int i = na.Start; i < na.End; i++)
@@ -162,6 +222,12 @@ namespace TxTools.TxRender
                 for (int j = nb.Start; j < nb.End; j++)
                 {
                     int g = b.Mesh.order[j];
+                    if (clearance != null)
+                    {
+                        clearance.Measure(a.Mesh.FirstFace+f, b.Mesh.FirstFace+g, p,q,r,
+                            b.Vertex(g,0), b.Vertex(g,1), b.Vertex(g,2));
+                        continue;
+                    }
                     if (!Intersects(p, q, r, b.Vertex(g,0), b.Vertex(g,1), b.Vertex(g,2))) continue;
                     pair.Intersections++;
                     pair.Faces.Add(a.Mesh.FirstFace + f);

@@ -37,18 +37,42 @@ select{min-width:0;color:#e4edf6;background:#213447;font:inherit;border:1px soli
 #exposure{width:76px;accent-color:#72dfcc}
 #review label{display:flex;gap:6px;align-items:center}
 @media(max-width:660px){header,#review,footer{padding:6px 8px;gap:5px}button{padding:4px 7px}#stats,#legend{font-size:11px;top:6px;padding:4px}#stats{left:5px;max-width:52%}#legend{right:5px}#help{font-size:10px;left:6px}strong{font-size:14px}}
+#effects{background:#142130;display:flex;flex-wrap:wrap;align-items:center;gap:10px 16px;padding:9px 16px;border-bottom:1px solid #394961}
+#effects[hidden],#scale[hidden]{display:none}
+#effects label{white-space:nowrap;display:flex;align-items:center;gap:4px}
+#effects input{accent-color:#72dfcc;margin:0}
+#effects select{padding:3px}
+#options{color:#8be9d8}
+#scale{position:absolute;right:14px;bottom:14px;background:#0a131ee0;padding:6px 10px;border-radius:4px}
+#scale i{display:inline-block;width:98px;height:7px;background:linear-gradient(90deg,#ff6a1a,#ffdd31,#25cbd7);margin:0 8px}
+#lodCount{font-size:12px;color:#9cc6d8}
 </style>
 </head>
 <body>
-<header><strong>TxRender</strong><button id="load">读取选择</button><button id="pause" disabled>暂停同步</button><button id="fit" disabled>全部适配</button><button id="isolate" disabled>仅看相交面</button><button id="align" disabled>PS 朝向</button><button id="report" disabled>导出报告</button><span id="status"></span></header>
+<header><strong>TxRender</strong><button id="load">读取选择</button><button id="pause" disabled>暂停同步</button><button id="fit" disabled>全部适配</button><button id="isolate" disabled>仅看相交面</button><button id="align" disabled>PS 朝向</button><button id="options">渲染设置</button><button id="report" disabled>导出报告</button><span id="status"></span></header>
 <div id="review">
 <select id="pairs" aria-label="几何体对" disabled><option>全部几何体</option></select>
 <button id="focusPair" disabled>定位</button>
 <select id="finish" aria-label="光照和材质"><option value="0">柔光涂层</option><option value="1">金属工作室</option><option value="2">工程哑光</option></select>
 <label>亮度<input type="range" min="40" max="180" value="100" id="exposure"></label>
 </div>
+<div id="effects" hidden>
+<label><input type="checkbox" id="ao" checked>SSAO</label>
+<label><input type="checkbox" id="shadow" checked>接触阴影</label>
+<label><input type="checkbox" id="contours" checked>零件轮廓</label>
+<label>抗锯齿<select id="aa"><option value="off">关</option><option value="fxaa" selected>FXAA</option><option value="high">2× 超采样 + FXAA</option></select></label>
+<label><input type="checkbox" id="lod" checked>自动 LOD</label><span id="lodCount"></span>
+<label>间隙<select id="gap"><option value="0">关</option><option value="2">2 mm</option><option value="5">5 mm</option><option value="10">10 mm</option></select></label>
+<label><input type="checkbox" id="reach">TCP 可达点云</label>
+<label><input type="checkbox" id="autoWeld" checked>焊点联动</label>
+<label><input type="checkbox" id="sparks" checked>火花</label>
+<label><input type="checkbox" id="flash" checked>动态光源</label>
+<label><input type="checkbox" id="smoke" checked>烟雾</label>
+<button id="preview">选面试焊</button>
+</div>
 <main>
 <canvas></canvas>
+<div id="scale" hidden>0<i></i><span id="far"></span></div>
 <div id="stats"></div><div id="legend"></div>
 <div id="hint">正在初始化图形设备…</div>
 <div id="help">左键旋转　右键平移　滚轮缩放　单击拾取三角面</div>
@@ -70,6 +94,8 @@ const add = (a,b) => a.map((x,i) => x+b[i]);
 const scale = (a,k) => a.map(x => x*k);
 const sub = (a,b) => a.map((x,i) => x-b[i]);
 
+/* RENDER_PIPELINE */
+/* SCENE_EFFECTS */
 function shader(type, source) {
     const s = gl.createShader(type);
     gl.shaderSource(s,source);
@@ -103,9 +129,14 @@ function init() {
         uniform int picked;
         uniform bool ids, isolated;
         uniform highp sampler2D contacts;
-        out vec4 color;
+        uniform int body;
+        uniform bool coarse;
+        uniform vec4 lights[6];
+        layout(location=0) out vec4 color;
+        layout(location=1) out vec4 surface;
         void main() {
-            bool hit = texelFetch(contacts,ivec2(face%1024,face/1024),0).r > .5;
+            float field = coarse ? 0. : texelFetch(contacts,ivec2(face%1024,face/1024),0).r;
+            bool hit = field > .999;
             if (isolated && !hit) discard;
             if (ids) {
                 int key = face+1;
@@ -115,7 +146,7 @@ function init() {
             vec3 n = normalize(cross(dFdx(eye),dFdy(eye)));
             // Orthographic eye space. Directional lights and a hemispherical ambient term in linear RGB.
             vec3 base = pow(albedo,vec3(2.2));
-            vec3 key = normalize(vec3(-.48,.65,.69));
+            vec3 key = normalize(vec3(-.68,.48,.58));
             vec3 fill = normalize(vec3(.8,.22,.4));
             vec3 sky = mix(vec3(.17,.16,.15),vec3(.44,.52,.65),.5+.5*n.y);
             float diffuse = max(0.,dot(n,key));
@@ -134,15 +165,27 @@ function init() {
                 float band = smoothstep(.69,.86,abs(reflect(-viewDir,n).y));
                 linear = linear*(1.-.42*metal) + f0*(specular+.65*band) + rim*vec3(.11,.16,.22);
             }
+            for(int i=0;i<6;i++){
+                if(lights[i].w<=0.) continue;
+                vec3 delta=lights[i].xyz-eye;
+                float d2=dot(delta,delta);
+                float wrap=.14+.86*max(0.,dot(n,delta*inversesqrt(max(.001,d2))));
+                linear+=lights[i].w*vec3(.59,.79,1.)*(base+.22)*wrap*20./(1.+d2/9600.);
+            }
             vec3 lit = pow(clamp(linear*exposure,0.,1.),vec3(1./2.2));
+            if(field>0. && !hit){
+                vec3 warm=vec3(1.,.87,.19);
+                lit=field<.5 ? mix(vec3(.14,.8,.84),warm,field*2.) : mix(warm,vec3(1.,.41,.09),field*2.-1.);
+            }
+            surface=vec4(n.xy*.5+.5,float(body&255)/255.,float(body>>8)/255.);
             if (hit) lit = vec3(1.,.13,.09);
-            if (face==picked) lit = hit ? vec3(1.,.47,.19) : vec3(.1,1.,.94);
-            color = vec4(lit,1.);
+            if (!coarse && face==picked) lit = hit ? vec3(1.,.47,.19) : vec3(.1,1.,.94);
+            color = vec4(lit,field>0. || (!coarse && face==picked) ? .5 : 1.);
         }`);
     gl.linkProgram(program);
     if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw Error(gl.getProgramInfoLog(program));
     gl.useProgram(program);
-    for (const name of ['camera','projection','rotation','offset','picked','ids','albedo','isolated','finish','exposure'])
+    for (const name of ['camera','projection','rotation','offset','picked','ids','albedo','isolated','finish','exposure','body','coarse','lights'])
         uniforms[name] = gl.getUniformLocation(program,name);
     gl.enable(gl.DEPTH_TEST);
     // ID passes must never average IDs from different triangles at MSAA edges.
@@ -159,6 +202,7 @@ function init() {
     gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.NEAREST);
     gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.NEAREST);
     gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAX_LEVEL,0);
+    initPipeline();
 }
 
 function basis() {
@@ -172,7 +216,7 @@ function fit() {
     scene.meshes.forEach((mesh,i) => {
         const m = frame.transforms[i];
         for (let j=mesh.first*9; j<(mesh.first+mesh.count)*9; j+=3) {
-            if (isolated && !contact[Math.floor(j/9)]) continue;
+            if (isolated && contact[Math.floor(j/9)]!==255) continue;
             for (let k=0;k<3;k++) {
                 const x = positions[j]*m[k]+positions[j+1]*m[k+3]+positions[j+2]*m[k+6]+m[k+9];
                 min[k] = Math.min(min[k],x);
@@ -186,7 +230,12 @@ function fit() {
     draw();
 }
 function draw(ids=false, w=canvas.width, h=canvas.height) {
-    gl.bindFramebuffer(gl.FRAMEBUFFER,ids ? pickTarget : null);
+    const width=w,height=h;
+    const quality=!ids && frame && $('aa').value==='high' && w*h<=2304000 ? 2 : 1;
+    w*=quality; h*=quality;
+    if(!ids && frame) targetSize(w,h);
+    gl.useProgram(program);
+    gl.bindFramebuffer(gl.FRAMEBUFFER,ids ? pickTarget : frame ? renderer.geometry : null);
     if (ids && (w!==pickWidth || h!==pickHeight)) {
         for (const [target,format,attachment] of [[pickColor,gl.RGBA8,gl.COLOR_ATTACHMENT0],[pickDepth,gl.DEPTH_COMPONENT24,gl.DEPTH_ATTACHMENT]]) {
             gl.bindRenderbuffer(gl.RENDERBUFFER,target);
@@ -209,22 +258,45 @@ function draw(ids=false, w=canvas.width, h=canvas.height) {
     gl.uniform1i(uniforms.isolated,isolated?1:0);
     gl.uniform1i(uniforms.picked,selected);
     const pair = frame.pairs?.[focusIndex];
+    const selectedIndex=selected<0 ? -1 : scene.meshes.findIndex(m=>selected>=m.first && selected<m.first+m.count);
+    const automatic=!ids && !capturing && !pair && !isolated && !gapBytes && $('lod').checked && scene.count>90000;
+    let count=0, coarse=false;
+    if(!ids)castShadows(unit,selectedIndex,automatic);
+    sendLights(ids);
+    useGeometry(false);
     scene.meshes.forEach((mesh,i)=>{
         if (pair && pair.a!==i && pair.b!==i) return;
         const m = frame.transforms[i];
+        const offset=sub(m.slice(9),center);
+        const mid=mesh.mid;
+        const v=[0,1,2].map(k=>offset[k]+mid[0]*m[k]+mid[1]*m[k+3]+mid[2]*m[k+6]);
+        if(Math.abs(dot(v,right))>w/unit+mesh.span/2 || Math.abs(dot(v,up))>h/unit+mesh.span/2) return;
+        const simplify=!!(automatic && mesh.lod && selectedIndex!==i && !mesh.hit && mesh.span*unit*.5<56);
+        if(simplify!==coarse){ coarse=simplify; useGeometry(coarse); }
+        gl.uniform1i(uniforms.body,1+i%65534);
         gl.uniformMatrix3fv(uniforms.rotation,false,m.slice(0,9));
-        gl.uniform3fv(uniforms.offset,sub(m.slice(9),center));
+        gl.uniform3fv(uniforms.offset,offset);
         gl.uniform3fv(uniforms.albedo,scale(mesh.color,1/255));
-        gl.drawArrays(gl.TRIANGLES,mesh.first*3,mesh.count*3);
+        if(coarse) {gl.drawArrays(gl.TRIANGLES,mesh.lod.start,mesh.lod.count); count++;}
+        else gl.drawArrays(gl.TRIANGLES,mesh.first*3,mesh.count*3);
     });
+    if(coarse)useGeometry(false);
+    if(!ids){
+        compose(width,height,quality,selectedIndex<0?-1:selectedIndex%65534,unit);
+        $('lodCount').textContent=(count?'简化 '+count+' 件':'原网格')+($('aa').value==='high'&&quality===1?' · 已限为 FXAA':'');
+    }
 }
 function describe() {
     const mesh = scene?.meshes.find(m => selected>=m.first && selected<m.first+m.count);
     $('select').disabled = !mesh;
     $('info').textContent = mesh ?
         scene.names[mesh.group]+'  /  '+mesh.name+'  ·  PS ID '+mesh.id+'  ·  三角面 #'+
-        (selected-mesh.first+1)+(contact[selected]?'  ·  相交或接触':'  ·  未检测到相交') :
+        (selected-mesh.first+1)+(contact[selected]===255?'  ·  相交或接触':'  ·  未检测到相交') :
         '单击模型查看几何体 ID 和局部三角面编号';
+    if(mesh && gapBytes && contact[selected]!==255) {
+        const b=gapBytes[selected];
+        $('info').textContent+=b?' · 面间隙约 '+((254-b)*gapRange/253).toFixed(2)+' mm':' · 面间隙 > '+gapRange+' mm';
+    }
 }
 function pick(clientX,clientY) {
     if (!frame) return;
@@ -239,6 +311,7 @@ function pick(clientX,clientY) {
     describe();
 }
 function reset(text) {
+    resetEffects();
     focusIndex = -1;
     pendingFocus = psBasis = null;
     lastOptions = '';
@@ -262,6 +335,7 @@ function reset(text) {
     $('info').textContent = '在 PS 中选择两个已加载几何的资源。';
 }
 function receive(data) {
+    if(effectMessage(data))return;
     switch (data.type) {
         case 'reset': reset(data.text); break;
         case 'scene':
@@ -285,6 +359,7 @@ function receive(data) {
             if (!scene) break;
             const first = !frame;
             frame = data;
+            if(first)buildLod();
             frame.pairs = frame.pairs || [];
             focusIndex = -1;
             uploadContacts();
@@ -299,7 +374,7 @@ function receive(data) {
             } else if (isolated && !data.hits.length) {
                 setIsolation(false);
             } else {
-                if (isolated && !contact[selected]) selected = -1;
+                if (isolated && contact[selected]!==255) selected = -1;
                 draw();
             }
             $('isolate').disabled = !data.hits.length;
@@ -318,6 +393,7 @@ function receive(data) {
                 if (index<0) $('notice').textContent='该接触已消失，请重新选择。';
                 else focusPair(index);
             }
+            if (!data.paused && $('gap').value!=='0'){clearGap();$('notice').textContent='';}
             if (!data.paused && focusIndex>=0) showAll();
             $('status').textContent = data.paused?'已暂停':'同步中';
             $('pause').textContent = data.paused?'继续同步':'暂停同步';
@@ -327,7 +403,10 @@ function receive(data) {
 
 function uploadContacts() {
     contact.fill(0);
+    if(!capturing && gapBytes) contact.set(gapBytes);
     for (const id of frame.pairs[focusIndex]?.faces || frame.hits) contact[id]=255;
+    for(const m of scene.meshes)m.hit=false;
+    for(const p of frame.pairs)scene.meshes[p.a].hit=scene.meshes[p.b].hit=true;
     gl.texSubImage2D(gl.TEXTURE_2D,0,0,0,1024,contact.length/1024,gl.RED,gl.UNSIGNED_BYTE,contact);
 }
 function updateLegend() {
@@ -399,7 +478,7 @@ function bestView() {
             gl.readPixels(0,0,128,96,gl.RGBA,gl.UNSIGNED_BYTE,pixels);
             let score=0;
             for (let k=0;k<pixels.length;k+=4)
-                if (contact[pixels[k]+256*pixels[k+1]+65536*pixels[k+2]-1]) score++;
+                if (contact[pixels[k]+256*pixels[k+1]+65536*pixels[k+2]-1]===255) score++;
             if (score>best) { best=score; angle=[yaw,pitch]; }
         }
     }
@@ -429,6 +508,7 @@ function captureReport(data) {
     }
     const saved=[center,radius,yaw,pitch,zoom,psBasis,focusIndex,selected,isolated,canvas.width,canvas.height];
     try {
+        capturing=true;
         const images=[];
         const shot=()=>{
             draw();
@@ -455,6 +535,7 @@ function captureReport(data) {
         result.images=images;
     } catch (e) { result.error=e.message; }
     finally {
+        capturing=false;
         [center,radius,yaw,pitch,zoom,psBasis,focusIndex,selected,isolated,canvas.width,canvas.height]=saved;
         uploadContacts(); draw();
     }
@@ -511,7 +592,7 @@ canvas.onwheel = e=>{
 };
 function setIsolation(enabled) {
     isolated = enabled;
-    if (isolated && !contact[selected]) selected = -1;
+    if (isolated && contact[selected]!==255) selected = -1;
     $('isolate').textContent = isolated ? (focusIndex>=0 ? '显示此对' : '显示全部') : '仅看相交面';
     if (focusIndex>=0) framePair(); else fit();
     describe();

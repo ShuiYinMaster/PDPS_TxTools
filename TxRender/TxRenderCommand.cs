@@ -99,9 +99,14 @@ namespace TxTools.TxRender
                     first = false;
                 };
                 core.WebMessageReceived += MessageReceived;
-                using (var stream = typeof(RenderForm).Assembly.GetManifestResourceStream("TxTools.TxRender.View.html"))
-                using (var reader = new StreamReader(stream))
-                    core.NavigateToString(PluginUiPolicy.PrepareWebDocument(reader.ReadToEnd()));
+                string Resource(string name)
+                {
+                    using (var stream = typeof(RenderPanel).Assembly.GetManifestResourceStream("TxTools.TxRender." + name))
+                    using (var reader = new StreamReader(stream)) return reader.ReadToEnd();
+                }
+                string html = Resource("View.html").Replace("/* RENDER_PIPELINE */", Resource("Pipeline.js"))
+                    .Replace("/* SCENE_EFFECTS */", Resource("Effects.js"));
+                core.NavigateToString(PluginUiPolicy.PrepareWebDocument(html));
             }
             catch (Exception ex)
             {
@@ -114,7 +119,7 @@ namespace TxTools.TxRender
             try
             {
                 string message = e.TryGetWebMessageAsString();
-                if (HandleInspection(message)) return;
+                if (HandleEffects(message) || HandleInspection(message)) return;
                 if (message == "load")
                 {
                     if (busy)
@@ -128,6 +133,7 @@ namespace TxTools.TxRender
                 else if ((message == "pause" || message == "freeze") && scene != null)
                 {
                     paused = message == "freeze" || !paused;
+                    if (!paused) gapJob?.Cancel();
                     Send(new { type = "pause", paused });
                 }
                 else if (message.StartsWith("select:", StringComparison.Ordinal))
@@ -174,6 +180,7 @@ namespace TxTools.TxRender
                         await Task.Yield();
                         buildToken.ThrowIfCancellationRequested();
                     }
+                    AttachWeldEvents();
                     timer.Start();
                 }
                 if (scene == null) return;
@@ -246,6 +253,7 @@ namespace TxTools.TxRender
         private void Stop()
         {
             timer.Stop();
+            StopEffects();
             ClearInspection();
             lifetime?.Cancel();
             lifetime?.Dispose();
