@@ -67,80 +67,256 @@ function compileFormula(source, names) {
 }
 
 function createMotion(joints,before,axisOK) {
-    const names=new Map(), order=[], visited=new Set(), pending=new Set();
+    const names=new Map();
     for(const j of joints) names.set(j.name,names.has(j.name)?null:j);
-    function visit(j) {
-        if(visited.has(j)) return;
-        if(pending.has(j)||before(j).length>1) throw Error("闭环或多父级连接需用 PS 求解");
-        pending.add(j);
-        before(j).forEach(visit);
-        pending.delete(j); visited.add(j);order.push(j);
-    }
     for(const j of joints) {
-        visit(j);
         if(!j.drive) {
             try { j.compute=compileFormula(j.formula,names); }
             catch(e) {throw Error(j.name+" · "+e.message);}
         }
         j.input=j.value??0;
     }
-    function solve() {
+    // A link is produced by every joint listing it as ChildLink. One joint is
+    // its primary parent; extra parents close a loop and must satisfy closure.
+    const incoming=new Map();
+    for(const j of joints) {
+        if(j.child==null) continue;
+        if(!incoming.has(j.child)) incoming.set(j.child,[]);
+        incoming.get(j.child).push(j);
+    }
+    const rank=j=>j.drive&&j.enabled!==false?3:j.drive?1:2;
+    const primary=new Map(), closures=[];
+    for(const [link,list] of incoming) {
+        const p=list.slice().sort((a,b)=>rank(b)-rank(a))[0];
+        primary.set(link,p);
+        for(const j of list) if(j!==p) closures.push({joint:j,primary:p,link});
+    }
+    // Non-dependent joints outside the device DrivingJoints are loop DOFs.
+    const free=joints.filter(j=>j.drive&&j.enabled===false);
+    const childrenByLink=new Map();
+    for(const p of primary.values()) {
+        if(!childrenByLink.has(p.parent)) childrenByLink.set(p.parent,[]);
+        childrenByLink.get(p.parent).push(p);
+    }
+    const links=new Set();
+    for(const j of joints) { if(j.parent!=null) links.add(j.parent); if(j.child!=null) links.add(j.child); }
+    const treeOrder=[], queue=[...links].filter(link=>!primary.has(link)), queued=new Set(queue);
+    while(queue.length) {
+        const link=queue.shift();
+        for(const p of childrenByLink.get(link)||[]) {
+            treeOrder.push(p);
+            if(!queued.has(p.child)) { queued.add(p.child); queue.push(p.child); }
+        }
+    }
+    for(const p of primary.values()) if(!treeOrder.includes(p)) treeOrder.push(p);
+    function reader(override) {
         const values=new Map(), busy=new Set();
         function get(j) {
             if(values.has(j)) return values.get(j);
             if(busy.has(j)) throw Error(j.name+" · 公式循环引用");
             busy.add(j);
-            const v=j.drive?j.input:j.compute(get);
+            const v=j.drive?(override?.has(j)?override.get(j):j.input):j.compute(get);
             if(!Number.isFinite(v)) throw Error(j.name+" · 超出公式定义域");
             busy.delete(j);values.set(j,v);return v;
         }
         joints.forEach(get);
         return values;
     }
-    const initial=solve();
+    const initial=reader();
     for(const [j,v] of initial) {
         if(j.value!=null && !joints.some(item=>item.edited) && Math.abs(v-j.value)>1e-5*Math.max(1,Math.abs(v)))
             throw Error(j.name+" · 公式初值与 PS 不一致");
         j.start=j.now=v;
     }
-    // Transform each reference axis by all upstream rotations and translations.
-    // Each frame stores the images of the three basis vectors and the origin.
-    const identity=[[1,0,0],[0,1,0],[0,0,1],[0,0,0]];
+    // Rigid transforms carry zero-pose coordinates to the sampled pose.
     const plus=(a,b)=>a.map((v,i)=>v+b[i]);
     const diff=(a,b)=>a.map((v,i)=>v-b[i]);
     const mul=(a,k)=>a.map(v=>v*k);
-    function mapPoint(m,p) {
-        return m[3].map((v,i)=>v+p[0]*m[0][i]+p[1]*m[1][i]+p[2]*m[2][i]);
+    const unit=v=>{const L=Math.hypot(...v);return L>0?mul(v,1/L):v;};
+    const ID={R:[[1,0,0],[0,1,0],[0,0,1]],t:[0,0,0]};
+    const transpose=R=>R[0].map((_,i)=>R.map(r=>r[i]));
+    const along=(R,p)=>R.map(row=>row[0]*p[0]+row[1]*p[1]+row[2]*p[2]);
+    function compose(A,B) {
+        const R=A.R.map((row,i)=>[0,1,2].map(j=>row[0]*B.R[0][j]+row[1]*B.R[1][j]+row[2]*B.R[2][j]));
+        return {R,t:plus(along(A.R,B.t),A.t)};
+    }
+    function invert(T) {const R=transpose(T.R);return {R,t:mul(along(R,T.t),-1)};}
+    function tuple(T) {return [[T.R[0][0],T.R[1][0],T.R[2][0]],[T.R[0][1],T.R[1][1],T.R[2][1]],[T.R[0][2],T.R[1][2],T.R[2][2]],T.t];}
+    const apply=(T,p)=>T.R.map((row,i)=>T.t[i]+row[0]*p[0]+row[1]*p[1]+row[2]*p[2]);
+    function axisOf(j) {
+        const a=j.axis, p=a.slice(0,3), q=a.slice(3,6), v=diff(q,p), length=Math.hypot(...v);
+        if(length<1e-9) throw Error(j.name+" · 轴向长度为零");
+        return {p,q,u:mul(v,1/length)};
+    }
+    function motion(j,delta) {
+        const {p,u}=axisOf(j);
+        if(j.type==="Prismatic") return {R:ID.R,t:mul(u,delta)};
+        if(j.type!=="Revolute") {
+            if(delta!==0) throw Error(j.name+" · 不支持此关节类型");
+            return ID;
+        }
+        const [x,y,z]=u,c=Math.cos(delta),s=Math.sin(delta);
+        const R=[[c+x*x*(1-c),x*y*(1-c)-z*s,x*z*(1-c)+y*s],
+            [y*x*(1-c)+z*s,c+y*y*(1-c),y*z*(1-c)-x*s],
+            [z*x*(1-c)-y*s,z*y*(1-c)+x*s,c+z*z*(1-c)]];
+        return {R,t:diff(p,along(R,p))};
+    }
+    function linkFrames(theta) {
+        const frames=new Map();
+        for(const link of links) if(!primary.has(link)) frames.set(link,ID);
+        for(const p of treeOrder) frames.set(p.child,compose(frames.get(p.parent)||ID,motion(p,theta.get(p)-p.start)));
+        return frames;
+    }
+    function closureResidual(override) {
+        const theta=reader(override), frames=linkFrames(theta), residual=[];
+        for(const c of closures) {
+            const alt=compose(frames.get(c.joint.parent)||ID,motion(c.joint,theta.get(c.joint)-c.joint.start));
+            const E=compose(invert(alt),frames.get(c.link));
+            const R=E.R, trace=R[0][0]+R[1][1]+R[2][2];
+            const angle=Math.acos(Math.max(-1,Math.min(1,(trace-1)/2)));
+            if(angle>1e-10) {
+                const s=2*Math.sin(angle)/angle;
+                residual.push(...E.t,(R[2][1]-R[1][2])/s*rotationWeight,(R[0][2]-R[2][0])/s*rotationWeight,(R[1][0]-R[0][1])/s*rotationWeight);
+            } else residual.push(...E.t,0,0,0);
+        }
+        return residual;
+    }
+    function gaussian(A,b) {
+        const n=b.length, M=A.map((row,i)=>[...row,b[i]]);
+        for(let i=0;i<n;i++) {
+            let pivot=i;
+            for(let r=i+1;r<n;r++) if(Math.abs(M[r][i])>Math.abs(M[pivot][i])) pivot=r;
+            if(Math.abs(M[pivot][i])<1e-18) return Array(n).fill(NaN);
+            [M[i],M[pivot]]=[M[pivot],M[i]];
+            const divisor=M[i][i];
+            for(let c=i;c<=n;c++) M[i][c]/=divisor;
+            for(let r=0;r<n;r++) if(r!==i) {
+                const factor=M[r][i];
+                if(factor) for(let c=i;c<=n;c++) M[r][c]-=factor*M[i][c];
+            }
+        }
+        return M.map(row=>row[n]);
+    }
+    const solved=new Map(free.map(j=>[j,j.start??0]));
+    const activeDrives=joints.filter(j=>j.drive&&!free.includes(j));
+    const lastInputs=new Map();
+    // Rotation residuals are scaled by the mechanism radius so they balance
+    // translation residuals in millimetres when solving the normal equations.
+    let rotationWeight=100;
+    {
+        const points=joints.filter(j=>Array.isArray(j.axis)&&j.axis.length===6)
+            .map(j=>j.axis.slice(0,3));
+        if(points.length) {
+            const center=[0,1,2].map(k=>points.reduce((s,p)=>s+p[k],0)/points.length);
+            const rms=Math.sqrt(points.reduce((s,p)=>s+p.reduce((t,v,k)=>t+(v-center[k])*(v-center[k]),0),0)/points.length);
+            if(rms>1e-6) rotationWeight=rms;
+        }
+    }
+    function residualFor(driveValues,uValues) {
+        const override=new Map(driveValues);
+        free.forEach((j,i)=>override.set(j,uValues[i]));
+        return closureResidual(override);
+    }
+    function trial(driveValues,start,limit) {
+        const norm=r=>Math.hypot(...r);
+        let u=start.slice(), r=residualFor(driveValues,u), lambda=1e-4;
+        let cost=r.reduce((s,x)=>s+x*x,0);
+        for(let iteration=0;iteration<limit;iteration++) {
+            if(Math.sqrt(cost)<1e-3) break;
+            const columns=[];
+            for(let k=0;k<u.length;k++) {
+                const probe=u.slice(), h=1e-7;
+                probe[k]+=h;
+                const r2=residualFor(driveValues,probe);
+                columns.push(r2.map((x,i)=>(x-r[i])/h));
+            }
+            const A=Array.from({length:u.length},()=>Array(u.length).fill(0)), gradient=Array(u.length).fill(0);
+            for(let a=0;a<u.length;a++) {
+                for(let b=0;b<u.length;b++) A[a][b]=columns[a].reduce((s,x,i)=>s+x*columns[b][i],0);
+                gradient[a]=-columns[a].reduce((s,x,i)=>s+x*r[i],0);
+            }
+            let accepted=false;
+            for(let attempt=0;attempt<10;attempt++) {
+                const M=A.map((row,a)=>row.map((x,b)=>x+(a===b?lambda*Math.max(A[a][a],1):0)));
+                const step=gaussian(M,gradient);
+                if(!step.every(Number.isFinite)) { lambda*=10; continue; }
+                const v=u.map((x,i)=>x+step[i]), r2=residualFor(driveValues,v);
+                const next=r2.reduce((s,x)=>s+x*x,0);
+                if(next<cost) {
+                    const stepSize=Math.hypot(...step);
+                    u=v; r=r2; cost=next; lambda=Math.max(lambda/3,1e-12);
+                    accepted=true;
+                    if(stepSize<1e-9) return {u,error:Math.sqrt(cost)};
+                    break;
+                }
+                lambda*=4;
+            }
+            if(!accepted) break;
+        }
+        return {u,error:norm(r)};
+    }
+    function solveClosures() {
+        if(!closures.length || !free.length || !joints.every(j=>axisOK(j))) return;
+        const target=new Map(activeDrives.map(j=>[j,j.input]));
+        if(!lastInputs.size) for(const [j,v] of target) lastInputs.set(j,v);
+        let result=trial(target,free.map(j=>solved.get(j)),40);
+        if(result.error>5e-3) {
+            // Large drive steps: continue from the previous drive values in small increments.
+            const stepped=new Map();
+            let maxDelta=0;
+            for(const j of activeDrives) {
+                const from=lastInputs.get(j)??j.input;
+                let to=target.get(j);
+                if(j.type==="Revolute") to=from+((to-from+Math.PI)%(2*Math.PI)+2*Math.PI)%(2*Math.PI)-Math.PI;
+                stepped.set(j,to);
+                maxDelta=Math.max(maxDelta,Math.abs(to-from));
+            }
+            const steps=Math.min(120,Math.max(1,Math.ceil(maxDelta/0.25)));
+            let u=free.map(j=>solved.get(j)), ok=true;
+            for(let k=1;k<=steps;k++) {
+                const values=new Map();
+                for(const j of activeDrives) {
+                    const from=lastInputs.get(j)??j.input, to=stepped.get(j);
+                    values.set(j,from+(to-from)*k/steps);
+                }
+                const step=trial(values,u,25);
+                if(step.error>5e-3) { ok=false; break; }
+                u=step.u;
+            }
+            if(ok) {
+                const final=trial(target,u,40);
+                if(final.error<result.error) result=final;
+            }
+        }
+        if(result.error>1e-2) throw Error("闭环求解未收敛（残差 "+Number(result.error.toPrecision(3))+"）");
+        free.forEach((j,i)=>{
+            let value=result.u[i];
+            if(j.type==="Revolute") value+=2*Math.PI*Math.round((solved.get(j)-value)/(2*Math.PI));
+            solved.set(j,value); j.input=value;
+        });
+        for(const [j,v] of target) lastInputs.set(j,v);
     }
     function update() {
-        const values=solve();
-        for(const j of order) {
-            const delta=values.get(j)-j.start;
-            const m=before(j)[0]?.frame || identity;
-            if(!axisOK(j)) {
-                j.frame=m;continue;
-            }
-            const a=mapPoint(m,j.axis), b=mapPoint(m,j.axis.slice(3)), vector=diff(b,a);
-            const length=Math.hypot(...vector);
-            if(length<1e-9) throw Error(j.name+" · 轴向长度为零");
-            const u=mul(vector,1/length);
+        solveClosures();
+        const theta=reader();
+        const frames=joints.every(j=>axisOK(j))?linkFrames(theta):null;
+        for(const j of joints) {
+            const m=frames?(frames.get(j.parent)||ID):ID;
+            const delta=theta.get(j)-j.start;
+            if(!axisOK(j)) { j.frame=tuple(m); continue; }
+            const {p,q}=axisOf(j), a=apply(m,p), b=apply(m,q);
             j.anchor=a;
             if(j.type==="Prismatic") {
-                const shift=mul(u,delta);
-                j.frame=[m[0],m[1],m[2],plus(m[3],shift)];
+                const shift=mul(unit(diff(b,a)),delta);
+                j.frame=tuple(compose(m,motion(j,delta)));
                 j.moved=[...plus(a,shift),...plus(b,shift)];
             } else {
                 if(j.type!=="Revolute" && delta!==0) throw Error(j.name+" · 不支持此关节类型");
-                const [x,y,z]=u,c=Math.cos(delta),s=Math.sin(delta);
-                function rotate(v) {
-                    const [p,q,r]=v, cross=[y*r-z*q,z*p-x*r,x*q-y*p];
-                    return plus(plus(mul(v,c),mul(cross,s)),mul(u,(x*p+y*q+z*r)*(1-c)));
-                }
-                j.frame=[rotate(m[0]),rotate(m[1]),rotate(m[2]),plus(a,rotate(diff(m[3],a)))];
+                j.frame=tuple(compose(m,motion(j,delta)));
                 j.moved=[...a,...b];
             }
         }
-        for(const [j,v] of values) j.now=v;
+        for(const [j,v] of theta) j.now=v;
     }
     update();
     return update;
@@ -354,3 +530,4 @@ function verifyPlan(plan) {
 }
 return {convert,remap,solve,signature,changes,stage,verifyPlan};
 })();
+if (typeof module !== "undefined" && module.exports) module.exports = DeviceSketch;

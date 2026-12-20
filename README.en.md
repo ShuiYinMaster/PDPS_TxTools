@@ -62,6 +62,9 @@ The linked module guides contain an English summary followed by detailed Chinese
 | [ThemeTuner](ThemeTuner/README.md) | Shared UI-theme customization |
 | [WeldAnnotator](WeldAnnotator/README.md) | Weld-point screenshots and Excel annotation |
 | [WeldGunDefiner](WeldGunDefiner/README.md) | X-type weld-gun kinematics wizard |
+| [TxRender](TxRender/README.md) | Inspect moving meshes, clearance and weld effects in a dockable view and export illustrated contact reports |
+| [PostHub](PostHub/README.md) | Browse machine kits and insert robot packages into the active PS study |
+| [Offline linkage workbench](Linkage%20kinematics/README.md) | Build and solve linkages in a standalone HTML file |
 | [LinkageKinematics](LinkageKinematics/README.md) | Sketch planar linkages, bind PS geometry and zero positions, and generate native joints and dependencies |
 | [WeldPointMatrix](WeldPointMatrix/README.md) | Multi-operation weld-point matrix |
 | [WeldPointImporter](WeldPointImporter/README.md) | CATIA and file extraction, point preview, duplicate screening, and world-coordinate weld creation |

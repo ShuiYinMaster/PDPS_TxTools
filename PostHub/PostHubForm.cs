@@ -1,10 +1,13 @@
 using System;
+using System.Diagnostics;
 using System.Drawing;
 using System.IO;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
+using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
 using Tecnomatix.Engineering;
 using Tecnomatix.Engineering.Ui;
 using TxTools.Agent.Core;
@@ -12,55 +15,27 @@ using TxTools.Common;
 
 namespace TxTools.PostHub
 {
-    /// <summary>
-    /// 内置 WebView2 浏览器打开 Siemens PostHub 机器人库，下载完成后自动解压并插入当前工程。
-    /// 页面下载时会校验宿主是否为 Process Simulate：通过 env=TX 与 sessionStorage 令牌握手。
-    /// </summary>
+    // 浏览器界面和外部站点分属两个顶层 WebView。只有本地 HTML 可以发送导航命令。
     internal sealed class PostHubForm : TxForm
     {
         private static readonly Size DesignSize = new Size(1280, 820);
         private static readonly Size DesignMinimumSize = new Size(920, 600);
-
         private static PostHubForm _instance;
+        private static CoreWebView2Environment _sharedEnvironment;
+        private const string BrowserArguments =
+            "--disable-background-networking --disable-component-update --disable-domain-reliability "
+            + "--disable-sync --no-first-run --disable-features=msEdgeFRE,msEdgeTranslate,msWebOOUI,msPdfOOUI";
 
-        private readonly WebView2 _web = new WebView2 { Dock = DockStyle.Fill, Visible = false };
-        private readonly Label _loading = new Label
-        {
-            Dock = DockStyle.Fill,
-            TextAlign = ContentAlignment.MiddleCenter,
-            BackColor = Color.White,
-            ForeColor = Color.FromArgb(90, 90, 90),
-            Text = "正在加载 PostHub 机器人库…"
-        };
-        private readonly Label _status = new Label
-        {
-            Dock = DockStyle.Fill,
-            AutoSize = false,
-            Height = 20,
-            TextAlign = ContentAlignment.MiddleLeft,
-            ForeColor = FormUiKit.Theme.TextDim,
-            BackColor = Color.Transparent,
-            AutoEllipsis = true,
-            Text = "就绪"
-        };
-        private readonly Label _hint = new Label
-        {
-            AutoSize = true,
-            Anchor = AnchorStyles.Right,
-            Text = "下载完成后自动解压并插入当前工程",
-            ForeColor = FormUiKit.Theme.TextFaint,
-            BackColor = Color.Transparent
-        };
-
-        private readonly Button _back;
-        private readonly Button _forward;
-        private readonly Button _reload;
-        private readonly Button _home;
-
+        private readonly WebView2 _toolbar = new WebView2 { Dock = DockStyle.Top, Height = 54 };
+        private readonly WebView2 _web = new WebView2 { Dock = DockStyle.Fill };
         private CoreWebView2 _core;
         private bool _scaled;
-        private bool _working;
+        private int _modelDownloads;
+        private readonly System.Threading.SemaphoreSlim _insertLock = new System.Threading.SemaphoreSlim(1);
+        private string _lastRoute = PostHubProtocol.DefaultRoute;
         private long _lastTokenTicks;
+        private readonly Stopwatch _transfer = new Stopwatch();
+        private readonly Timer _saveTimeout = new Timer { Interval = 30000 };
 
         internal static void Open()
         {
@@ -75,25 +50,19 @@ namespace TxTools.PostHub
 
         private PostHubForm()
         {
-            FormUiKit.InitStandardForm(this, "PostHub 机器人库", DesignSize, DesignMinimumSize);
+            FormUiKit.InitStandardForm(this, "PostHub 浏览器", DesignSize, DesignMinimumSize);
             try { SemiModal = false; } catch { }
-
-            _back = FormUiKit.MkFuncButton("后退", FormUiKit.Theme.BtnSecondary);
-            _forward = FormUiKit.MkFuncButton("前进", FormUiKit.Theme.BtnSecondary);
-            _reload = FormUiKit.MkFuncButton("刷新", FormUiKit.Theme.BtnSecondary);
-            _home = FormUiKit.MkFuncButton("机器人库", FormUiKit.Theme.BtnPrimary);
-            _back.Enabled = false;
-            _forward.Enabled = false;
-
-            _back.Click += delegate { if (_core != null && _core.CanGoBack) _core.GoBack(); };
-            _forward.Click += delegate { if (_core != null && _core.CanGoForward) _core.GoForward(); };
-            _reload.Click += delegate { if (_core != null) _core.Reload(); };
-            _home.Click += delegate { if (_core != null) _core.Navigate(PostHubProtocol.RobotsEntryUrl); };
-
-            BuildLayout();
-
+            Controls.Add(_web);
+            Controls.Add(_toolbar);
+            _saveTimeout.Tick += delegate
+            {
+                _saveTimeout.Stop();
+                Notice("error", "未收到模型文件", "网页未启动保存，请检查页面提示后重试。", reload: true);
+            };
+            FormClosing += OnFormClosing;
             FormClosed += delegate
             {
+                _saveTimeout.Dispose();
                 if (ReferenceEquals(_instance, this)) _instance = null;
                 _core = null;
             };
@@ -106,69 +75,29 @@ namespace TxTools.PostHub
             try { SemiModal = false; } catch { }
         }
 
-        private void BuildLayout()
+        private void OnFormClosing(object sender, FormClosingEventArgs e)
         {
-            var root = new TableLayoutPanel
-            {
-                Dock = DockStyle.Fill,
-                ColumnCount = 1,
-                RowCount = 3,
-                Margin = Padding.Empty,
-                Padding = Padding.Empty,
-                BackColor = FormUiKit.WinBg
-            };
-            root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
-            root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            root.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
-            root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            if (e.CloseReason != CloseReason.UserClosing) return;
+            e.Cancel = true;
+            Hide();
+        }
 
-            var toolbar = new FlowLayoutPanel
-            {
-                Dock = DockStyle.Fill,
-                AutoSize = true,
-                AutoSizeMode = AutoSizeMode.GrowAndShrink,
-                WrapContents = false,
-                FlowDirection = FlowDirection.LeftToRight,
-                Margin = Padding.Empty,
-                Padding = new Padding(6, 4, 6, 2),
-                BackColor = FormUiKit.WinBg
-            };
-            toolbar.Controls.Add(_back);
-            toolbar.Controls.Add(_forward);
-            toolbar.Controls.Add(_reload);
-            toolbar.Controls.Add(_home);
-            root.Controls.Add(toolbar, 0, 0);
+        private static async Task<CoreWebView2Environment> GetEnvironmentAsync(string cache)
+        {
+            if (_sharedEnvironment != null) return _sharedEnvironment;
+            var options = new CoreWebView2EnvironmentOptions(BrowserArguments, null, null, false, null);
+            CoreWebView2Environment environment = await CoreWebView2Environment.CreateAsync(null, cache, options);
+            _sharedEnvironment = environment;
+            return environment;
+        }
 
-            var webHost = new Panel
+        private static string ReadResource(string name)
+        {
+            using (var stream = typeof(PostHubForm).Assembly.GetManifestResourceStream("TxTools.PostHub." + name))
             {
-                Dock = DockStyle.Fill,
-                Margin = Padding.Empty,
-                Padding = Padding.Empty,
-                BackColor = Color.White
-            };
-            webHost.Controls.Add(_web);
-            webHost.Controls.Add(_loading);
-            _loading.BringToFront();
-            root.Controls.Add(webHost, 0, 1);
-
-            var statusBar = new TableLayoutPanel
-            {
-                Dock = DockStyle.Fill,
-                ColumnCount = 2,
-                RowCount = 1,
-                AutoSize = true,
-                AutoSizeMode = AutoSizeMode.GrowAndShrink,
-                Margin = Padding.Empty,
-                Padding = new Padding(8, 2, 8, 4),
-                BackColor = FormUiKit.WinBg
-            };
-            statusBar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
-            statusBar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-            statusBar.Controls.Add(_status, 0, 0);
-            statusBar.Controls.Add(_hint, 1, 0);
-            root.Controls.Add(statusBar, 0, 2);
-
-            Controls.Add(root);
+                if (stream == null) throw new FileNotFoundException("未找到浏览器资源 " + name);
+                using (var reader = new StreamReader(stream)) return reader.ReadToEnd();
+            }
         }
 
         protected override async void OnLoad(EventArgs e)
@@ -177,132 +106,166 @@ namespace TxTools.PostHub
             FormUiKit.ApplyDpiScaling(this, ref _scaled, DesignSize);
             try
             {
-                string cache = Path.Combine(
-                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                string cache = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                     "TxTools", "WebView2", "PostHub");
                 Directory.CreateDirectory(cache);
-
-                CoreWebView2Environment environment = await CoreWebView2Environment.CreateAsync(null, cache);
+                var environment = await GetEnvironmentAsync(cache);
+                if (IsDisposed || Disposing) return;
+                await Task.WhenAll(_toolbar.EnsureCoreWebView2Async(environment), _web.EnsureCoreWebView2Async(environment));
                 if (IsDisposed || Disposing) return;
 
-                await _web.EnsureCoreWebView2Async(environment);
-                if (IsDisposed || Disposing) return;
+                _toolbar.AllowExternalDrop = _web.AllowExternalDrop = false;
+                var ui = _toolbar.CoreWebView2;
+                ui.Settings.AreDefaultContextMenusEnabled = false;
+                ui.Settings.AreBrowserAcceleratorKeysEnabled = false;
+                ui.Settings.IsZoomControlEnabled = false;
+                ui.Settings.IsStatusBarEnabled = false;
+                // NavigateToString 的首个导航 URI 是 data:，加载后的消息来源才是 about:blank。
+                bool initialPage = true;
+                ui.NavigationStarting += (s, args) =>
+                {
+                    args.Cancel = !initialPage;
+                    initialPage = false;
+                };
+                ui.NewWindowRequested += (s, args) => args.Handled = true;
+                ui.WebMessageReceived += OnToolbarMessage;
 
-                _web.AllowExternalDrop = false;
                 _core = _web.CoreWebView2;
-                _core.Settings.AreDevToolsEnabled = true;
-                _core.Settings.AreDefaultContextMenusEnabled = true;
                 _core.Settings.IsStatusBarEnabled = false;
-                _core.Settings.IsZoomControlEnabled = true;
-
-                _core.NewWindowRequested += OnNewWindowRequested;
+                _core.SourceChanged += delegate { RememberRoute(CurrentUri); UpdateNavigation(); };
+                _core.HistoryChanged += delegate { UpdateNavigation(); };
+                _core.NavigationStarting += delegate(object s, CoreWebView2NavigationStartingEventArgs args)
+                {
+                    if (Uri.TryCreate(args.Uri, UriKind.Absolute, out Uri uri)) RememberRoute(uri);
+                };
                 _core.NavigationCompleted += OnNavigationCompleted;
+                _core.NewWindowRequested += delegate(object s, CoreWebView2NewWindowRequestedEventArgs args)
+                {
+                    args.Handled = true;
+                    NavigateTo(args.Uri);
+                };
                 _core.DownloadStarting += OnDownloadStarting;
                 _core.WebMessageReceived += OnWebMessageReceived;
-                _core.HistoryChanged += OnHistoryChanged;
-
-                _core.Navigate(PostHubProtocol.RobotsUrl);
+                await _core.AddScriptToExecuteOnDocumentCreatedAsync(ReadResource("DownloadObserver.js"));
+                if (IsDisposed || Disposing) return;
+                ui.NavigateToString(ReadResource("Browser.html"));
             }
             catch (Exception ex)
             {
-                if (IsDisposed || Disposing) return;
-                _loading.Visible = true;
-                _loading.BringToFront();
-                _loading.Text = "无法启动 WebView2：" + ex.Message;
-                SetStatus("WebView2 启动失败", 2);
+                if (!IsDisposed && !Disposing)
+                    MessageBox.Show(this, "无法启动浏览器：" + ex.Message, Text, MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
         }
 
-        private void OnNewWindowRequested(object sender, CoreWebView2NewWindowRequestedEventArgs e)
+        private Uri CurrentUri => Uri.TryCreate(_core?.Source, UriKind.Absolute, out Uri uri) ? uri : null;
+
+        private void OnToolbarMessage(object sender, CoreWebView2WebMessageReceivedEventArgs e)
         {
-            CoreWebView2Deferral deferral = e.GetDeferral();
-            try
+            if (_core == null || e.Source != "about:blank") return;
+            string command = e.TryGetWebMessageAsString();
+            switch (command)
             {
-                e.Handled = true;
-                if (_core != null && !string.IsNullOrWhiteSpace(e.Uri))
-                    _core.Navigate(e.Uri);
+                case "ready":
+                    if (string.IsNullOrEmpty(_core.Source) || _core.Source == "about:blank")
+                        NavigateTo(PostHubProtocol.HomeUrl);
+                    UpdateNavigation();
+                    break;
+                case "back": if (_core.CanGoBack) _core.GoBack(); break;
+                case "forward": if (_core.CanGoForward) _core.GoForward(); break;
+                case "reload": _core.Reload(); break;
+                case "home": NavigateTo(PostHubProtocol.HomeUrl); break;
+                case "robots": NavigateTo(PostHubProtocol.RobotsUrl); break;
+                default:
+                    if (command.StartsWith("go:", StringComparison.Ordinal))
+                        NavigateTo(NormalizeAddress(command.Substring(3)));
+                    else if (command.StartsWith("height:", StringComparison.Ordinal)
+                        && int.TryParse(command.Substring(7), out int height))
+                        _toolbar.Height = Math.Max(40, Math.Min(ClientSize.Height / 2, height));
+                    break;
             }
-            finally
+        }
+
+        private void UpdateNavigation()
+        {
+            if (_core == null || IsDisposed) return;
+            _toolbar.CoreWebView2.PostWebMessageAsJson(JsonConvert.SerializeObject(new
             {
-                deferral.Complete();
+                kind = "navigation", url = _core.Source, back = _core.CanGoBack, forward = _core.CanGoForward
+            }));
+        }
+
+        private void Notice(string kind, string title, string detail, int? percent = null, bool reload = false)
+        {
+            if (_core == null || IsDisposed || Disposing) return;
+            _toolbar.CoreWebView2.PostWebMessageAsJson(JsonConvert.SerializeObject(
+                new { kind, title, detail, percent, reload }));
+        }
+
+        private string NormalizeAddress(string text)
+        {
+            string input = (text ?? string.Empty).Trim();
+            if (input.Length == 0) return null;
+
+            Uri uri;
+            if (Uri.TryCreate(input, UriKind.Absolute, out uri)
+                && (uri.Scheme.Equals(Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase)
+                    || uri.Scheme.Equals(Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)))
+                return NormalizePostHubRoot(uri);
+
+            if (input.IndexOf(' ') < 0 && input.IndexOf('.') > 0
+                && Uri.TryCreate("https://" + input, UriKind.Absolute, out uri))
+                return NormalizePostHubRoot(uri);
+
+            return "https://www.bing.com/search?q=" + Uri.EscapeDataString(input);
+        }
+
+        private string NormalizePostHubRoot(Uri uri)
+        {
+            if (PostHubProtocol.IsPostHubHost(uri) && uri.Query.Length == 0 && uri.Fragment.Length == 0)
+            {
+                string path = uri.AbsolutePath;
+                if (path == "/" || path.Equals("/index.html", StringComparison.OrdinalIgnoreCase))
+                {
+                    _lastRoute = PostHubProtocol.DefaultRoute;
+                    return PostHubProtocol.HomeUrl;
+                }
             }
+            return uri.AbsoluteUri;
+        }
+
+        private void NavigateTo(string url)
+        {
+            if (!Uri.TryCreate(url, UriKind.Absolute, out Uri uri)
+                || (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps)) return;
+            RememberRoute(uri);
+            try { _core.Navigate(url); }
+            catch (Exception ex) { Notice("error", "无法打开网址", ex.Message); }
+        }
+
+        private void RememberRoute(Uri uri)
+        {
+            if (PostHubProtocol.IsPostHubHost(uri) && PostHubProtocol.HasRoute(uri))
+                _lastRoute = uri.Fragment;
         }
 
         private void OnNavigationCompleted(object sender, CoreWebView2NavigationCompletedEventArgs e)
         {
-            if (IsDisposed) return;
-            if (e.IsSuccess)
+            if (_core == null || IsDisposed) return;
+            if (!e.IsSuccess)
             {
-                _loading.Visible = false;
-                _web.Visible = true;
-                InjectTokens();
-                UpdateHistoryButtons();
-                RecoverRobotsRoute();
-                if (!_working) SetStatus("就绪", 0);
-            }
-            else
-            {
-                if (!_web.Visible)
-                {
-                    _loading.Visible = true;
-                    _loading.BringToFront();
-                    _loading.Text = "页面加载失败：" + e.WebErrorStatus;
-                }
-                SetStatus("页面加载失败：" + e.WebErrorStatus, 2);
-            }
-        }
-
-        private void OnHistoryChanged(object sender, object e)
-        {
-            RunOnUi(UpdateHistoryButtons);
-        }
-
-        /// <summary>
-        /// Siemens SSO 回跳地址只有站点根路径，原始 #/robots 片段会丢失，页面会停在空白壳。
-        /// 检测到回到 PostHub 的根路径或 index.html 且没有机器人路由时，补跳到带路由的入口。
-        /// </summary>
-        private void RecoverRobotsRoute()
-        {
-            if (_core == null) return;
-            string current;
-            try { current = _core.Source; }
-            catch { return; }
-            Uri uri;
-            if (!Uri.TryCreate(current, UriKind.Absolute, out uri)) return;
-            if (!string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)) return;
-            if (!string.Equals(uri.Host, "posthub.sws.siemens.com", StringComparison.OrdinalIgnoreCase)) return;
-
-            string path = uri.AbsolutePath;
-            bool appShell = path == "/" || path.Equals("/index.html", StringComparison.OrdinalIgnoreCase);
-            if (!appShell) return;
-            if (uri.Fragment.StartsWith("#/robots", StringComparison.OrdinalIgnoreCase)) return;
-
-            RunOnUi(delegate
-            {
-                if (IsDisposed || _core == null) return;
-                try { _core.Navigate(PostHubProtocol.RobotsEntryUrl); }
-                catch { }
-            });
-        }
-
-        private void UpdateHistoryButtons()
-        {
-            if (_core == null)
-            {
-                _back.Enabled = false;
-                _forward.Enabled = false;
+                if (e.WebErrorStatus != CoreWebView2WebErrorStatus.OperationCanceled && _modelDownloads == 0)
+                    Notice("error", "页面加载失败", e.WebErrorStatus.ToString(), reload: true);
                 return;
             }
-            try
-            {
-                _back.Enabled = _core.CanGoBack;
-                _forward.Enabled = _core.CanGoForward;
-            }
-            catch
-            {
-                _back.Enabled = false;
-                _forward.Enabled = false;
-            }
+            UpdateNavigation();
+            Uri uri = CurrentUri;
+            if (!PostHubProtocol.IsPostHubHost(uri)) return;
+            InjectTokens();
+
+            // 允许预登录和带回调参数的 SSO 导航完成。只为没有路由的空入口恢复书签。
+            if (uri.Query.Length == 0 && uri.Fragment.Length == 0
+                && (uri.AbsolutePath == "/" || uri.AbsolutePath == "/index.html"))
+                NavigateTo(PostHubProtocol.EntryUrl(_lastRoute));
         }
 
         private void OnActivated(object sender, EventArgs e)
@@ -314,7 +277,7 @@ namespace TxTools.PostHub
 
         private void InjectTokens()
         {
-            if (_core == null) return;
+            if (_core == null || !PostHubProtocol.IsPostHubHost(CurrentUri)) return;
             try
             {
                 DateTime now = DateTime.UtcNow;
@@ -328,182 +291,191 @@ namespace TxTools.PostHub
 
         private void OnWebMessageReceived(object sender, CoreWebView2WebMessageReceivedEventArgs e)
         {
-            try
+            if (_core == null || !Uri.TryCreate(e.Source, UriKind.Absolute, out Uri source)
+                || !PostHubProtocol.IsPostHubHost(source) || !PostHubProtocol.IsPostHubHost(CurrentUri)) return;
+            JToken message;
+            try { message = JToken.Parse(e.WebMessageAsJson); }
+            catch (JsonException) { return; }
+            if (message.Type == JTokenType.String)
             {
-                string text = e.TryGetWebMessageAsString();
-                if (!string.IsNullOrEmpty(text)
-                    && text.IndexOf("handoffId", StringComparison.OrdinalIgnoreCase) >= 0
-                    && _core != null)
-                {
-                    // 没有 SSO handoffId；回复空对象让页面立即转入正常登录流程，不必等 5 秒超时。
+                if (message.ToString().IndexOf("handoffId", StringComparison.OrdinalIgnoreCase) >= 0)
                     _core.PostWebMessageAsJson("{}");
-                }
-            }
-            catch
-            {
-            }
-        }
-
-        private void OnDownloadStarting(object sender, CoreWebView2DownloadStartingEventArgs e)
-        {
-            CoreWebView2Deferral deferral = e.GetDeferral();
-            try
-            {
-                e.Handled = true;
-                string suggested = null;
-                try { suggested = Path.GetFileName(e.ResultFilePath); } catch { }
-                if (string.IsNullOrWhiteSpace(suggested))
-                    suggested = "posthub-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + ".zip";
-
-                string sessionDir = TxToolsTemp.SessionDirectory("PostHub", "download");
-                string targetPath = Path.Combine(sessionDir, suggested);
-                e.ResultFilePath = targetPath;
-
-                CoreWebView2DownloadOperation operation = e.DownloadOperation;
-                if (operation == null)
-                {
-                    _working = false;
-                    SetStatus("下载失败：无法取得下载任务", 2);
-                    return;
-                }
-
-                _working = true;
-                SetStatus("正在下载：" + suggested, 0);
-
-                EventHandler<object> changed = null;
-                changed = delegate(object s, object args)
-                {
-                    CoreWebView2DownloadOperation download = s as CoreWebView2DownloadOperation;
-                    if (download == null) return;
-                    if (download.State == CoreWebView2DownloadState.Completed)
-                    {
-                        download.StateChanged -= changed;
-                        string path = download.ResultFilePath;
-                        if (string.IsNullOrWhiteSpace(path)) path = targetPath;
-                        RunOnUi(delegate { StartInsert(path, sessionDir); });
-                    }
-                    else if (download.State == CoreWebView2DownloadState.Interrupted)
-                    {
-                        download.StateChanged -= changed;
-                        string reason = string.Empty;
-                        try { reason = download.InterruptReason.ToString(); } catch { }
-                        RunOnUi(delegate { OnDownloadInterrupted(sessionDir, reason); });
-                    }
-                };
-                operation.StateChanged += changed;
-            }
-            catch (Exception ex)
-            {
-                _working = false;
-                SetStatus("下载失败：" + ex.Message, 2);
-            }
-            finally
-            {
-                deferral.Complete();
-            }
-        }
-
-        private void OnDownloadInterrupted(string sessionDir, string reason)
-        {
-            _working = false;
-            SetStatus("下载失败：" + reason, 2);
-            TryDelete(sessionDir);
-            if (!IsDisposed)
-                MessageBox.Show(this, "模型下载未完成：" + reason, "PostHub 机器人库",
-                    MessageBoxButtons.OK, MessageBoxIcon.Warning);
-        }
-
-        private void StartInsert(string zipPath, string sessionDir)
-        {
-            if (IsDisposed) return;
-            _working = true;
-            SetStatus("下载完成，正在解压模型包：" + Path.GetFileName(zipPath), 0);
-            Task.Run(delegate
-            {
-                PostHubPackage package = null;
-                Exception error = null;
-                try
-                {
-                    package = PostHubPackages.Extract(zipPath);
-                }
-                catch (Exception ex)
-                {
-                    error = ex;
-                }
-                RunOnUi(delegate { FinishInsert(package, error, zipPath, sessionDir); });
-            });
-        }
-
-        private void FinishInsert(PostHubPackage package, Exception extractionError, string zipPath, string sessionDir)
-        {
-            if (IsDisposed) return;
-            try
-            {
-                if (extractionError != null) throw extractionError;
-                if (package == null) throw new InvalidOperationException("模型包解压失败。");
-
-                SetStatus("正在插入机器人：" + package.DisplayName, 0);
-                string warning;
-                ITxObject component = PostHubInserter.Insert(package, out warning);
-                string name = package.DisplayName;
-                try
-                {
-                    if (component != null && !string.IsNullOrWhiteSpace(component.Name))
-                        name = component.Name;
-                }
-                catch
-                {
-                }
-
-                string message = "已插入机器人：" + name;
-                if (!string.IsNullOrWhiteSpace(warning))
-                    message += "（" + warning.Replace("\r", " ").Replace("\n", " ").Trim() + "）";
-                SetStatus(message, 1);
-                TryDelete(sessionDir);
-            }
-            catch (Exception ex)
-            {
-                _working = false;
-                SetStatus("插入失败：" + ex.Message, 2);
-                if (!IsDisposed)
-                {
-                    string detail = ex.Message;
-                    try { detail += "\n\n模型包已保留：" + zipPath; } catch { }
-                    MessageBox.Show(this, detail, "PostHub 机器人库",
-                        MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                }
-            }
-            finally
-            {
-                _working = false;
-            }
-        }
-
-        private void RunOnUi(Action action)
-        {
-            if (IsDisposed || Disposing) return;
-            try
-            {
-                if (InvokeRequired) BeginInvoke(action);
-                else action();
-            }
-            catch
-            {
-            }
-        }
-
-        private void SetStatus(string text, int state)
-        {
-            if (IsDisposed) return;
-            if (InvokeRequired)
-            {
-                RunOnUi(delegate { SetStatus(text, state); });
                 return;
             }
-            _status.Text = text ?? string.Empty;
-            if (state == 1) _status.ForeColor = FormUiKit.Theme.StatusOk;
-            else if (state == 2) _status.ForeColor = FormUiKit.Theme.StatusErr;
-            else _status.ForeColor = FormUiKit.Theme.TextDim;
+            if (_modelDownloads > 0 || !PostHubProtocol.IsRobotLibrary(CurrentUri)
+                || !(message is JObject data) || data["kind"]?.ToString() != "robotDownload") return;
+            switch (data["state"]?.ToString())
+            {
+                case "start":
+                    _saveTimeout.Stop();
+                    _transfer.Restart();
+                    Notice("busy", "正在下载机器人模型", "等待服务器响应…");
+                    break;
+                case "progress":
+                    long.TryParse(data["loaded"]?.ToString(), out long loaded);
+                    long.TryParse(data["total"]?.ToString(), out long total);
+                    ShowProgress("正在下载机器人模型", loaded, total, _transfer);
+                    break;
+                case "received":
+                    Notice("busy", "已接收模型数据", "等待网页保存压缩包…");
+                    _saveTimeout.Start();
+                    break;
+                case "failed":
+                    _saveTimeout.Stop();
+                    string status = data["status"]?.ToString();
+                    string detail = status == "401" ? "请刷新页面并重新登录。"
+                        : status == "403" ? "服务器拒绝访问，请确认账号有下载权限。"
+                        : status == "0" ? "网络中断或请求被取消。"
+                        : "服务器返回 HTTP " + status + "。";
+                    Notice("error", "模型下载失败", detail, reload: true);
+                    break;
+                case "nonFile":
+                    _saveTimeout.Stop();
+                    Notice("error", "未收到模型压缩包", "服务器返回了网页或错误信息，请检查登录状态及下载权限。", reload: true);
+                    break;
+            }
+        }
+
+        // 保留网页的原始请求和浏览器登录会话。只在浏览器准备保存文件时指定临时目录。
+        private void OnDownloadStarting(object sender, CoreWebView2DownloadStartingEventArgs e)
+        {
+            var download = e.DownloadOperation;
+            if (download == null) return;
+            string name = Path.GetFileName(e.ResultFilePath);
+            if (string.IsNullOrWhiteSpace(name)) name = "下载文件";
+            bool model = PostHubProtocol.IsModelDownload(CurrentUri, download.Uri, name);
+            if (_modelDownloads > 0 && !model) return;
+
+            string directory = null;
+            var watch = Stopwatch.StartNew();
+            try
+            {
+                if (model)
+                {
+                    _modelDownloads++;
+                    _saveTimeout.Stop();
+                    directory = TxToolsTemp.SessionDirectory("PostHub", "download");
+                    e.ResultFilePath = Path.Combine(directory, "model.zip");
+                    e.Handled = true;
+                }
+
+                bool finished = false;
+                void Progress(object s, object args)
+                {
+                    if (finished || (_modelDownloads > 0 && !model)) return;
+                    ulong size = download.TotalBytesToReceive ?? 0;
+                    ShowProgress((model ? "正在保存 " : "正在下载 ") + name, download.BytesReceived,
+                        (long)Math.Min(size, (ulong)long.MaxValue), watch);
+                }
+
+                void StateChanged(object s, object args)
+                {
+                    if (finished || download.State == CoreWebView2DownloadState.InProgress) return;
+                    finished = true;
+                    download.BytesReceivedChanged -= Progress;
+                    download.StateChanged -= StateChanged;
+                    if (!model && _modelDownloads > 0) return;
+                    if (download.State == CoreWebView2DownloadState.Interrupted)
+                    {
+                        if (model)
+                        {
+                            _modelDownloads--;
+                            TryDelete(directory);
+                        }
+                        Notice("error", "下载中断 · " + name, download.InterruptReason.ToString());
+                    }
+                    else if (model)
+                        InsertAsync(Path.Combine(directory, "model.zip"), directory, name);
+                    else
+                        Notice("done", "下载完成 · " + name, download.ResultFilePath);
+                }
+
+                download.BytesReceivedChanged += Progress;
+                download.StateChanged += StateChanged;
+                Progress(null, null);
+                StateChanged(null, null);
+            }
+            catch (Exception ex)
+            {
+                if (model)
+                {
+                    e.Cancel = true;
+                    _modelDownloads--;
+                    TryDelete(directory);
+                }
+                Notice("error", "无法开始下载", ex.Message);
+            }
+        }
+
+        private void ShowProgress(string title, long received, long total, Stopwatch watch)
+        {
+            int? percent = null;
+            string detail = FormatBytes(received);
+            if (total > 0)
+            {
+                percent = (int)Math.Min(100, 100.0 * received / total);
+                detail += " / " + FormatBytes(total) + "  ·  " + percent + "%";
+            }
+            if (watch.ElapsedMilliseconds >= 700)
+                detail += "  ·  " + FormatBytes((long)(received / watch.Elapsed.TotalSeconds)) + "/s";
+            Notice("busy", title, detail, percent);
+        }
+
+        private static string FormatBytes(long bytes)
+        {
+            if (bytes < 0) bytes = 0;
+            string[] units = { "B", "KB", "MB", "GB" };
+            double value = bytes;
+            int unit = 0;
+            while (value >= 1024 && unit < units.Length - 1)
+            {
+                value /= 1024;
+                unit++;
+            }
+            return unit == 0 ? bytes.ToString() + " B" : value.ToString("0.0") + " " + units[unit];
+        }
+
+        private async void InsertAsync(string path, string directory, string name)
+        {
+            // 多个模型可能写入同一个 COJT 目录，按完成顺序逐个解压并插入。
+            await _insertLock.WaitAsync();
+            bool keep = false;
+            try
+            {
+                if (IsDisposed || Disposing) return;
+                Notice("busy", "正在校验并解压", name);
+                var package = await Task.Run(() =>
+                {
+                    PostHubPackages.ValidateDownload(path);
+                    keep = true;
+                    return PostHubPackages.Extract(path);
+                });
+                if (IsDisposed || Disposing) return;
+                Notice("busy", "正在插入机器人", package.DisplayName);
+                ITxObject component = PostHubInserter.Insert(package, out string warning);
+                keep = false;
+                string insertedName = package.DisplayName;
+                try
+                {
+                    if (!string.IsNullOrWhiteSpace(component?.Name)) insertedName = component.Name;
+                }
+                catch { }
+                Notice("done", "已插入机器人", insertedName +
+                    (string.IsNullOrWhiteSpace(warning) ? "" : "（" + warning.Trim() + "）"));
+            }
+            catch (Exception ex)
+            {
+                if (keep)
+                    Notice("error", "插入失败 · " + name, ex.Message + " 模型包已保留在 " + path);
+                else
+                    Notice("error", "模型下载失败 · " + name, ex.Message, reload: true);
+            }
+            finally
+            {
+                _modelDownloads--;
+                _insertLock.Release();
+                if (!keep) TryDelete(directory);
+            }
         }
 
         private static void TryDelete(string directory)

@@ -61,12 +61,13 @@ namespace TxTools.CatiaPartTree.Ps
         private readonly long _generation;
         private readonly string _library, _parentLocation;
         private readonly ITxObject _parent;
-        private readonly bool _newRoot, _fileOnly;
+        private readonly bool _fileOnly;
         // Base destination folder; the CATIA document name is an optional subfolder.
         private readonly string _folder;
         private readonly bool _createDocumentFolder;
         // Optional: mirror the compound-part hierarchy as subfolders for packages.
         private readonly bool _hierarchyFolders;
+        private readonly StructureChange _folderRoot;
         private readonly List<Package> _packages = new List<Package>();
         private readonly Dictionary<string, Package> _bySource = new Dictionary<string, Package>(StringComparer.OrdinalIgnoreCase);
         internal readonly List<StructureChange> Items = new List<StructureChange>();
@@ -108,7 +109,7 @@ namespace TxTools.CatiaPartTree.Ps
             _skipHidden = skipHidden;
             var root = new StructureChange { Container = true };
             Items.Add(root);
-            Add(source.CopyDraft(draft, skipHidden), root, true);
+            Add(source.CopyDraft(draft, skipHidden), root);
         }
 
         private bool _converted;
@@ -117,12 +118,12 @@ namespace TxTools.CatiaPartTree.Ps
         // must not paste a second time when the user clicks the button again.
         private bool _containersPasted;
 
-        internal CatiaImportSession(CatiaImportSource source, StructureNode draft, ITxObject parent, bool newRoot, string rootName, bool includeRoot,
+        internal CatiaImportSession(CatiaImportSource source, StructureNode draft, ITxObject parent,
             string outputDirectory = null, bool createDocumentFolder = true, bool hierarchyFolders = false, bool skipHidden = false)
         {
             if (source == null || draft == null || parent == null || !(parent is ITxCompoundPartCreation))
                 throw new InvalidOperationException("请读取 CATIA，并在当前 PS 工程确认目标容器。");
-            _source = source; _parent = parent; _newRoot = newRoot;
+            _source = source; _parent = parent;
             _skipHidden = skipHidden;
             _document = TxApplication.ActiveDocument; _generation = SceneUndoScope.DocumentGeneration;
             _library = Path.GetFullPath(TxApplication.SystemRootDirectory);
@@ -131,9 +132,13 @@ namespace TxTools.CatiaPartTree.Ps
             _hierarchyFolders = hierarchyFolders;
             OutputDirectory = FinalFolder();
             _parentLocation = parent.Name + "|" + StructureEngine.Id(StructureEngine.Parent(parent));
-            var root = new StructureChange { Node = new StructureNode { Key = "destination", SourceName = newRoot ? StructureEngine.Clean(rootName) : parent.Name, IsContainer = true },
-                Name = newRoot ? StructureEngine.Clean(rootName) : parent.Name, Container = true, Existing = newRoot ? null : parent };
-            Items.Add(root); Add(source.CopyDraft(draft, skipHidden), root, includeRoot);
+            // The invisible root represents the existing PS parent. Its children are the exact preview forest.
+            var copy = source.CopyDraft(draft, skipHidden);
+            var root = new StructureChange { Node = copy, Name = parent.Name, Container = true, Existing = parent };
+            Items.Add(root);
+            Add(copy, root);
+            var top = Items.Where(c => c.Parent == root).Take(2).ToList();
+            _folderRoot = top.Count == 1 && top[0].Container ? top[0] : root;
         }
         private string FinalFolder()
         {
@@ -143,7 +148,7 @@ namespace TxTools.CatiaPartTree.Ps
         {
             if (!_hierarchyFolders) return OutputDirectory;
             var segments = new List<string>();
-            for (var parent = item.Parent; parent != null && !ReferenceEquals(parent, Items[0]); parent = parent.Parent)
+            for (var parent = item.Parent; parent != null && !ReferenceEquals(parent, _folderRoot); parent = parent.Parent)
                 if (parent.Container) segments.Add(CatiaLibraryDestination.FolderSegment(parent.Name));
             if (segments.Count == 0) return OutputDirectory;
             segments.Reverse();
@@ -151,17 +156,17 @@ namespace TxTools.CatiaPartTree.Ps
             foreach (string segment in segments) path = Path.Combine(path, segment);
             return path;
         }
-        private void Add(StructureNode node, StructureChange parent, bool include)
+        private void Add(StructureNode node, StructureChange parent)
         {
             if (!node.Include) return;
             var next = parent;
-            if (!node.IsContainer || (include && !node.SkipLevel))
+            if (!node.IsContainer || !node.SkipLevel)
             {
                 next = new StructureChange { Node = node, Parent = parent, Name = StructureEngine.Clean(node.Label), Container = node.IsContainer };
                 if (!node.IsContainer && !_source.Parts.ContainsKey(node.Key)) throw new IOException("来源零件引用丢失：" + node.SourceName);
                 Items.Add(next);
             }
-            foreach (var child in node.Children) Add(child, next, true);
+            foreach (var child in node.Children) Add(child, next);
         }
         internal void EnsureDocument()
         {
@@ -578,7 +583,7 @@ namespace TxTools.CatiaPartTree.Ps
                                 throw new InvalidOperationException("已创建的复合零件已变化，请重新读取来源。");
                             continue;
                         }
-                        if (item == Items[0] && !_newRoot) item.Result = _parent;
+                        if (item == Items[0]) item.Result = _parent;
                         else
                         {
                             SceneWriteAttempted = attempted = true;
@@ -606,8 +611,6 @@ namespace TxTools.CatiaPartTree.Ps
         private List<StructureChange> PasteRoots()
         {
             var root = Items[0];
-            if (root.Result != null && !ReferenceEquals(root.Result, _parent))
-                return new List<StructureChange> { root };
             return Items.Where(c => c.Parent == root && c.Result != null && !ReferenceEquals(c.Result, _parent)).ToList();
         }
 

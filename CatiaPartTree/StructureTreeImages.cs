@@ -1,5 +1,7 @@
 using System;
 using System.Drawing;
+using System.IO;
+using System.Linq;
 using System.Windows.Forms;
 using Tecnomatix.Engineering.Ui;
 
@@ -13,8 +15,58 @@ namespace TxTools.CatiaPartTree
             var images = new ImageList { ImageSize = new Size(size, size), ColorDepth = ColorDepth.Depth32Bit };
             Add(images, "container", new[] { "PmCompoundPart", "CompoundPart" }, true);
             Add(images, "part", new[] { "PmPartInstance", "PartInstance", "PmPart", "Part", "PartPrototype", "PmPartPrototype" }, false);
+            // Read the installed V5 resources without redistributing Dassault bitmaps.
+            var folder = CatiaIcons();
+            AddSource(images, folder, "product", "I_Product.bmp", true);
+            AddSource(images, folder, "catpart", "I_Part.bmp", false);
             return images;
         }
+        private static string CatiaIcons()
+        {
+            string Find(string install)
+            {
+                if (string.IsNullOrWhiteSpace(install)) return null;
+                string folder = Path.Combine(install.Trim().Trim('"'), @"resources\graphic\icons\small");
+                return File.Exists(Path.Combine(folder, "I_Product.bmp")) ? folder : null;
+            }
+
+            try
+            {
+                string path = Find(Environment.GetEnvironmentVariable("CATInstallPath"));
+                if (path != null) return path;
+                string env = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
+                    @"DassaultSystemes\CATEnv");
+                if (!Directory.Exists(env)) return null;
+                const string prefix = "CATInstallPath=";
+                foreach (string file in Directory.GetFiles(env, "CATIA*.txt").OrderByDescending(File.GetLastWriteTimeUtc))
+                {
+                    var line = File.ReadLines(file, System.Text.Encoding.Default)
+                        .FirstOrDefault(l => l.StartsWith(prefix, StringComparison.OrdinalIgnoreCase));
+                    if (line != null && (path = Find(line.Substring(prefix.Length))) != null) return path;
+                }
+            }
+            catch (Exception) { /* Local CATIA resources are optional. */ }
+            return null;
+        }
+
+        private static void AddSource(ImageList images, string folder, string key, string file, bool compound)
+        {
+            if (folder != null)
+            {
+                try
+                {
+                    using (var image = new Bitmap(Path.Combine(folder, file)))
+                    {
+                        image.MakeTransparent(image.GetPixel(0, 0));
+                        images.Images.Add(key, new Bitmap(image, images.ImageSize));
+                    }
+                    return;
+                }
+                catch (Exception) { /* Missing or unreadable bitmap: draw distinct assembly and part icons. */ }
+            }
+            Add(images, key, Array.Empty<string>(), compound);
+        }
+
         private static void Add(ImageList images, string key, string[] types, bool compound)
         {
             Image native = null;

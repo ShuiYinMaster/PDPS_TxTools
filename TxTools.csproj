@@ -495,17 +495,23 @@
     <Compile Include="PostHub\PostHubInserter.cs" />
     <Compile Include="PostHub\PostHubPackage.cs" />
     <Compile Include="PostHub\PostHubProtocol.cs" />
+    <EmbeddedResource Include="PostHub\Browser.html" />
+    <EmbeddedResource Include="PostHub\DownloadObserver.js" />
     <Compile Include="MechArena\MechArenaCommand.cs" />
     <Compile Include="TxRender\TxRenderCommand.cs" />
     <Compile Include="TxRender\PsScene.cs" />
     <Compile Include="TxRender\SurfaceMesh.cs" />
     <Compile Include="TxRender\Inspection.cs" />
-    <Compile Include="TxRender\RenderHost.cs" />
+    <Compile Include="TxRender\RenderHost.cs">
+      <SubType>Form</SubType>
+    </Compile>
     <Content Include="TxRender\TxRender.DockingViewer.xml">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>
     <EmbeddedResource Include="TxRender\View.html" />
-    <Compile Include="TxRender\SceneEffects.cs" />
+    <Compile Include="TxRender\SceneEffects.cs">
+      <SubType>UserControl</SubType>
+    </Compile>
     <EmbeddedResource Include="TxRender\Pipeline.js" />
     <EmbeddedResource Include="TxRender\Effects.js" />
     <Compile Include="MechArena\MechArenaEngine.cs" />
@@ -731,9 +737,7 @@
     <Compile Include="CatiaPartTree\Core\StepSource.cs" />
     <Compile Include="CatiaPartTree\Core\CatiaConversionDiagnostics.cs" />
     <Compile Include="CatiaPartTree\Core\CatiaLibraryDestination.cs" />
-    <Compile Include="CatiaPartTree\StructureSourceTree.cs">
-      <SubType>Component</SubType>
-    </Compile>
+    <Compile Include="CatiaPartTree\TargetTreeDraft.cs" />
     <Compile Include="CatiaPartTree\StructureTreeImages.cs" />
     <Compile Include="CatiaPartTree\Ps\CatiaImportSession.cs" />
     <Compile Include="CatiaPartTree\Ps\CatiaExistingAssignment.cs" />

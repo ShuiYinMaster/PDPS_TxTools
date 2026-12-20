@@ -9,10 +9,10 @@ namespace TxTools.PostHub
     {
         public override string Bitmap => "image.Small.PostHub.bmp";
         public override string LargeBitmap => "image.PostHub.png";
-        public override string Name => "机器人库";
+        public override string Name => "PostHub 浏览器";
         public override string Category => "TxTools";
-        public override string Tooltip => "打开 Siemens PostHub 机器人库，下载的机器人 COJT 自动插入当前工程";
-        public override string Description => "浏览 PostHub 机器人库并插入下载的机器人模型";
+        public override string Tooltip => "内置通用浏览器，默认打开 PostHub 机床包；书签栏可进入机器人库并自动插入下载的机器人";
+        public override string Description => "通用 WebView2 浏览器，默认打开 PostHub 机床包，书签页包含机器人库";
 
         public override void Execute(object cmdParams)
         {
@@ -22,7 +22,7 @@ namespace TxTools.PostHub
             }
             catch (Exception ex)
             {
-                MessageBox.Show(ex.Message, "PostHub 机器人库", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                MessageBox.Show(ex.Message, "PostHub 浏览器", MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
         }
     }

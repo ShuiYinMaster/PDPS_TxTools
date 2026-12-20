@@ -1,0 +1,2373 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="为 Process Simulate 搭建平面连杆机构并生成关节依赖公式。">
+  <title>连杆运动学工作台 · TxTools</title>
+  <style>
+:root {
+  color-scheme: light;
+  font-family: "Segoe UI", "Microsoft YaHei UI", "PingFang SC", sans-serif;
+  font-size: 16px;
+  color: #202c35;
+  background: #e8eef1;
+  --surface: #fff;
+  --line: #d7e1e6;
+  --muted: #4d6572;
+  --accent: #005b59;
+  --tint: #e3f2ef;
+  --blue: #16617a;
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+body { margin: 0; min-width: 320px; }
+button, input, select, textarea { font: inherit; }
+button, select, input { min-height: 36px; }
+button, input, select, textarea { border: 1px solid #bdced6; border-radius: 7px; background-color: white; color: inherit; }
+button { cursor: pointer; padding: 6px 10px; font-size: .875rem; font-weight: 600; white-space: nowrap; }
+button:hover:not(:disabled) { background-color: #eef5f7; border-color: #789ba9; }
+button:disabled { opacity: .52; cursor: default; }
+:focus-visible { outline: 2px solid #007a79; outline-offset: 2px; }
+input, select { padding: 5px 8px; min-width: 0; width: 100%; }
+select {
+  appearance: none;
+  padding-right: 25px;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8' viewBox='0 0 12 8'%3E%3Cpath d='m1 1 5 5 5-5' fill='none' stroke='%234d6572' stroke-width='1.6'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 8px center;
+}
+input[type="range"] { padding: 0; min-height: 30px; accent-color: var(--accent); }
+h1, h2, h3, p { margin: 0; }
+h1 { font-size: 1.32rem; line-height: 1.2; letter-spacing: .015em; }
+h2 { font-size: 1rem; }
+h3 { font-size: .96rem; }
+label { font-size: .875rem; font-weight: 600; }
+[hidden] { display: none !important; }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+.topbar { display: flex; align-items: center; justify-content: space-between; gap: 20px; background: #13313e; color: #f4fafd; padding: 15px 22px; }
+.identity, .project-actions, .toolbar { display: flex; align-items: center; gap: 7px; }
+.identity { gap: 13px; }
+.brand-mark { display: grid; place-items: center; width: 42px; height: 42px; border-radius: 9px; background: #acf1db; color: #102f37; font-weight: 800; font-size: 1.15rem; }
+.brand { color: #bad1da; font-size: .75rem; font-weight: 700; letter-spacing: .085em; margin-bottom: 4px; }
+.brand span { margin-inline: 4px; color: #75c6bb; }
+.project-actions { flex-wrap: wrap; }
+.project-actions button, .project-actions select { background-color: #203f4c; border-color: #597681; color: #f2fbff; font-size: .875rem; }
+.project-actions select { width: auto; background-image: none; appearance: auto; padding-right: 6px; }
+.project-actions option { color: white; background: #203f4c; }
+.project-actions button:hover:not(:disabled) { color: #16313d; background-color: #def2f2; }
+.project-actions .outline-accent { background-color: #b9f2df; color: #153f3f; border-color: #b9f2df; }
+
+.workspace { display: grid; grid-template-columns: minmax(190px, 225px) minmax(410px, 1fr) minmax(292px, 362px); gap: 12px; padding: 12px; min-height: calc(100dvh - 72px); align-items: start; }
+.panel { min-width: 0; border: 1px solid #d0dce0; border-radius: 11px; background: var(--surface); overflow: hidden; }
+.panel-head { min-height: 51px; display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 13px; border-bottom: 1px solid var(--line); }
+.quiet, .hint, .empty { color: var(--muted); }
+.quiet { font-size: .78rem; }
+.hint, .empty { font-size: .875rem; line-height: 1.55; }
+.project-field { display: grid; gap: 5px; padding: 13px; border-bottom: 1px solid var(--line); }
+.structure-list { padding: 13px 10px; max-height: calc(100dvh - 208px); overflow: auto; }
+.entity-group + .entity-group { margin-top: 15px; }
+.group-heading { color: var(--muted); padding: 1px 5px 6px; display: flex; align-items: center; justify-content: space-between; gap: 5px; }
+.group-heading button { min-height: 30px; padding: 2px 7px; }
+.entity { width: 100%; display: grid; grid-template-columns: 9px minmax(0, 1fr) auto; gap: 7px; align-items: center; text-align: left; border-color: transparent; padding: 5px; }
+.entity > span:nth-child(2) { overflow: hidden; text-overflow: ellipsis; }
+.entity[aria-pressed="true"], .toolbar button[aria-pressed="true"] { background: var(--tint); color: var(--accent); border-color: #80b6aa; }
+.dot { width: 8px; height: 8px; border-radius: 50%; background: #667e89; }
+.dot.fixed { border-radius: 1px; background: #4d6474; }
+.dot.guide, .dot.length { background: #9d6818; }
+.dot.drive { background: var(--accent); }
+.dot.output { background: #29799b; }
+.drawing { height: clamp(300px, 53vh, 680px); position: relative; overflow: hidden; background: #f5fafb; }
+canvas { display: block; width: 100%; height: 100%; touch-action: none; cursor: grab; }
+canvas[data-mode="node"], canvas[data-mode="member"] { cursor: crosshair; }
+.mode-note, .legend { position: absolute; pointer-events: none; padding: 4px 8px; border-radius: 5px; background: #f7fcfdef; color: var(--muted); font-size: .8rem; }
+.mode-note { inset: 8px auto auto 9px; max-width: calc(100% - 30px); }
+.legend { display: flex; flex-wrap: wrap; gap: 10px; inset: auto 8px 8px auto; }
+.legend span::before { display: inline-block; vertical-align: middle; content: ""; width: 13px; height: 3px; margin-right: 5px; background: #3b5c6d; }
+.legend .legend-drive::before { background: #008477; }
+.legend .legend-zero::before { background: repeating-linear-gradient(90deg, #718b98 0 3px, transparent 3px 5px); }
+.solve-status { padding: 9px 13px; font-size: .875rem; line-height: 1.5; color: #145b53; background: #eaf6f1; border-block: 1px solid #cfe4db; overflow-wrap: anywhere; }
+.solve-status[data-kind="error"] { color: #8b3028; background: #fff0ed; border-color: #efceca; }
+.solve-status[data-kind="warning"] { color: #6d4a11; background: #fff6e4; border-color: #ead7b6; }
+.solve-status[data-kind="empty"] { background: #f3f7f8; color: var(--muted); border-color: var(--line); }
+.drive-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 205px), 1fr)); gap: 8px; padding: 11px 13px; }
+.drive-item { border: 1px solid var(--line); border-radius: 8px; padding: 8px; display: grid; grid-template-columns: 1fr 95px; gap: 5px 8px; }
+.drive-item label { overflow-wrap: anywhere; }
+.drive-item input[type="range"] { grid-column: 1 / -1; }
+.drive-number { font-variant-numeric: tabular-nums; font-size: .875rem; }
+
+.tabs { display: grid; grid-template-columns: 1fr 1fr; min-height: 51px; border-bottom: 1px solid var(--line); padding: 0 9px; }
+.tabs button { border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: none; }
+.tabs button[aria-pressed="true"] { color: var(--accent); border-color: var(--accent); }
+.detail-body { padding: 12px; max-height: calc(100dvh - 147px); overflow: auto; }
+.detail-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px; }
+.formula-card { border: 1px solid var(--line); border-radius: 8px; margin-top: 9px; padding: 8px; }
+.formula-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px; }
+.formula-head strong, .formula-meta { overflow-wrap: anywhere; }
+.formula-meta { margin: 3px 0 7px; color: var(--blue); font-size: .83rem; font-variant-numeric: tabular-nums; }
+.formula-card textarea { font: .79rem/1.55 Consolas, monospace; color: #133848; background: #f2f8fa; resize: vertical; min-height: 47px; height: 67px; width: 100%; display: block; padding: 6px; }
+.property-form { display: grid; gap: 10px; }
+.property-field { display: grid; gap: 4px; min-width: 0; }
+.property-row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.remove { color: #9b332d; justify-self: start; margin-top: 6px; }
+.feedback { position: fixed; z-index: 2; bottom: 15px; right: 15px; max-width: min(410px, 90vw); padding: 9px 13px; border-radius: 7px; background: #173b48; color: #fff; font-size: .9rem; }
+.error-text { color: #903b32; font-size: .875rem; overflow-wrap: anywhere; }
+
+@media (max-width: 1040px) {
+  .workspace { grid-template-columns: 175px minmax(0, 1fr) 279px; gap: 8px; padding: 8px; }
+  .canvas-head { flex-wrap: wrap; }
+}
+@media (max-width: 840px) {
+  .workspace { grid-template-columns: 166px minmax(0, 1fr); }
+  .details { grid-column: 1 / -1; }
+  .detail-body, .structure-list { max-height: none; }
+}
+@media (max-width: 565px) {
+  .topbar { align-items: flex-start; flex-direction: column; padding: 12px; gap: 9px; }
+  .workspace { grid-template-columns: minmax(0, 1fr); }
+  .simulator { grid-row: 1; }
+  .structure-list { display: flex; flex-wrap: wrap; gap: 12px; }
+  .entity-group { flex: 1 1 115px; min-width: 0; }
+  .entity-group + .entity-group { margin-top: 0; }
+  .drawing { height: 310px; }
+  .toolbar { flex-wrap: wrap; }
+}
+
+.view-switch { display: inline-flex; align-items: center; gap: 3px; padding: 3px; background: #edf3f5; border: 1px solid #d7e3e7; border-radius: 9px; }
+.view-switch button { border: 1px solid transparent; background: transparent; min-height: 33px; color: #42616e; }
+.view-switch button[aria-pressed="true"] { color: var(--accent); border-color: #abcac8; background: #fff; box-shadow: 0 1px 3px #153c4114; }
+.tool-row { display: flex; align-items: center; justify-content: space-between; padding: 8px 10px; gap: 8px; border-bottom: 1px solid var(--line); }
+.tool-row .toolbar { flex-wrap: wrap; gap: 5px; }
+.tool-row button, .history-tools button { min-height: 32px; padding: 4px 8px; font-size: .84rem; }
+.tool-row button[aria-pressed="true"] { background: var(--tint); color: var(--accent); border-color: #80b6aa; }
+.shortcuts { position: relative; align-self: start; margin-top: 5px; }
+.shortcuts summary { color: var(--blue); font-size: .84rem; cursor: pointer; white-space: nowrap; }
+.shortcuts[open] { z-index: 2; }
+.shortcut-popover { position: absolute; right: 0; top: 27px; width: min(275px, 80vw); padding: 10px 12px; font-size: .84rem; line-height: 1.55; color: #294b58; background: #fff; border: 1px solid #adc4cd; border-radius: 8px; box-shadow: 0 4px 12px #18374215; }
+.shortcut-popover p + p { margin-top: 6px; }
+canvas[data-mode="select"], canvas:not([data-mode]) { cursor: default; }
+canvas[data-mode="move"] { cursor: move; }
+canvas[data-mode="pan"], canvas.space-pan { cursor: grab; }
+canvas[data-mode="pan"]:active, canvas.space-pan:active { cursor: grabbing; }
+canvas:focus-visible { outline-offset: -3px; }
+.property-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.ps-fields { display: grid; gap: 7px; margin-block: 6px; padding-top: 9px; border-top: 1px solid var(--line); }
+.formula-card.selected-formula { border-color: #5b9a99; box-shadow: 0 0 0 2px #d2edeb; }
+
+.ps-view { background-color: #f2f7f9; background-image: radial-gradient(#cbdde3 1px, transparent 1px); background-size: 15px 15px; }
+.ps-top { display: flex; align-items: start; gap: 14px; justify-content: space-between; border-bottom: 1px solid #d7e1e6; padding: 11px 13px; background: #f8fbfc; }
+.ps-top h3 { margin-bottom: 4px; }
+.ps-top input { width: clamp(132px, 31%, 228px); flex-shrink: 0; font-size: .875rem; }
+.ps-graph { min-height: 295px; max-height: 63vh; overflow: auto; padding: 12px 14px 18px; }
+.ps-key { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 11px; color: #3b5a6d; font-size: .84rem; }
+.ps-key span, .ps-issues { border: 1px solid #cfdee4; border-radius: 5px; padding: 3px 6px; background: #fff; }
+.ps-issues { display: inline-block; margin-bottom: 9px; color: #80510e; font-size: .865rem; }
+.joint-tree { min-width: max-content; padding-bottom: 11px; }
+.joint-tree + .joint-tree { padding-top: 9px; border-top: 1px dashed #b7cbd4; }
+.link-card { display: inline-flex; align-items: baseline; gap: 6px; padding: 6px 9px; border: 1px solid #a7becc; background: #e6eff5; color: #143c51; border-radius: 6px; font-family: Consolas, monospace; font-size: .86rem; white-space: nowrap; }
+.link-card > span, .link-card small { color: #456474; font: .76rem "Segoe UI", "Microsoft YaHei", sans-serif; }
+.joint-branches { list-style: none; margin: 0 0 0 16px; padding: 0; }
+.joint-branches > li { position: relative; padding: 8px 0 0 17px; }
+.joint-branches > li::before { position: absolute; content: ""; border-left: 1.5px solid #839fab; inset: 0 auto 0 0; }
+.joint-branches > li:last-child::before { bottom: auto; height: 26px; }
+.joint-branches > li::after { position: absolute; content: ""; width: 16px; height: 1.5px; background-color: #839fab; top: 25px; left: 0; }
+.joint-row { display: flex; align-items: center; gap: 4px; }
+.joint-item { display: flex; align-items: center; gap: 6px; padding: 3px 7px; min-height: 34px; border-color: #a9c5ce; color: #245366; background: #fff; font-size: .82rem; }
+.joint-item strong { font-family: Consolas, monospace; font-size: .86rem; }
+.joint-item[aria-pressed="true"] { border-color: #146c65; background: #d7f0ea; box-shadow: 0 0 0 2px #b6dfd6; }
+.joint-type { border-radius: 4px; padding: 2px 4px; color: #204f64; background: #dbedf4; }
+.joint-drive { border-color: #80b4a8; color: #075852; }
+.joint-drive .joint-type { color: #065d4d; background: #d9f1e6; }
+.joint-aux { border-color: #c9b193; color: #684b28; }
+.joint-aux .joint-type { color: #714f22; background: #f6ebd6; }
+.joint-role { font-size: .74rem; color: #4d6572; }
+.joint-arrow { width: 14px; height: 1.5px; background: #839fab; position: relative; }
+.joint-arrow::after { position: absolute; content: ""; right: 0; top: -2.75px; border: 3.5px solid transparent; border-left-color: #839fab; border-right: none; }
+
+@media (max-width: 565px) {
+  .tool-row { align-items: start; }
+  .ps-top { justify-content: stretch; flex-wrap: wrap; }
+  .ps-top input { width: 100%; }
+  .ps-graph { min-height: 220px; }
+}
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="identity">
+      <span class="brand-mark" aria-hidden="true">Tx</span>
+      <div><p class="brand">TXTOOLS <span> / </span> PROCESS SIMULATE</p><h1>连杆运动学工作台</h1></div>
+    </div>
+    <div class="project-actions">
+      <label class="sr-only" for="presets">载入示例</label>
+      <select id="presets">
+        <option value="">载入示例</option>
+        <option value="xgun">X 枪 · RPRR</option>
+        <option value="case111">111 · 直线驱动闭链</option>
+        <option value="fourbar">四杆 · RRRR</option>
+        <option value="slider">曲柄滑块 · RRRP</option>
+        <option value="dual">旋转 + 直线双驱动</option>
+      </select>
+      <button id="new-project">新建</button>
+      <button id="import-project">导入</button>
+      <button id="export-project" class="outline-accent">导出工程</button>
+      <input id="import-file" type="file" accept=".json,application/json" hidden>
+    </div>
+  </header>
+  <main class="workspace">
+    <aside class="panel structure" aria-labelledby="structure-title">
+      <div class="panel-head"><h2 id="structure-title">机构</h2><span id="counts" class="quiet"></span></div>
+      <div class="project-field">
+        <label for="project-name">工程名称</label>
+        <input id="project-name" maxlength="80">
+      </div>
+      <div id="structure-list" class="structure-list"></div>
+    </aside>
+
+    <section class="panel simulator" aria-labelledby="canvas-title">
+      <div class="panel-head canvas-head">
+        <h2 id="canvas-title" class="sr-only">机构视图</h2>
+        <div class="view-switch" role="group" aria-label="机构视图">
+          <button type="button" data-surface="geometry" aria-pressed="true">几何画布</button>
+          <button type="button" data-surface="ps" aria-pressed="false">PS 结构</button>
+        </div>
+        <div class="toolbar history-tools" aria-label="编辑历史">
+          <button type="button" id="undo" title="Ctrl+Z" disabled>撤销</button>
+          <button type="button" id="redo" title="Ctrl+Shift+Z" disabled>重做</button>
+        </div>
+      </div>
+      <div id="geometry-tools" class="tool-row">
+        <div class="toolbar" aria-label="画布工具">
+          <button type="button" data-mode="select" aria-pressed="true" title="V">选择 / 拉杆</button>
+          <button type="button" data-mode="node" aria-pressed="false" title="N">加节点</button>
+          <button type="button" data-mode="member" aria-pressed="false" title="L">两点连杆</button>
+          <button type="button" data-mode="move" aria-pressed="false" title="M">移动</button>
+          <button type="button" data-mode="pan" aria-pressed="false" title="H">平移</button>
+          <button type="button" id="snap" aria-pressed="false" title="G">吸附 10 mm</button>
+          <button type="button" id="fit" title="F">适合视图</button>
+        </div>
+        <details class="shortcuts"><summary>快捷键</summary>
+          <div class="shortcut-popover">
+            <p>拖节点拉杆，拖空白框选。Shift 加选，Ctrl 切换选择。Alt 拖动移动节点，空格拖动平移。Delete 删除，Esc 取消。</p>
+            <p>V 选择，N 加点，L 连杆，M 移动，H 平移，G 吸附，F 适合视图。Ctrl+Z 撤销，Ctrl+Shift+Z 重做。</p>
+          </div>
+        </details>
+      </div>
+      <div id="drawing" class="drawing">
+        <canvas id="canvas" tabindex="0" aria-label="平面机构画布。节点和杆件也可从机构列表选取。">当前浏览器不支持 Canvas。</canvas>
+        <span id="mode-note" class="mode-note"></span>
+        <div class="legend" aria-hidden="true"><span class="legend-drive">驱动</span><span class="legend-live">当前姿态</span><span class="legend-zero">零位</span></div>
+      </div>
+      <section id="ps-view" class="ps-view" aria-label="PS Link 和 Joint 关系" hidden>
+        <div class="ps-top"><div><h3>Link 与 Joint</h3><p id="ps-note" class="hint"></p></div>
+          <label class="sr-only" for="ps-search">查找 Joint</label>
+          <input id="ps-search" type="search" placeholder="查找 Joint 或 Link">
+        </div>
+        <div id="ps-graph" class="ps-graph"></div>
+      </section>
+      <div id="solve-status" class="solve-status" role="status" aria-live="polite"></div>
+      <div class="drive-panel">
+        <div class="panel-head"><h2>驱动输入</h2><button id="zero-drives">全部归零</button></div>
+        <div id="drive-list" class="drive-list"></div>
+      </div>
+    </section>
+
+    <aside class="panel details" aria-label="公式与属性">
+      <div class="tabs" role="group" aria-label="右侧面板">
+        <button id="formula-tab" aria-pressed="true">公式解</button>
+        <button id="property-tab" aria-pressed="false">对象属性</button>
+      </div>
+      <section id="formula-panel" class="detail-body" aria-label="公式解"></section>
+      <section id="property-panel" class="detail-body" aria-label="对象属性" hidden></section>
+    </aside>
+  </main>
+  <p id="feedback" role="status" class="feedback" hidden></p>
+  <script id="solver">
+(function (root) {
+  "use strict";
+
+  const DEG = Math.PI / 180;
+  const ZERO = Object.freeze({ value: 0 });
+  const ONE = Object.freeze({ value: 1 });
+  const constant = value => value === 0 ? ZERO : value === 1 ? ONE : { value };
+  const isConstant = term => Object.hasOwn(term, "value");
+  const operations = {
+    "+": (a, b) => a + b,
+    "-": (a, b) => a - b,
+    "*": (a, b) => a * b,
+    "/": (a, b) => a / b,
+    sin: Math.sin,
+    cos: Math.cos,
+    sqrt: Math.sqrt,
+    pow: Math.pow,
+    acos: value => Math.abs(value) <= 1 + 1e-12
+      ? Math.acos(Math.max(-1, Math.min(1, value))) : NaN,
+    atan2: Math.atan2
+  };
+
+  function expression(op, ...terms) {
+    if (terms.every(isConstant)) return constant(operations[op](...terms.map(term => term.value)));
+    if (op === "+" && terms.includes(ZERO)) return terms[0] === ZERO ? terms[1] : terms[0];
+    if (op === "-" && terms[1] === ZERO) return terms[0];
+    if (op === "*" && terms.includes(ZERO)) return ZERO;
+    if (op === "*" && terms.includes(ONE)) return terms[0] === ONE ? terms[1] : terms[0];
+    if (op === "*" && terms[0].value === -1 && terms[1].op === "*" && terms[1].terms[0].value === -1) {
+      return terms[1].terms[1];
+    }
+    if (op === "/" && terms[1] === ONE) return terms[0];
+    return { op, terms };
+  }
+
+  const add = (a, b) => expression("+", a, b);
+  const sub = (a, b) => expression("-", a, b);
+  const mul = (a, b) => expression("*", a, b);
+  const div = (a, b) => expression("/", a, b);
+  const square = term => expression("pow", term, constant(2));
+  const sin = term => expression("sin", term);
+  const cos = term => expression("cos", term);
+  const acos = term => expression("acos", term);
+  const atan = (y, x) => expression("atan2", y, x);
+  const triangleAngle = (y, x) => ({ source: atan(y, x), range: [0, Math.PI] });
+  const jointValue = (name, type) => ({ input: name, type });
+  const vector = (x, y) => ({ x, y });
+  const plus = (a, b) => vector(add(a.x, b.x), add(a.y, b.y));
+  const minus = (a, b) => vector(sub(a.x, b.x), sub(a.y, b.y));
+  const scale = (a, k) => vector(mul(a.x, k), mul(a.y, k));
+  const perpendicular = a => vector(mul(constant(-1), a.y), a.x);
+  const dot = (a, b) => add(mul(a.x, b.x), mul(a.y, b.y));
+  const axis = angle => vector(cos(angle), sin(angle));
+  const normSquared = a => dot(a, a);
+  const point = node => vector(constant(node.x), constant(node.y));
+
+  function evaluator(inputs) {
+    const cache = new Map();
+    return function evaluate(term) {
+      if (isConstant(term)) return term.value;
+      if (term.input) return inputs[term.input] ?? 0;
+      if (term.source) return evaluate(term.source);
+      if (!cache.has(term)) cache.set(term, operations[term.op](...term.terms.map(evaluate)));
+      return cache.get(term);
+    };
+  }
+
+  function decimal(value) {
+    const [mantissa, power] = String(Number(value.toPrecision(15))).split("e");
+    if (!power) return mantissa;
+    const unsigned = mantissa.replace("-", "");
+    const digits = unsigned.replace(".", "");
+    const index = (unsigned.indexOf(".") === -1 ? unsigned.length : unsigned.indexOf(".")) + Number(power);
+    const sign = value < 0 ? "-" : "";
+    if (index <= 0) return sign + "0." + "0".repeat(-index) + digits;
+    if (index >= digits.length) return sign + digits + "0".repeat(index - digits.length);
+    return sign + digits.slice(0, index) + "." + digits.slice(index);
+  }
+
+  function angleRange(term) {
+    if (term.range) return term.range;
+    if (term.source) return angleRange(term.source);
+    if (isConstant(term)) return [term.value, term.value];
+    if (term.op === "acos") return [0, Math.PI];
+    if (term.op === "atan2") return [-Math.PI, Math.PI];
+    if (term.op === "+" || term.op === "-") {
+      const [a, b] = angleRange(term.terms[0]);
+      const [c, d] = angleRange(term.terms[1]);
+      return term.op === "+" ? [a + c, b + d] : [a - d, b - c];
+    }
+    if (term.op === "*" && isConstant(term.terms[0])) {
+      const scaled = angleRange(term.terms[1]).map(value => value * term.terms[0].value);
+      return [Math.min(...scaled), Math.max(...scaled)];
+    }
+    return [-Infinity, Infinity];
+  }
+
+  function principalAngle(delta) {
+    const [lower, upper] = angleRange(delta);
+    return lower > -Math.PI && upper < Math.PI ? delta : atan(sin(delta), cos(delta));
+  }
+
+  function zeroed(term, atZero) {
+    if (isConstant(term)) return ZERO;
+    if (term.frame) return zeroed(term.source, atZero);
+    if (term.op === "+" || term.op === "-") {
+      const [left, right] = term.terms;
+      if (isConstant(right)) return zeroed(left, atZero);
+      if (isConstant(left)) return mul(constant(term.op === "-" ? -1 : 1), zeroed(right, atZero));
+    }
+    if (term.op === "*" && isConstant(term.terms[0])) return mul(term.terms[0], zeroed(term.terms[1], atZero));
+    return sub(term, constant(atZero(term)));
+  }
+
+  // The aliases contain only driving joints and dependent joints already scheduled for export.
+  function exportFormulas(entries, drivingAngles, atZero) {
+    const graph = new Map();
+    const displacements = new Map();
+    const ground = "";
+    const formulaLimit = 150000;
+
+    function addRotation(from, to, value, sign = 1, exact = true) {
+      if (from === to) return;
+      for (const [parent, child, factor] of [[from, to, sign], [to, from, -sign]]) {
+        if (!graph.has(parent)) graph.set(parent, []);
+        graph.get(parent).push({ child, value: mul(constant(factor), value), exact });
+      }
+    }
+    for (const { from, to, value } of drivingAngles) addRotation(from, to, value);
+
+    const pending = entries.filter(item => !item.error);
+    const rows = [];
+    while (pending.length) {
+      const paths = new Map();
+      function pathsFrom(parent) {
+        if (paths.has(parent)) return paths.get(parent);
+        const found = new Map([[parent, { value: ZERO, exact: true }]]);
+        const queue = [parent];
+        for (let i = 0; i < queue.length; i++) {
+          const at = queue[i];
+          for (const { child, value, exact } of graph.get(at) || []) {
+            if (found.has(child)) continue;
+            const previous = found.get(at);
+            found.set(child, { value: add(previous.value, value), exact: previous.exact && exact });
+            queue.push(child);
+          }
+        }
+        paths.set(parent, found);
+        return found;
+      }
+      const context = { rotations: pathsFrom(ground), displacements, atZero, cache: new Map(), limit: formulaLimit };
+      const render = term => psFormula(term, context);
+      let best = null;
+      for (const [index, item] of pending.entries()) {
+        const { term, rotation, sign, requiresWrap } = item;
+        const candidates = [render(term)];
+        const path = rotation && pathsFrom(rotation.from).get(rotation.to);
+        if (path) {
+          // A single signed angular joint is already in the required range unless it is a rotary input.
+          const related = path.value;
+          const direct = related.type === "T" && related.dependent ||
+            related.op === "*" && related.terms[0].value === -1 && related.terms[1].dependent;
+          const normalize = !direct && (requiresWrap || !path.exact);
+          candidates.push(render(mul(constant(sign), normalize ? principalAngle(related) : related)));
+        }
+        const shortest = candidates.filter(text => text !== null).sort((a, b) => a.length - b.length)[0];
+        if (shortest !== undefined && (!best || item.priority < best.priority ||
+            (item.priority === best.priority && shortest.length < best.text.length))) {
+          best = { index, text: shortest, priority: item.priority };
+        }
+      }
+      if (!best) break;
+      const [item] = pending.splice(best.index, 1);
+      const formula = "(" + best.text + ")";
+      const dependencies = [...new Set([...formula.matchAll(/[DT]\(([A-Za-z_]\w*)\)/g)].map(match => match[1]))];
+      rows.push({ id: item.id, name: item.name, value: item.value, unit: item.unit, formula, dependencies });
+      if (item.rotation) {
+        addRotation(item.rotation.from, item.rotation.to, { ...jointValue(item.name, "T"), dependent: true },
+          item.sign, !item.requiresWrap);
+      }
+      if (item.translation && !displacements.has(item.translation)) {
+        displacements.set(item.translation, mul(constant(item.sign), jointValue(item.name, "D")));
+      }
+    }
+    const errors = entries.filter(item => item.error).map(({ id, name, error }) => ({ id, name, error }));
+    for (const { id, name } of pending) {
+      errors.push({ id, name, error: "公式仍超过 150,000 字符。请给前一级杆件添加转角输出，作为可复用的 PS 从动关节。" });
+    }
+    return [...rows, ...errors];
+  }
+
+  function psFormula(term, context, periodic = false) {
+    const { rotations, displacements, atZero, cache, limit } = context;
+    if (!cache.has(term)) cache.set(term, []);
+    const versions = cache.get(term);
+    const mode = Number(periodic);
+    if (mode in versions) return versions[mode];
+    const format = (child, allowAlias = periodic) => psFormula(child, context, allowAlias);
+    let result;
+    if (isConstant(term)) {
+      if (!Number.isFinite(term.value)) throw new Error("公式含无效常数。");
+      result = term.value < 0 ? "(" + decimal(term.value) + ")" : decimal(term.value);
+    } else if (term.input) {
+      result = term.type + "(" + term.input + ")";
+    } else if (term.source) {
+      const alias = periodic && rotations.get(term.frame)?.value;
+      // Frame angles reconstructed from other joints are equivalent modulo a full turn.
+      // Frame consumers are directions, or joint deltas normalized below.
+      result = alias ? format(add(constant(atZero(term.source)), alias)) : format(term.source);
+      if (displacements.has(term.movement)) {
+        const compact = format(displacements.get(term.movement));
+        if (compact !== null && (result === null || compact.length < result.length)) result = compact;
+      }
+      if (periodic && term.alternative) {
+        const compact = format(term.alternative);
+        if (compact !== null && (result === null || compact.length < result.length)) result = compact;
+      }
+    } else {
+      const args = term.terms.map(child => format(child, periodic || term.op === "sin" || term.op === "cos"));
+      if (args.some(arg => arg === null) || args.reduce((length, arg) => length + arg.length, 0) > limit) result = null;
+      else if (term.op === "*") result = term.terms[0].value === -1
+        ? "((-1)(" + args[1] + "))" : "((" + args[0] + ")(" + args[1] + "))";
+      else if (term.op === "-") result = "(" + args[0] + "+(-1)(" + args[1] + "))";
+      else if (["+", "/"].includes(term.op)) result = "(" + args.join(term.op) + ")";
+      else result = term.op + "(" + args.join(",") + ")";
+    }
+    if (result !== null && result.length > limit) result = null;
+    versions[mode] = result;
+    return result;
+  }
+
+  const DRIVE_TYPES = ["rotary", "linear", "cylinder"];
+  const MEMBER_TYPES = ["rigid", ...DRIVE_TYPES];
+  const NODE_TYPES = ["free", "fixed", "guide"];
+  const OUTPUT_TYPES = ["angle", "stroke", "guide"];
+  const isDrive = member => DRIVE_TYPES.includes(member.type);
+  const namePattern = /^[A-Za-z_][A-Za-z_0-9]*$/;
+
+  function validate(model) {
+    const { nodes, members, outputs } = model;
+    if (!Array.isArray(nodes) || !Array.isArray(members) || !Array.isArray(outputs)) {
+      throw new Error("工程需要 nodes、members、outputs 三个列表。");
+    }
+    for (const list of [nodes, members, outputs]) {
+      const ids = new Set();
+      for (const item of list) {
+        if (!item || typeof item.id !== "string" || !namePattern.test(item.id) || ids.has(item.id)) {
+          throw new Error("工程对象编号缺失、重复或格式错误。");
+        }
+        ids.add(item.id);
+      }
+    }
+    const byNode = new Map(nodes.map(node => [node.id, node]));
+    const byMember = new Map(members.map(member => [member.id, member]));
+    const jointNames = new Set();
+    function checkJointName(name) {
+      if (typeof name !== "string" || !namePattern.test(name)) throw new Error("PS 关节名须以英文字母或下划线开头，并且只能包含英文字母、数字和下划线。");
+      const key = name.toLowerCase();
+      if (jointNames.has(key)) throw new Error("PS 关节名重复：" + name);
+      jointNames.add(key);
+    }
+    for (const node of nodes) {
+      if (typeof node.name !== "string" || !node.name.trim() || !NODE_TYPES.includes(node.type) ||
+          ![node.x, node.y, node.axis].every(Number.isFinite) || ![-1, 0, 1].includes(node.side)) {
+        throw new Error("节点 " + node.id + " 的坐标或类型无效。");
+      }
+    }
+    for (const member of members) {
+      if (typeof member.name !== "string" || !member.name.trim() || !MEMBER_TYPES.includes(member.type) ||
+          !byNode.has(member.a) || !byNode.has(member.b) || member.a === member.b ||
+          ![member.length, member.angle, member.value, member.gain].every(Number.isFinite) ||
+          (member.type !== "linear" && member.length <= 0)) {
+        throw new Error("杆件 " + member.id + " 需要两个不同的节点和有效尺寸。");
+      }
+      if (member.ref && (!byMember.has(member.ref) || member.ref === member.id ||
+          !["rotary", "linear"].includes(member.type) || byMember.get(member.ref).type === "linear")) {
+        throw new Error("杆件 " + member.name + " 的方向参考无效。");
+      }
+      if (isDrive(member)) {
+        if (member.gain === 0) throw new Error("驱动 " + member.driver + " 的传动倍率不能为零。");
+        checkJointName(member.driver);
+      }
+    }
+    for (const output of outputs) {
+      const member = byMember.get(output.target);
+      if (!OUTPUT_TYPES.includes(output.type) || ![-1, 1].includes(output.sign) ||
+          (output.type === "angle" && (!member || member.type === "linear")) ||
+          (output.type === "stroke" && !["linear", "cylinder"].includes(member?.type)) ||
+          (output.type === "guide" && byNode.get(output.target)?.type !== "guide") ||
+          (output.ref && (output.type !== "angle" || !byMember.has(output.ref) || byMember.get(output.ref).type === "linear"))) {
+        throw new Error("输出 " + output.name + " 的目标或参考无效。");
+      }
+      checkJointName(output.name);
+    }
+    return { byNode, byMember };
+  }
+
+  function solve(model) {
+    const { byNode, byMember } = validate(model);
+    const { nodes, members, outputs } = model;
+    const poses = new Map();
+    const inputs = Object.create(null);
+    const lengths = new Map();
+    const translations = new Map();
+    const directions = new Map();
+    const solvedAngles = new Map();
+    const relativeAngles = new Map();
+    const drivingAngles = [];
+    const exportPriority = new Map();
+    const travelLimits = [];
+    const constraints = [];
+    const used = new Set();
+    const guideUsed = new Set();
+    const intersections = [];
+    const atZero = evaluator(Object.create(null));
+    const label = id => byNode.get(id).name;
+    const direction = member => minus(poses.get(member.b), poses.get(member.a));
+
+    for (const node of nodes) {
+      if (node.type === "fixed") poses.set(node.id, point(node));
+    }
+    for (const member of members) {
+      let travel = isDrive(member)
+        ? mul(constant(member.gain), jointValue(member.driver, member.type === "rotary" ? "T" : "D")) : ZERO;
+      if (isDrive(member)) inputs[member.driver] = member.value * (member.type === "rotary" ? DEG : 1);
+      if (member.type === "linear" || member.type === "cylinder") {
+        travel = { source: travel, movement: member.id };
+        translations.set(member.id, travel);
+      }
+      lengths.set(member.id, ["linear", "cylinder"].includes(member.type)
+        ? add(constant(member.length), travel) : constant(member.length));
+      if (["rotary", "linear"].includes(member.type)) {
+        const angle = add(constant(member.angle * DEG), member.type === "rotary" ? travel : ZERO);
+        directions.set(member.id, angle);
+      }
+    }
+
+    function memberAngle(member) {
+      if (!solvedAngles.has(member.id)) {
+        const span = direction(member);
+        solvedAngles.set(member.id, { frame: member.id, source: atan(span.y, span.x) });
+      }
+      return solvedAngles.get(member.id);
+    }
+
+    function drivenAngle(member) {
+      let angle = directions.get(member.id);
+      if (member.ref) {
+        const base = byMember.get(member.ref);
+        if (!poses.has(base.a) || !poses.has(base.b)) return null;
+        angle = add(memberAngle(base), angle);
+      }
+      return angle;
+    }
+
+    function choose(node, foot, height, sideAxis, ratio, sources) {
+      const projected = atZero(ratio);
+      const delta = scale(sideAxis, height);
+      const a = plus(foot, delta);
+      const b = minus(foot, delta);
+      const distance = candidate => Math.hypot(atZero(candidate.x) - node.x, atZero(candidate.y) - node.y);
+      if (!Number.isFinite(projected) || Math.abs(projected) > 1 + 1e-12 ||
+          !Number.isFinite(distance(a)) || !Number.isFinite(distance(b))) {
+        throw new Error("零位节点 " + node.name + " 在 " + sources + " 上没有有效交点。请检查长度和零位几何。");
+      }
+      const side = node.side || (distance(a) <= distance(b) ? 1 : -1);
+      intersections.push({ node, ratio, side, sources });
+      poses.set(node.id, side === 1 ? a : b);
+      return constant(side);
+    }
+
+    function saveIntersectionAngle(circle, node, angle) {
+      if (circle.member.a === node.id) angle = add(angle, constant(Math.PI));
+      const frame = { frame: circle.member.id, source: angle };
+      solvedAngles.set(circle.member.id, frame);
+      return frame;
+    }
+
+    function intersect(node, first, second) {
+      const origin = poses.get(first.center);
+      const r = lengths.get(first.member.id);
+      if (node.type === "guide") {
+        const unit = axis(constant(node.axis * DEG));
+        const initial = point(node);
+        const normal = perpendicular(unit);
+        const span = minus(origin, initial);
+        const ratio = div(dot(span, normal), r);
+        const foot = plus(initial, scale(unit, dot(span, unit)));
+        const height = mul(r, sin(acos(ratio)));
+        const side = choose(node, foot, height, unit, ratio, first.member.name + " 与导轨");
+        const angle = add(constant(node.axis * DEG), atan(mul(constant(-1), ratio), mul(side, sin(acos(ratio)))));
+        saveIntersectionAngle(first, node, angle);
+        guideUsed.add(node.id);
+        used.add(first.member.id);
+        return true;
+      }
+      const span = minus(poses.get(second.center), origin);
+      const spanX = atZero(span.x);
+      const spanY = atZero(span.y);
+      if (Math.hypot(spanX, spanY) <= 1e-9) return false;
+      const s = lengths.get(second.member.id);
+      const phi = atan(span.y, span.x);
+      const unit = axis(phi);
+      const distanceSquared = normSquared(span);
+      const distance = expression("sqrt", distanceSquared);
+      if (isConstant(distance)) {
+        const cylinder = first.member.type === "cylinder" && isConstant(s) ? first.member
+          : second.member.type === "cylinder" && isConstant(r) ? second.member : null;
+        if (cylinder) {
+          const fixedRadius = cylinder === first.member ? s.value : r.value;
+          const endpoints = [Math.abs(distance.value - fixedRadius), distance.value + fixedRadius]
+            .map(length => (length - cylinder.length) / cylinder.gain).sort((a, b) => a - b);
+          travelLimits.push({ driver: cylinder.driver, endpoints });
+        }
+        // Preserve the RPRR dependency pattern: solve the actuator angle, then the local joint angle.
+        if (cylinder === first.member) {
+          const primary = outputs.find(output => output.type === "angle" && output.target === first.member.id && !output.ref);
+          const local = outputs.find(output => output.type === "angle" &&
+            output.target === second.member.id && output.ref === first.member.id);
+          if (primary && local) {
+            exportPriority.set(primary.id, 0);
+            exportPriority.set(local.id, 1);
+          }
+        }
+      }
+      const ratio = div(add(sub(distanceSquared, square(s)), square(r)), mul(constant(2), mul(distance, r)));
+      const pivotAngle = acos(ratio);
+      const foot = plus(origin, scale(unit, mul(r, ratio)));
+      const side = choose(node, foot, mul(r, sin(pivotAngle)), perpendicular(unit), ratio,
+        first.member.name + " 与 " + second.member.name);
+      const firstFrame = saveIntersectionAngle(first, node, add(phi, mul(side, pivotAngle)));
+      const firstBaseline = first.member.a === node.id ? add(phi, constant(Math.PI)) : phi;
+      const fromBaseline = isConstant(firstBaseline)
+        ? { frame: firstFrame.frame, source: sub(firstFrame.source, firstBaseline) }
+        : sub(firstFrame, firstBaseline);
+      const pivot = { source: pivotAngle, alternative: mul(side, fromBaseline) };
+      const sine = sin(pivot);
+      const projection = div(add(sub(square(s), distanceSquared), square(r)), mul(constant(2), r));
+      const relative = mul(side, triangleAngle(mul(distance, sine), projection));
+      relativeAngles.set(first.member.id + ":" + second.member.id, relative);
+      relativeAngles.set(second.member.id + ":" + first.member.id, mul(constant(-1), relative));
+
+      const counterRatio = div(add(sub(distanceSquared, square(r)), square(s)), mul(constant(2), mul(distance, s)));
+      const counterAngle = acos(counterRatio);
+      const secondFrame = saveIntersectionAngle(second, node, sub(add(phi, constant(Math.PI)), mul(side, counterAngle)));
+      // Use the fixed pivot when possible so the next loop can rebuild this point from a short angular reference.
+      const anchor = byNode.get(second.center).type === "fixed" ? second : first;
+      const frame = anchor === second ? secondFrame : firstFrame;
+      const oriented = scale(axis(frame), mul(constant(anchor.member.a === node.id ? -1 : 1), lengths.get(anchor.member.id)));
+      poses.set(node.id, plus(poses.get(anchor.center), oriented));
+      intersections.at(-1).span = span;
+      used.add(first.member.id);
+      used.add(second.member.id);
+      return true;
+    }
+
+    let progressed;
+    do {
+      progressed = false;
+      for (const member of members) {
+        if (!directions.has(member.id) || poses.has(member.a) === poses.has(member.b)) continue;
+        const angle = drivenAngle(member);
+        if (!angle) continue;
+        const shift = scale(axis(angle), lengths.get(member.id));
+        if (poses.has(member.a)) poses.set(member.b, plus(poses.get(member.a), shift));
+        else poses.set(member.a, minus(poses.get(member.b), shift));
+        if (member.type === "rotary") {
+          solvedAngles.set(member.id, { frame: member.id, source: angle });
+          drivingAngles.push({ from: member.ref || "", to: member.id,
+            value: mul(constant(member.gain), jointValue(member.driver, "T")) });
+        }
+        used.add(member.id);
+        progressed = true;
+      }
+      for (const node of nodes) {
+        if (poses.has(node.id)) continue;
+        const circles = [];
+        for (const member of members) {
+          if (directions.has(member.id)) continue;
+          const center = member.a === node.id ? member.b : member.b === node.id ? member.a : null;
+          if (poses.has(center)) circles.push({ center, member });
+        }
+        if (node.type === "guide" && circles.length > 0) {
+          intersect(node, circles[0]);
+        } else {
+          let located = false;
+          for (let i = 0; i < circles.length && !located; i++) {
+            for (let j = i + 1; j < circles.length && !located; j++) {
+              located = intersect(node, circles[i], circles[j]);
+            }
+          }
+          if (!located) continue;
+        }
+        progressed = true;
+      }
+    } while (progressed);
+
+    const unresolved = nodes.filter(node => !poses.has(node.id));
+    if (unresolved.length) {
+      throw new Error("无法构造节点 " + unresolved.map(node => node.name).join("、") +
+        "。请补充固定点、驱动、导轨或独立长度约束。节点已完全约束时，拓扑可能需要通用闭环求解。");
+    }
+
+    for (const member of members) {
+      const length = lengths.get(member.id);
+      if (member.type === "cylinder") {
+        constraints.push({
+          terms: [length],
+          check: ([value]) => value > 0,
+          message: member.name + " 的缸长必须大于零。"
+        });
+      }
+      if (used.has(member.id)) continue;
+      const actual = direction(member);
+      if (directions.has(member.id)) {
+        const residual = minus(actual, scale(axis(drivenAngle(member)), length));
+        constraints.push({
+          terms: [residual.x, residual.y],
+          check: ([x, y]) => Math.hypot(x, y) <= 1e-6,
+          message: member.name + " 的驱动方向或位移与闭环约束不相容。",
+          closure: true
+        });
+      } else {
+        constraints.push({
+          terms: [actual.x, actual.y, length],
+          check: ([x, y, expected]) => Math.abs(Math.hypot(x, y) - expected) <= 1e-6,
+          message: member.name + " 的端点距离与指定长度不一致。",
+          closure: true
+        });
+      }
+    }
+    for (const node of nodes) {
+      if (node.type !== "guide" || guideUsed.has(node.id)) continue;
+      const normal = perpendicular(axis(constant(node.axis * DEG)));
+      constraints.push({
+        terms: [dot(minus(poses.get(node.id), point(node)), normal)],
+        check: ([value]) => Math.abs(value) <= 1e-6,
+        message: node.name + " 脱离指定导轨。",
+        closure: true
+      });
+    }
+
+    function sample(evaluate) {
+      const positions = Object.create(null);
+      const problems = [];
+      const warnings = [];
+      for (const { node, ratio, sources, span } of intersections) {
+        const value = evaluate(ratio);
+        if (span && Math.hypot(evaluate(span.x), evaluate(span.y)) <= 1e-9) {
+          problems.push(node.name + " 的两个圆心重合。");
+        } else if (!Number.isFinite(value) || Math.abs(value) > 1 + 1e-12) {
+          problems.push(node.name + " 在 " + sources + " 上无交点。");
+        } else if (Math.abs(value) >= 1 - 1e-9) {
+          warnings.push(node.name + " 位于切点附近，两条装配分支汇合。");
+        }
+      }
+      for (const check of constraints) {
+        const values = check.terms.map(evaluate);
+        if (values.every(Number.isFinite) && !check.check(values)) problems.push(check.message);
+      }
+      for (const [id, position] of poses) {
+        const x = evaluate(position.x);
+        const y = evaluate(position.y);
+        if (Number.isFinite(x) && Number.isFinite(y)) positions[id] = { x, y };
+        else if (!problems.length) problems.push(label(id) + " 的坐标无法计算。");
+      }
+      return { positions, problems, warnings };
+    }
+
+    const reference = sample(atZero);
+    if (reference.problems.length) throw new Error("零位不可装配。" + reference.problems.join(" "));
+    const evaluate = evaluator(inputs);
+    const current = sample(evaluate);
+    const entries = outputs.map(output => {
+      try {
+        const member = byMember.get(output.target);
+        let term;
+        let rotation;
+        let translation;
+        let requiresWrap = false;
+        const rotational = output.type === "angle";
+        if (rotational) {
+          const target = direction(member);
+          const parent = output.ref ? direction(byMember.get(output.ref)) : vector(ONE, ZERO);
+          const norm = (span, evaluateTerm) => Math.hypot(evaluateTerm(span.x), evaluateTerm(span.y));
+          if (norm(target, atZero) <= 1e-9 || norm(parent, atZero) <= 1e-9) {
+            throw new Error("零位杆件方向无定义。");
+          }
+          const absolute = memberAngle(member);
+          const relative = output.ref
+            ? relativeAngles.get(output.ref + ":" + output.target) || sub(absolute, memberAngle(byMember.get(output.ref)))
+            : absolute;
+          const delta = zeroed(relative, atZero);
+          term = principalAngle(delta);
+          requiresWrap = term !== delta;
+          rotation = { from: output.ref || "", to: output.target };
+          if (norm(target, evaluate) <= 1e-9 || norm(parent, evaluate) <= 1e-9) {
+            current.problems.push(output.name + " 的当前杆件方向无定义。");
+          }
+        } else if (output.type === "stroke") {
+          term = translations.get(member.id);
+          translation = member.id;
+        } else {
+          const node = byNode.get(output.target);
+          const position = dot(minus(poses.get(node.id), point(node)), axis(constant(node.axis * DEG)));
+          term = sub(position, constant(atZero(position)));
+        }
+        term = mul(constant(output.sign), term);
+        return {
+          id: output.id, name: output.name, unit: rotational ? "rad" : "mm", term, rotation, translation, requiresWrap,
+          sign: output.sign, priority: translation ? -1 : exportPriority.get(output.id) ?? 2, value: evaluate(term)
+        };
+      } catch (error) {
+        return { id: output.id, name: output.name, error: error.message };
+      }
+    });
+
+    const conditional = constraints.some(check => check.closure && check.terms.some(term => !isConstant(term)));
+    const branches = Object.fromEntries(intersections.map(({ node, side }) => [node.id, side]));
+    return { reference, current, formulas: exportFormulas(entries, drivingAngles, atZero), conditional, branches, travelLimits };
+  }
+
+  const api = { solve, validate, isDrive, DEG };
+  if (typeof module !== "undefined" && module.exports) module.exports = api;
+  else root.Kinematics = api;
+})(globalThis);
+  </script>
+  <script id="examples">
+(function (root) {
+  "use strict";
+
+  const node = (id, x, y, type = "free", axis = 0) => ({ id, name: id, x, y, type, axis, side: 0 });
+  const member = (id, a, b, type, length, settings = {}) => ({
+    id, name: id, a, b, type, length, angle: 0, value: 0, gain: 1, driver: "drive_" + id, ref: "", ...settings
+  });
+  const output = (name, type, target, ref = "", sign = 1) => ({ id: name, name, type, target, ref, sign });
+  const factories = {
+    xgun: () => ({
+      name: "X 枪 · RPRR",
+      psTemplate: "xgun",
+      nodes: [node("A", 0, 0, "fixed"), node("O", 220, 0, "fixed"), node("C", 184, 185)],
+      members: [
+        member("Cylinder", "A", "C", "cylinder", 261, { name: "活塞", driver: "j1", value: -25, gain: 100 / 185 }),
+        member("Arm", "O", "C", "rigid", 188, { name: "动臂" })
+      ],
+      outputs: [
+        output("fixed_Input_j1", "angle", "Cylinder"),
+        output("input_j1", "stroke", "Cylinder"),
+        output("coup_output_j1", "angle", "Arm", "Cylinder"),
+        output("output_j1", "angle", "Arm", "", -1)
+      ]
+    }),
+    case111: () => {
+      const b = 231.499878;
+      const aSquared = 102052.253511;
+      const cSquared = 27625.014833;
+      const projection = (aSquared + b * b - cSquared) / (2 * b);
+      return {
+        name: "111 · 直线驱动闭链",
+        psTemplate: "case111",
+        nodes: [
+          node("O", 0, 0, "fixed"),
+          node("Q", Math.sqrt(aSquared - projection * projection), -projection, "fixed"),
+          node("P", 0, -b)
+        ],
+        members: [
+          member("Cylinder", "O", "P", "cylinder", b, { name: "OP · 直线驱动", driver: "input_j1" }),
+          member("Arm", "Q", "P", "rigid", Math.sqrt(cSquared), { name: "QP · 摇杆" })
+        ],
+        outputs: [
+          output("fixed_Input_j1", "angle", "Cylinder", "", -1),
+          output("coup_output_j1", "angle", "Arm", "Cylinder", -1),
+          output("output_j1", "angle", "Arm"),
+          output("j1", "angle", "Cylinder", "", -1),
+          ...["j2", "j3", "j4"].map(name => output(name, "angle", "Arm", "", -1))
+        ],
+        psMapping: {
+          "member:Cylinder": { parent: "lnk1", child: "lnk2" },
+          "output:fixed_Input_j1": { parent: "Base", child: "lnk1" },
+          "output:coup_output_j1": { parent: "lnk2", child: "lnk3" },
+          "output:output_j1": { parent: "lnk3", child: "dummy_link" },
+          "output:j1": { parent: "lnk2", child: "lnk5" },
+          "output:j2": { parent: "lnk3", child: "lnk4" },
+          "output:j3": { parent: "Base", child: "lnk6" },
+          "output:j4": { parent: "Base", child: "lnk7" }
+        }
+      };
+    },
+    fourbar: () => ({
+      name: "四杆 · RRRR",
+      nodes: [node("A", 0, 0, "fixed"), node("B", 65, 38), node("C", 199, 90), node("D", 235, 0, "fixed")],
+      members: [
+        member("Crank", "A", "B", "rotary", 75, { name: "曲柄", driver: "j1", angle: 30, value: 20 }),
+        member("Coupler", "B", "C", "rigid", 145, { name: "连杆" }),
+        member("Rocker", "D", "C", "rigid", 96, { name: "摇杆" })
+      ],
+      outputs: [
+        output("j2", "angle", "Coupler", "Crank"),
+        output("j3", "angle", "Rocker", "Coupler"),
+        output("j4", "angle", "Rocker", "", -1)
+      ]
+    }),
+    slider: () => ({
+      name: "曲柄滑块 · RRRP",
+      nodes: [node("A", 0, 0, "fixed"), node("B", 53, 37), node("C", 185, 15, "guide")],
+      members: [
+        member("Crank", "A", "B", "rotary", 65, { name: "曲柄", driver: "j1", angle: 35, value: 25 }),
+        member("Rod", "B", "C", "rigid", 135, { name: "连杆" })
+      ],
+      outputs: [output("j2", "angle", "Rod", "Crank"), output("j3", "angle", "Rod", "", -1), output("j4", "guide", "C")]
+    }),
+    dual: () => ({
+      name: "旋转 + 直线双驱动",
+      nodes: [node("A", 0, 0, "fixed"), node("B", 64, 63), node("C", 195, 90), node("D", 230, 0), node("E", 180, 0, "fixed")],
+      members: [
+        member("Crank", "A", "B", "rotary", 90, { name: "旋转驱动", driver: "j_rot", angle: 45, value: -10 }),
+        member("Carriage", "E", "D", "linear", 50, { name: "直线驱动", driver: "j_slide", value: 12 }),
+        member("Coupler", "B", "C", "rigid", 135, { name: "连杆" }),
+        member("Rocker", "D", "C", "rigid", 100, { name: "输出臂" })
+      ],
+      outputs: [output("joint_B", "angle", "Coupler", "Crank"), output("joint_C", "angle", "Rocker", "Coupler"),
+        output("joint_D", "angle", "Rocker"), output("stroke_D", "stroke", "Carriage")]
+    })
+  };
+  const api = { node, member, output, factories };
+  if (typeof module !== "undefined" && module.exports) module.exports = api;
+  else root.KinematicsExamples = api;
+})(globalThis);
+  </script>
+  <script id="ps-structure">
+"use strict";
+
+const xgunLinks = {
+  "member:Cylinder": ["fixed_link", "lnk1"],
+  "output:fixed_Input_j1": ["fixed_link", "input_link"],
+  "output:input_j1": ["input_link", "coupler_link"],
+  "output:coup_output_j1": ["coupler_link", "output_link"],
+  "output:output_j1": ["output_link", "dummy_link"]
+};
+
+function jointKey(kind, id) { return kind + ":" + id; }
+
+function isXGunLayout(model) {
+  return model.psTemplate === "xgun" || (model.name === "X 枪 · RPRR" &&
+    model.members.some(member => member.id === "Cylinder") && model.members.some(member => member.id === "Arm"));
+}
+
+function jointsFor(model) {
+  const xgun = isXGunLayout(model);
+  const mapped = [];
+  const linksByMember = new Map();
+  const append = (kind, id, name, type, parent, child, role) => {
+    const key = jointKey(kind, id);
+    const known = xgun && xgunLinks[key];
+    const override = model.psMapping?.[key];
+    const joint = { key, kind, id, name, type, parent: override?.parent || known?.[0] || parent,
+      child: override?.child || known?.[1] || child, role, mapped: Boolean(override?.parent || override?.child) };
+    mapped.push(joint);
+    return joint;
+  };
+
+  for (const member of model.members) {
+    if (!["rotary", "linear", "cylinder"].includes(member.type)) continue;
+    const joint = append("member", member.id, member.driver, member.type === "rotary" ? "R" : "P",
+      xgun ? "fixed_link" : "Base", "Drive_" + member.id, "驱动");
+    linksByMember.set(member.id, joint.child);
+    if (member.ref) joint.inferredReference = member.ref;
+  }
+  for (const output of model.outputs) {
+    const joint = append("output", output.id, output.name, output.type === "angle" ? "R" : "P",
+      xgun ? "fixed_link" : "Base", "Link_" + output.id, "从动");
+    if (output.type === "angle" && !linksByMember.has(output.target)) linksByMember.set(output.target, joint.child);
+    if (output.ref && output.ref !== output.target) joint.inferredReference = output.ref;
+  }
+  for (const joint of mapped) {
+    const linked = linksByMember.get(joint.inferredReference);
+    if (linked && linked !== joint.child && !(xgun && xgunLinks[joint.key]) &&
+        !model.psMapping?.[joint.key]?.parent) joint.parent = linked;
+  }
+  if (xgun && model.members.some(member => member.id === "Cylinder" && member.type === "cylinder")) {
+    const drive = model.members.find(member => member.id === "Cylinder");
+    if (!mapped.some(joint => joint.name.toLowerCase() === "j2")) {
+      append("aux", "wear", "j2", "P", "fixed_link", "lnk2", "插件辅助");
+      mapped.at(-1).description = "X 枪插件的磨量补偿关节，按 " + drive.driver + " 的方向和磨量参数配置。";
+    }
+  }
+  return mapped;
+}
+
+function jointForest(joints) {
+  const children = new Map();
+  const inbound = new Set();
+  const visited = new Set();
+  const expanded = new Set();
+  const issues = new Set();
+  for (const joint of joints) {
+    if (!children.has(joint.parent)) children.set(joint.parent, []);
+    children.get(joint.parent).push(joint);
+    if (inbound.has(joint.child)) issues.add("同一个子 Link 对应多个 Joint，核对父子关系。");
+    inbound.add(joint.child);
+  }
+  function visit(link, ancestors) {
+    if (ancestors.has(link)) {
+      issues.add("映射中存在环路，核对 PS 关节的父子顺序。");
+      return { link, repeated: true, branches: [] };
+    }
+    if (expanded.has(link)) return { link, repeated: true, branches: [] };
+    expanded.add(link);
+    const path = new Set(ancestors).add(link);
+    const branches = [];
+    for (const joint of children.get(link) || []) {
+      if (visited.has(joint.key)) continue;
+      visited.add(joint.key);
+      branches.push({ joint, child: visit(joint.child, path) });
+    }
+    return { link, repeated: false, branches };
+  }
+  const roots = [];
+  for (const parent of children.keys()) if (!inbound.has(parent)) roots.push(visit(parent, new Set()));
+  for (const parent of children.keys()) if (!expanded.has(parent)) roots.push(visit(parent, new Set()));
+  return { roots, issues: [...issues] };
+}
+
+function validateMapping(model) {
+  const mapping = model.psMapping;
+  if (mapping === undefined) return;
+  if (!mapping || typeof mapping !== "object" || Array.isArray(mapping)) throw new Error("PS Link 映射格式无效。");
+  for (const [key, pair] of Object.entries(mapping)) {
+    if (!/^(member|output):[A-Za-z_][A-Za-z_0-9]*$/.test(key) || !pair ||
+        Object.keys(pair).some(field => !["parent", "child"].includes(field) ||
+          typeof pair[field] !== "string" || pair[field].length > 80) ||
+        typeof pair !== "object" || Array.isArray(pair)) throw new Error("PS Link 映射内容无效。");
+  }
+}
+  </script>
+  <script id="app">
+"use strict";
+
+const { solve, validate, isDrive, DEG } = window.Kinematics;
+const { factories, node: makeNode, member: makeMember, output: makeOutput } = window.KinematicsExamples;
+const $ = id => document.getElementById(id);
+const canvas = $("canvas");
+const ctx = canvas.getContext("2d");
+const storageKey = "txtools.kinematics.v1";
+const nodeTypes = { fixed: "固定点", free: "活动点", guide: "导轨滑块" };
+const memberTypes = { rigid: "刚性连杆", rotary: "旋转驱动", linear: "定轴直线驱动", cylinder: "铰接伸缩驱动" };
+const outputTypes = { angle: "相对转角", stroke: "驱动位移", guide: "导轨位移" };
+const state = {
+  model: load(), selection: null, selections: new Map(), tab: "formula", surface: "geometry",
+  mode: "select", start: null, result: null, drag: null, snap: false, space: false,
+  undo: [], redo: [], driveEdit: null
+};
+const view = { x: 0, y: 0, zoom: 1, width: 0, height: 0 };
+const format = (number, digits = 3) => Number.isFinite(number) ? Number(number.toFixed(digits)).toString() : "—";
+const escape = value => String(value ?? "").replace(/[&<>"']/g, character =>
+  ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[character]);
+
+function load() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(storageKey));
+    if (saved && typeof saved.name === "string") {
+      // Partially built models can be valid projects even without an assembled pose.
+      validate(saved);
+      validateMapping(saved);
+      if (isXGunLayout(saved)) saved.psTemplate = "xgun";
+      return saved;
+    }
+  } catch { /* The example is also available when file storage is disabled. */ }
+  return factories.xgun();
+}
+
+function save() {
+  try { localStorage.setItem(storageKey, JSON.stringify(state.model)); } catch { /* JSON export remains available. */ }
+}
+
+function feedback(message) {
+  $("feedback").textContent = message;
+  $("feedback").hidden = false;
+  clearTimeout(feedback.timer);
+  feedback.timer = setTimeout(() => { $("feedback").hidden = true; }, 2800);
+}
+
+function unique(items, prefix, key = "id") {
+  let number = 1;
+  const occupied = new Set(items.map(item => String(item[key]).toLowerCase()));
+  while (occupied.has((prefix + number).toLowerCase())) number++;
+  return prefix + number;
+}
+
+function jointName(prefix) {
+  return unique([
+    ...state.model.members.filter(isDrive).map(member => ({ name: member.driver })),
+    ...state.model.outputs
+  ], prefix, "name");
+}
+
+function listOf(kind) {
+  if (kind === "aux") return jointsFor(state.model).filter(item => item.kind === "aux");
+  return state.model[{ node: "nodes", member: "members", output: "outputs" }[kind]];
+}
+
+function selected() {
+  return state.selection && listOf(state.selection.kind).find(item => item.id === state.selection.id);
+}
+
+function hasSelection(kind, id) {
+  return state.selections.has(jointKey(kind, id));
+}
+
+function setSelection(items, additive = false, toggle = false, tab = "property") {
+  if (!additive) state.selections.clear();
+  for (const item of items) {
+    const key = jointKey(item.kind, item.id);
+    if (toggle && state.selections.has(key)) state.selections.delete(key);
+    else {
+      state.selections.delete(key);
+      state.selections.set(key, item);
+    }
+  }
+  state.selection = [...state.selections.values()].at(-1) || null;
+  if (state.selection) state.tab = tab;
+}
+
+function select(kind, id, additive = false, toggle = false) {
+  setSelection(id ? [{ kind, id }] : [], additive, toggle);
+  refreshSelection();
+}
+
+function refreshSelection() {
+  renderStructure();
+  renderDetails();
+  for (const button of document.querySelectorAll(".joint-item[data-kind]")) {
+    button.setAttribute("aria-pressed", String(hasSelection(button.dataset.kind, button.dataset.id)));
+  }
+  for (const card of document.querySelectorAll(".formula-card[data-output]")) {
+    card.classList.toggle("selected-formula", hasSelection("output", card.dataset.output));
+  }
+  updateModeNote();
+  draw();
+}
+
+function snapshot() {
+  return { model: structuredClone(state.model), selections: [...state.selections.values()], tab: state.tab };
+}
+
+function remember(before) {
+  if (JSON.stringify(before.model) === JSON.stringify(state.model)) return;
+  state.undo.push(before);
+  if (state.undo.length > 60) state.undo.shift();
+  state.redo.length = 0;
+  updateHistoryButtons();
+}
+
+function finishDriveEdit() {
+  if (!state.driveEdit) return;
+  const before = state.driveEdit;
+  state.driveEdit = null;
+  remember(before);
+  updateHistoryButtons();
+}
+
+function beforeEdit() {
+  finishDriveEdit();
+  return snapshot();
+}
+
+function updateHistoryButtons() {
+  $("undo").disabled = !state.undo.length && !state.driveEdit;
+  $("redo").disabled = !state.redo.length || Boolean(state.driveEdit);
+}
+
+function travelHistory(from, to, label) {
+  finishDriveEdit();
+  if (!from.length) return;
+  cancelGesture();
+  const before = from.pop();
+  to.push(snapshot());
+  state.model = before.model;
+  setSelection(before.selections.filter(({ kind, id }) => listOf(kind).some(item => item.id === id)));
+  state.tab = before.tab;
+  $("project-name").value = state.model.name;
+  render();
+  feedback(label);
+}
+
+function setMode(mode) {
+  cancelGesture();
+  state.mode = mode;
+  for (const button of document.querySelectorAll("button[data-mode]")) button.setAttribute("aria-pressed", String(button.dataset.mode === mode));
+  canvas.dataset.mode = mode;
+  setSurface("geometry");
+}
+
+function setSurface(surface) {
+  cancelGesture();
+  state.surface = surface;
+  const geometry = surface === "geometry";
+  $("geometry-tools").hidden = !geometry;
+  $("drawing").hidden = !geometry;
+  $("ps-view").hidden = geometry;
+  for (const button of document.querySelectorAll("button[data-surface]")) {
+    button.setAttribute("aria-pressed", String(button.dataset.surface === surface));
+  }
+  if (geometry) resize();
+  else renderPS();
+}
+
+function updateModel(model) {
+  const before = beforeEdit();
+  if (isXGunLayout(model)) model.psTemplate = "xgun";
+  state.model = model;
+  setSelection([]);
+  state.tab = "formula";
+  state.result = null;
+  $("project-name").value = model.name;
+  $("ps-search").value = "";
+  if (!model.nodes.length) setMode("select");
+  else cancelGesture();
+  remember(before);
+  render();
+  if (state.surface === "geometry") fit();
+}
+
+function render() {
+  renderStructure();
+  renderDrives();
+  renderDetails();
+  renderMotion();
+  renderPS();
+  updateHistoryButtons();
+  save();
+}
+
+function renderStructure() {
+  const { nodes, members, outputs } = state.model;
+  const list = $("structure-list");
+  const active = document.activeElement;
+  const restoreFocus = active && list.contains(active) ? active.dataset : null;
+  $("counts").textContent = nodes.length + " 节点 · " + members.length + " 杆件";
+  function group(kind, title, items, typeOf, markerOf, action, button) {
+    return '<div class="entity-group"><div class="group-heading"><h3>' + title + '</h3>' +
+      '<button type="button" data-action="' + action + '">' + button + '</button></div>' +
+      (items.length ? items.map(item => {
+        const on = hasSelection(kind, item.id);
+        return '<button type="button" class="entity" data-kind="' + kind + '" data-id="' + escape(item.id) +
+          '" aria-pressed="' + on + '" title="' + escape(item.name) + '"><span class="dot ' + markerOf(item) +
+          '"></span><span>' + escape(item.name) + '</span><span class="quiet">' + typeOf(item) + '</span></button>';
+      }).join("") : '<p class="quiet">暂无</p>') + '</div>';
+  }
+  list.innerHTML =
+    group("node", "节点", nodes, item => ({ fixed: "固定", free: "活动", guide: "导轨" })[item.type],
+      item => item.type, "new-node", "加点") +
+    group("member", "杆件", members, item => isDrive(item) ? "驱动" : "刚性",
+      item => isDrive(item) ? "drive" : "length", "new-member", "连接") +
+    group("output", "输出关节", outputs, item => item.type === "angle" ? "角度" : "位移",
+      () => "output", "new-output", "添加");
+  if (restoreFocus) {
+    const replacement = [...list.querySelectorAll("button")].find(({ dataset }) =>
+      (restoreFocus.kind && dataset.kind === restoreFocus.kind && dataset.id === restoreFocus.id) ||
+      (restoreFocus.action && dataset.action === restoreFocus.action));
+    replacement?.focus({ preventScroll: true });
+  }
+}
+
+function renderDrives() {
+  const drives = state.model.members.filter(isDrive);
+  $("zero-drives").disabled = !drives.length;
+  $("drive-list").innerHTML = drives.map(member => {
+    const unit = member.type === "rotary" ? "°" : "mm";
+    const span = Math.max(member.type === "rotary" ? 180 : Math.ceil(Math.abs(member.length) || 100), Math.ceil(Math.abs(member.value)));
+    return '<div class="drive-item"><label for="value-' + escape(member.id) + '">' + escape(member.driver) +
+      ' <span class="quiet">(' + unit + ')</span></label><input type="number" step="any" class="drive-number" id="value-' +
+      escape(member.id) + '" data-drive="' + escape(member.id) + '" value="' + member.value +
+      '"><input type="range" min="' + -span + '" max="' + span + '" step="any" data-drive="' + escape(member.id) +
+      '" value="' + member.value + '" aria-label="' + escape(member.driver) + ' 驱动滑条"></div>';
+  }).join("") || '<p class="empty">在杆件属性中设置旋转或直线驱动。</p>';
+}
+
+function field(key, label, value, type = "number") {
+  const settings = type === "number" ? ' step="any"' : ' maxlength="80"';
+  return '<div class="property-field"><label for="field-' + key + '">' + label + '</label><input id="field-' +
+    key + '" data-field="' + key + '" type="' + type + '"' + settings + ' value="' + escape(value) + '"></div>';
+}
+
+function options(key, label, value, choices) {
+  return '<div class="property-field"><label for="field-' + key + '">' + label + '</label><select id="field-' +
+    key + '" data-field="' + key + '">' + choices.map(([id, text]) =>
+      '<option value="' + escape(id) + '"' + (String(id) === String(value) ? " selected" : "") + '>' +
+      escape(text) + '</option>').join("") + '</select></div>';
+}
+
+const pair = (a, b) => '<div class="property-row">' + a + b + '</div>';
+const memberOptions = filter => state.model.members.filter(filter).map(member => [member.id, member.name]);
+
+function renderPS() {
+  if (state.surface !== "ps") return;
+  const query = $("ps-search").value.trim().toLowerCase();
+  const joints = jointsFor(state.model);
+  const { roots, issues } = jointForest(joints);
+  const matches = joint => !query || [joint.name, joint.parent, joint.child].some(value => value.toLowerCase().includes(query));
+  const count = joints.filter(matches).length;
+  $("ps-note").textContent = state.model.psTemplate === "case111"
+    ? "按 111 设备的关节与 Link 关系显示。"
+    : isXGunLayout(state.model)
+      ? "按 TxTools X 枪插件的 Link 关系显示。点击 Joint 查看对应属性。"
+      : "按驱动与输出关节生成建议映射。点击 Joint 可填写 PS 中的父、子 Link 名。";
+  function branchMarkup(node) {
+    return node.branches.map(({ joint, child }) => {
+      const nested = branchMarkup(child);
+      if (!nested && !matches(joint)) return "";
+      return '<li><div class="joint-row"><button type="button" class="joint-item ' +
+        (joint.kind === "member" ? "joint-drive" : joint.kind === "aux" ? "joint-aux" : "joint-output") +
+        '" data-kind="' + joint.kind + '" data-id="' + escape(joint.id) + '" data-match="' + matches(joint) +
+        '" aria-pressed="' + hasSelection(joint.kind, joint.id) +
+        '" title="' + escape(joint.parent + " / " + joint.name + " / " + joint.child) + '"><span class="joint-type">' + joint.type +
+        '</span><strong>' + escape(joint.name) + '</strong><span class="joint-role">' + joint.role +
+        '</span></button><span class="joint-arrow" aria-hidden="true"></span>' + linkMarkup(child) + '</div>' +
+        (nested ? '<ul class="joint-branches">' + nested + '</ul>' : "") + '</li>';
+    }).join("");
+  }
+  function linkMarkup(node) {
+    return '<span class="link-card"><span>Link</span><strong>' + escape(node.link) + '</strong>' +
+      (node.repeated ? '<small>已在其他分支显示</small>' : "") + '</span>';
+  }
+  const trees = roots.map(root => {
+    const children = branchMarkup(root);
+    return children ? '<div class="joint-tree">' + linkMarkup(root) + '<ul class="joint-branches">' + children + '</ul></div>' : "";
+  }).join("");
+  $("ps-graph").innerHTML = '<p class="ps-key"><span>R 旋转</span><span>P 直线</span><span>' +
+    (query ? count + " / " + joints.length : joints.length) + ' 个 Joint</span></p>' +
+    (issues.length ? '<p class="ps-issues">' + escape(issues.join(" ")) + '</p>' : "") +
+    (trees || '<p class="empty">' + (query ? "没有匹配的 Joint 或 Link。" : "添加驱动或输出关节后，这里会显示对应的 Link 和 Joint。") + '</p>');
+}
+
+function jointProperties(kind, id) {
+  const joint = jointsFor(state.model).find(item => item.kind === kind && item.id === id);
+  if (!joint) return "";
+  return '<div class="ps-fields"><h3>PS 结构</h3>' +
+    pair(field("psParent", "父 Link", joint.parent, "text"), field("psChild", "子 Link", joint.child, "text")) +
+    '<p class="hint">清空字段可恢复参考名称。</p>' +
+    '<div class="property-actions"><button type="button" data-action="show-joint">在 PS 结构中查看</button>' +
+    (kind === "output" ? '<button type="button" data-action="show-formula">查看公式</button>' : "") + '</div></div>';
+}
+
+function outputTargets(type) {
+  if (type === "guide") return state.model.nodes.filter(node => node.type === "guide").map(node => [node.id, node.name]);
+  return memberOptions(member => type === "angle" ? member.type !== "linear" : ["linear", "cylinder"].includes(member.type));
+}
+
+function propertyMarkup(item, kind) {
+  const heading = { node: "节点", member: "杆件", output: "输出关节" }[kind];
+  let fields = field("name", kind === "output" ? "PS 关节名" : heading + "名称", item.name, "text");
+  if (kind === "node") {
+    fields += options("type", "约束类型", item.type, Object.entries(nodeTypes));
+    fields += pair(field("x", "X (mm)", item.x), field("y", "Y (mm)", item.y));
+    if (item.type === "guide") fields += field("axis", "导轨方向 (°)", item.axis);
+    if (item.type !== "fixed") {
+      fields += options("side", "装配分支", item.side, [[0, "由参考坐标选择"], [1, "正分支"], [-1, "负分支"]]);
+      fields += '<p class="hint">' + (item.type === "guide" ? "坐标同时定义导轨经过的点。" : "坐标作为零位装配的选支参考。") +
+        '正、负分支对应两种交点。</p>';
+    }
+  } else if (kind === "member") {
+    const endpoints = state.model.nodes.map(node => [node.id, node.name]);
+    fields += pair(options("a", "起点 A", item.a, endpoints), options("b", "终点 B", item.b, endpoints));
+    fields += options("type", "杆件类型", item.type, Object.entries(memberTypes));
+    const lengthLabel = { linear: "零位偏置 (mm)", cylinder: "零位缸长 (mm)" }[item.type] || "长度 (mm)";
+    fields += field("length", lengthLabel, item.length);
+    if (["rotary", "linear"].includes(item.type)) {
+      fields += field("angle", item.type === "linear" ? "导向角 (°)" : "零位方向 (°)", item.angle);
+      fields += options("ref", "方向参考", item.ref, [["", "全局 +X"], ...memberOptions(member =>
+        member.id !== item.id && member.type !== "linear")]);
+    }
+    if (isDrive(item)) {
+      fields += field("driver", "PS 驱动关节名", item.driver, "text");
+      fields += field("gain", "传动倍率", item.gain);
+      fields += '<p class="hint">实际增量 = 传动倍率 × 驱动输入。负倍率反转轴向。</p>';
+      fields += jointProperties(kind, item.id);
+    }
+  } else {
+    fields += options("type", "输出类型", item.type, Object.entries(outputTypes).filter(([type]) => outputTargets(type).length));
+    fields += options("target", item.type === "guide" ? "滑块节点" : "目标杆件", item.target, outputTargets(item.type));
+    if (item.type === "angle") fields += options("ref", "相对参考", item.ref, [["", "全局 +X"], ...memberOptions(member =>
+      member.type !== "linear" && member.id !== item.target)]);
+    fields += options("sign", "PS 轴方向", item.sign, [[1, "同向 (+)"], [-1, "反向 (-)"]]);
+    fields += jointProperties(kind, item.id);
+  }
+  return '<div class="detail-head"><h3>' + heading + '</h3></div><div class="property-form">' + fields +
+    '<button class="remove" data-action="remove" type="button">删除' + heading + '</button></div>';
+}
+
+function renderDetails() {
+  const formula = state.tab === "formula";
+  $("formula-panel").hidden = !formula;
+  $("property-panel").hidden = formula;
+  $("formula-tab").setAttribute("aria-pressed", String(formula));
+  $("property-tab").setAttribute("aria-pressed", String(!formula));
+  const item = selected();
+  if (state.selections.size > 1) {
+    const totals = ["node", "member", "output", "aux"].map(kind =>
+      [...state.selections.values()].filter(item => item.kind === kind).length);
+    const labels = ["节点", "杆件", "输出关节", "插件关节"];
+    $("property-panel").innerHTML = '<div class="detail-head"><h3>已选 ' + state.selections.size + ' 个对象</h3></div>' +
+      '<div class="property-form"><p class="hint">' + totals.map((count, index) => count ? count + " " + labels[index] : "")
+        .filter(Boolean).join(" · ") + '</p>' +
+      (totals[0] > 1 ? '<div class="property-actions"><button data-action="align-x" type="button">对齐 X</button>' +
+        '<button data-action="align-y" type="button">对齐 Y</button></div><p class="hint">以最近选中的节点参考坐标为基准。</p>' : "") +
+      (totals.slice(0, 3).some(Boolean) ? '<button class="remove" data-action="remove" type="button">删除所选</button>' : "") + '</div>';
+  } else if (state.selection?.kind === "aux" && item) {
+    $("property-panel").innerHTML = '<div class="detail-head"><h3>' + escape(item.name) + '</h3></div><div class="property-form">' +
+      '<p class="hint">' + escape(item.description) + '</p><p>' + escape(item.parent) + ' / ' + escape(item.child) + '</p>' +
+      '<p class="hint">该关节的配置由 X 枪插件生成。</p></div>';
+  } else {
+    $("property-panel").innerHTML = item
+      ? propertyMarkup(item, state.selection.kind)
+      : '<p class="empty">在画布、机构列表或 PS 结构中选择对象。</p>';
+  }
+}
+
+function renderFormulas(error) {
+  const formulas = state.result?.formulas || [];
+  const hasFormulas = formulas.some(item => item.formula);
+  $("formula-panel").innerHTML = '<div class="detail-head"><h3>PS Joint Dependency</h3><button type="button" data-action="copy-all"' +
+    (hasFormulas ? "" : " disabled") + '>复制全部</button></div>' +
+    '<p class="hint">按下列顺序录入 PS。T() 读取旋转关节，D() 读取移动关节。零位以所有驱动为零的姿态为准。</p>' +
+    (state.result?.travelLimits || []).map(({ driver, endpoints }) => '<p class="hint">' + escape(driver) +
+      ' 几何行程 ' + endpoints.map(value => format(value, 6)).join(' 至 ') + ' mm，端点为奇异位形。</p>').join("") +
+    (state.result?.conditional ? '<p class="hint">闭环包含额外约束，公式仅对同时满足闭环约束的驱动组合成立。</p>' : "") +
+    (error ? '<p class="error-text">' + escape(error) + '</p>' : "") +
+    (formulas.length ? formulas.map((item, index) => {
+      const value = state.result.current.problems.length ? NaN : item.value;
+      const reading = item.unit === "rad" ? format(value / DEG) + "° · " + format(value, 6) + " rad" : format(value, 6) + " mm";
+      return '<article class="formula-card' + (hasSelection("output", item.id) ? ' selected-formula' : '') +
+        '" data-output="' + escape(item.id) + '"><div class="formula-head"><strong>' + escape(item.name) + '</strong>' +
+        (item.formula ? '<button type="button" data-copy="' + index + '">复制</button></div><p class="formula-meta">' +
+          (Number.isFinite(value) ? reading : "当前姿态无有效读数") + ' · ' + item.formula.length + ' 字符</p>' +
+          (item.dependencies.length ? '<p class="hint">引用 ' + escape(item.dependencies.join("、")) + '</p>' : "") +
+          '<textarea readonly wrap="soft" aria-label="' +
+          escape(item.name) + ' 的 PS 公式">' + escape(item.formula) + '</textarea>' :
+          '</div><p class="error-text">' + escape(item.error) + '</p>') + '</article>';
+    }).join("") : '<p class="empty">添加输出关节以生成公式。</p>');
+}
+
+function renderMotion() {
+  let error = "";
+  let kind = "empty";
+  let status = "在画布上添加节点和杆件，定位机构的零位。";
+  state.result = null;
+  if (state.model.nodes.length) {
+    try {
+      state.result = solve(state.model);
+      const { reference, current, formulas, conditional } = state.result;
+      const warnings = [...new Set([...reference.warnings.map(text => "零位：" + text), ...current.warnings])];
+      const count = formulas.filter(item => item.formula).length;
+      if (current.problems.length) {
+        kind = "error";
+        status = current.problems.join(" ");
+      } else {
+        const validity = conditional ? "当前驱动组合闭合，输出受额外闭环约束。" : "当前姿态可装配。";
+        kind = warnings.length || conditional || count < formulas.length ? "warning" : "ok";
+        status = validity + " 已生成 " + count + " 条公式。" + (warnings.length ? " " + warnings.join(" ") : "");
+      }
+    } catch (issue) {
+      error = issue.message;
+      kind = "error";
+      status = error;
+    }
+  }
+  const banner = $("solve-status");
+  banner.dataset.kind = kind;
+  if (banner.textContent !== status) banner.textContent = status;
+  updateModeNote();
+  renderFormulas(error);
+  draw();
+}
+
+function updateModeNote() {
+  const notes = {
+    select: "拖节点拉杆 · 拖空白框选 · 滚轮缩放",
+    node: "点击画布放置节点。首个节点默认为固定点。",
+    member: state.start ? "点击另一节点，或点击空白新建末端" : "点击节点指定杆件起点",
+    move: "拖动节点，移动选中的参考坐标",
+    pan: "拖动画布平移 · 滚轮缩放"
+  };
+  $("mode-note").textContent = notes[state.mode] + (state.selections.size ? " · 已选 " + state.selections.size : "");
+}
+
+function screen(position) {
+  return { x: view.width / 2 + (position.x - view.x) * view.zoom,
+    y: view.height / 2 - (position.y - view.y) * view.zoom };
+}
+
+function world(position) {
+  return { x: view.x + (position.x - view.width / 2) / view.zoom,
+    y: view.y - (position.y - view.height / 2) / view.zoom };
+}
+
+function fit() {
+  const posed = Object.values(state.result?.reference.positions || {});
+  const current = Object.values(state.result?.current.positions || {});
+  const points = [...state.model.nodes, ...posed, ...current];
+  if (!points.length) points.push({ x: -100, y: -100 }, { x: 100, y: 100 });
+  const xs = points.map(point => point.x);
+  const ys = points.map(point => point.y);
+  const minX = Math.min(...xs);
+  const maxX = Math.max(...xs);
+  const minY = Math.min(...ys);
+  const maxY = Math.max(...ys);
+  view.x = (minX + maxX) / 2;
+  view.y = (minY + maxY) / 2;
+  view.zoom = Math.max(0.005, Math.min(16, (view.width - 112) / Math.max(80, maxX - minX),
+    (view.height - 114) / Math.max(80, maxY - minY)));
+  draw();
+}
+
+function resize() {
+  const rect = canvas.getBoundingClientRect();
+  if (!rect.width || !rect.height) return;
+  const ratio = window.devicePixelRatio || 1;
+  const initial = !view.width;
+  view.width = rect.width;
+  view.height = rect.height;
+  canvas.width = Math.round(rect.width * ratio);
+  canvas.height = Math.round(rect.height * ratio);
+  ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+  if (initial) fit();
+  else draw();
+  updateModeNote();
+}
+
+function line(a, b, color, width, dash = []) {
+  ctx.beginPath();
+  ctx.strokeStyle = color;
+  ctx.lineWidth = width;
+  ctx.setLineDash(dash);
+  ctx.moveTo(a.x, a.y);
+  ctx.lineTo(b.x, b.y);
+  ctx.stroke();
+  ctx.setLineDash([]);
+}
+
+function tag(text, x, y, color = "#214653") {
+  ctx.font = "600 13px Segoe UI, Microsoft YaHei, sans-serif";
+  ctx.lineWidth = 4;
+  ctx.strokeStyle = "#f5fafb";
+  ctx.strokeText(text, x, y);
+  ctx.fillStyle = color;
+  ctx.fillText(text, x, y);
+}
+
+function currentPositions() {
+  return new Map(state.model.nodes.map(node => {
+    const current = state.result?.current.positions[node.id];
+    const zero = state.result?.reference.positions[node.id];
+    return [node.id, screen(current || zero || node)];
+  }));
+}
+
+function drawingPositions() {
+  const positions = currentPositions();
+  const drag = state.drag;
+  if (drag?.kind === "move" && drag.moved) {
+    for (const id of drag.nodes) {
+      const point = positions.get(id);
+      positions.set(id, { x: point.x + drag.delta.x * view.zoom, y: point.y - drag.delta.y * view.zoom });
+    }
+  }
+  return positions;
+}
+
+function draw() {
+  if (!view.width || state.surface !== "geometry") return;
+  ctx.clearRect(0, 0, view.width, view.height);
+  const topLeft = world({ x: 0, y: 0 });
+  const bottomRight = world({ x: view.width, y: view.height });
+  const magnitude = Math.pow(10, Math.floor(Math.log10(42 / view.zoom)));
+  const base = 42 / view.zoom / magnitude;
+  const step = magnitude * (base <= 1 ? 1 : base <= 2 ? 2 : base <= 5 ? 5 : 10);
+  const firstX = Math.ceil(topLeft.x / step) * step;
+  const firstY = Math.ceil(bottomRight.y / step) * step;
+  for (let index = 0; index <= Math.ceil(view.width / 42) + 1; index++) {
+    const x = firstX + index * step;
+    if (x > bottomRight.x) break;
+    const position = screen({ x, y: 0 });
+    line({ x: position.x, y: 0 }, { x: position.x, y: view.height }, "#dce8ec", 1);
+  }
+  for (let index = 0; index <= Math.ceil(view.height / 42) + 1; index++) {
+    const y = firstY + index * step;
+    if (y > topLeft.y) break;
+    const position = screen({ x: 0, y });
+    line({ x: 0, y: position.y }, { x: view.width, y: position.y }, "#dce8ec", 1);
+  }
+  const origin = screen({ x: 0, y: 0 });
+  line({ x: origin.x, y: 0 }, { x: origin.x, y: view.height }, "#bacdd5", 1.3);
+  line({ x: 0, y: origin.y }, { x: view.width, y: origin.y }, "#bacdd5", 1.3);
+  if (origin.x >= 0 && origin.y >= 15 && origin.x < view.width - 35 && origin.y < view.height) {
+    tag("0", origin.x + 6, origin.y - 6, "#5b7481");
+  }
+  tag(format(step) + " mm / 格", 11, view.height - 13, "#4c6570");
+
+  for (const node of state.model.nodes.filter(item => item.type === "guide")) {
+    const start = screen(node);
+    const angle = node.axis * DEG;
+    const radius = Math.hypot(view.width, view.height) + Math.hypot(start.x - view.width / 2, start.y - view.height / 2);
+    const dx = Math.cos(angle) * radius;
+    const dy = -Math.sin(angle) * radius;
+    line({ x: start.x - dx, y: start.y - dy }, { x: start.x + dx, y: start.y + dy }, "#af824c", 1.8, [7, 6]);
+  }
+  const reference = state.result?.reference.positions;
+  const live = drawingPositions();
+  const outputNodes = new Set();
+  const outputMembers = new Set();
+  for (const output of state.model.outputs) {
+    if (hasSelection("output", output.id)) (output.type === "guide" ? outputNodes : outputMembers).add(output.target);
+  }
+  for (const member of state.model.members) {
+    if (reference) line(screen(reference[member.a]), screen(reference[member.b]), "#a9bac3", 2.6, [5, 5]);
+  }
+  for (const member of state.model.members) {
+    const a = live.get(member.a);
+    const b = live.get(member.b);
+    const active = hasSelection("member", member.id) || outputMembers.has(member.id);
+    const color = isDrive(member) ? "#008477" : "#3b5c6d";
+    const unavailable = !state.result?.current.positions[member.a] || !state.result?.current.positions[member.b];
+    const dash = unavailable ? [5, 5] : [];
+    if (active) line(a, b, "#c0e6e1", 11, dash);
+    line(a, b, color, active ? 5 : 3.5, dash);
+    tag(member.name, (a.x + b.x) / 2 + 5, (a.y + b.y) / 2 - 9, color);
+  }
+  for (const node of state.model.nodes) {
+    const p = live.get(node.id);
+    const active = state.start === node.id || hasSelection("node", node.id) || outputNodes.has(node.id);
+    ctx.beginPath();
+    if (node.type === "fixed") {
+      line({ x: p.x - 11, y: p.y + 10 }, { x: p.x + 11, y: p.y + 10 }, "#6d8590", 1.6);
+      ctx.beginPath();
+      ctx.rect(p.x - 5, p.y - 5, 10, 10);
+    } else if (node.type === "guide") {
+      ctx.rect(p.x - 6, p.y - 4, 12, 8);
+    } else {
+      ctx.arc(p.x, p.y, 5, 0, 2 * Math.PI);
+    }
+    ctx.fillStyle = active ? "#008477" : "#fff";
+    ctx.strokeStyle = active ? "#005b59" : "#345867";
+    ctx.lineWidth = active ? 3 : 1.8;
+    ctx.fill();
+    ctx.stroke();
+    tag(node.name, p.x + 10, p.y - 7);
+  }
+  const drag = state.drag;
+  if (drag?.kind === "connect" && drag.moved) {
+    const from = live.get(drag.node.id);
+    const target = hitNode(drag.to, live);
+    const to = target ? live.get(target.id) : screen(snapPosition(world(drag.to)));
+    line(from, to, "#007769", 2.6, [6, 4]);
+    ctx.beginPath();
+    ctx.arc(to.x, to.y, 7, 0, 2 * Math.PI);
+    ctx.strokeStyle = "#007769";
+    ctx.lineWidth = 2;
+    ctx.stroke();
+    const fromWorld = world(from);
+    const toWorld = world(to);
+    tag((target && target.id !== drag.node.id ? target.name + " · " : "") +
+      format(Math.hypot(toWorld.x - fromWorld.x, toWorld.y - fromWorld.y), 1) + " mm", to.x + 10, to.y - 8);
+  }
+  if (drag?.kind === "box" && drag.moved) {
+    const { x, y, right, bottom } = bounds(drag.p, drag.to);
+    const crossing = drag.to.x < drag.p.x;
+    ctx.fillStyle = crossing ? "#0b806b22" : "#287ea026";
+    ctx.strokeStyle = crossing ? "#077a64" : "#1b7597";
+    ctx.lineWidth = 1.5;
+    ctx.setLineDash(crossing ? [5, 4] : []);
+    ctx.fillRect(x, y, right - x, bottom - y);
+    ctx.strokeRect(x, y, right - x, bottom - y);
+    ctx.setLineDash([]);
+  }
+}
+
+function canvasPoint(event) {
+  const rect = canvas.getBoundingClientRect();
+  return { x: event.clientX - rect.left, y: event.clientY - rect.top };
+}
+
+function hitNode(p, positions) {
+  let best = 16;
+  let match = null;
+  for (const [id, point] of positions) {
+    const distance = Math.hypot(point.x - p.x, point.y - p.y);
+    if (distance < best) {
+      best = distance;
+      match = state.model.nodes.find(node => node.id === id);
+    }
+  }
+  return match;
+}
+
+function hitMember(p, positions) {
+  let best = 10;
+  let match = null;
+  for (const member of state.model.members) {
+    const a = positions.get(member.a);
+    const b = positions.get(member.b);
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
+    const length = dx * dx + dy * dy;
+    if (!length) continue;
+    const t = Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / length));
+    const distance = Math.hypot(p.x - a.x - t * dx, p.y - a.y - t * dy);
+    if (distance < best) {
+      best = distance;
+      match = member;
+    }
+  }
+  return match;
+}
+
+function snapPosition(position) {
+  return state.snap ? { x: Math.round(position.x / 10) * 10, y: Math.round(position.y / 10) * 10 } : position;
+}
+
+function makeCanvasNode(position) {
+  const id = unique(state.model.nodes, "P");
+  const point = makeNode(id, Number(position.x.toFixed(3)), Number(position.y.toFixed(3)),
+    state.model.nodes.length ? "free" : "fixed");
+  state.model.nodes.push(point);
+  return point;
+}
+
+function addNode(position) {
+  const before = beforeEdit();
+  const point = makeCanvasNode(snapPosition(position));
+  setSelection([{ kind: "node", id: point.id }]);
+  remember(before);
+  render();
+}
+
+function addMember(a, b, position) {
+  if (b?.id === a.id) return;
+  const existing = b && state.model.members.find(member =>
+    (member.a === a.id && member.b === b.id) || (member.a === b.id && member.b === a.id));
+  if (existing) {
+    state.start = null;
+    select("member", existing.id);
+    feedback("这两个节点已有连杆。");
+    return;
+  }
+  const before = beforeEdit();
+  const id = unique(state.model.members, "L");
+  const zero = state.result?.reference.positions;
+  const first = zero?.[a.id] || a;
+  if (!b) {
+    const end = snapPosition(position);
+    if (Math.hypot(end.x - first.x, end.y - first.y) < 0.001) {
+      feedback("请把杆件末端放到与起点不同的位置。");
+      return;
+    }
+    b = makeCanvasNode(end);
+  }
+  const second = zero?.[b.id] || b;
+  const length = Math.hypot(second.x - first.x, second.y - first.y);
+  const angle = Math.atan2(second.y - first.y, second.x - first.x) / DEG;
+  const member = makeMember(id, a.id, b.id, "rigid", length || 50,
+    { angle, driver: jointName("drive_") });
+  state.model.members.push(member);
+  const outputId = unique(state.model.outputs, "out");
+  state.model.outputs.push({ ...makeOutput(jointName("j"), "angle", id), id: outputId });
+  state.start = null;
+  setSelection([{ kind: "member", id }]);
+  remember(before);
+  render();
+}
+
+function addOutput() {
+  const kinds = Object.keys(outputTypes).filter(type => outputTargets(type).length);
+  if (!kinds.length) {
+    feedback("请先添加杆件或导轨滑块。");
+    return;
+  }
+  const before = beforeEdit();
+  const preferred = state.selection?.kind === "node" ? "guide" : state.selection?.kind === "member"
+    && selected().type === "linear" ? "stroke" : "angle";
+  const type = kinds.includes(preferred) ? preferred : kinds[0];
+  const target = outputTargets(type).find(([id]) => id === state.selection?.id)?.[0] || outputTargets(type)[0][0];
+  const id = unique(state.model.outputs, "out");
+  state.model.outputs.push({ ...makeOutput(jointName("j"), type, target), id });
+  setSelection([{ kind: "output", id }]);
+  remember(before);
+  render();
+}
+
+function cleanReferences(deletedNodes, deletedMembers) {
+  const affected = new Set(deletedMembers);
+  for (const member of state.model.members) {
+    if (affected.has(member.ref)) member.ref = "";
+  }
+  state.model.outputs = state.model.outputs.filter(output => output.type === "guide"
+    ? !deletedNodes.includes(output.target) : !affected.has(output.target));
+  for (const output of state.model.outputs) {
+    if (affected.has(output.ref)) output.ref = "";
+  }
+}
+
+function remove() {
+  const deleting = [...state.selections.values()].filter(item => item.kind !== "aux");
+  if (!deleting.length) return;
+  const before = beforeEdit();
+  const nodes = state.model.nodes.filter(node => hasSelection("node", node.id)).map(node => node.id);
+  const members = state.model.members.filter(member => hasSelection("member", member.id) ||
+    nodes.includes(member.a) || nodes.includes(member.b)).map(member => member.id);
+  const previousOutputs = state.model.outputs.map(output => output.id);
+  state.model.nodes = state.model.nodes.filter(node => !nodes.includes(node.id));
+  state.model.members = state.model.members.filter(member => !members.includes(member.id));
+  state.model.outputs = state.model.outputs.filter(output => !hasSelection("output", output.id));
+  cleanReferences(nodes, members);
+  clearUnusedMappings();
+  const count = nodes.length + members.length + previousOutputs.length - state.model.outputs.length;
+  setSelection([]);
+  cancelGesture();
+  remember(before);
+  render();
+  feedback("已删除 " + count + " 个对象。可撤销恢复。");
+}
+
+function clearUnusedMappings() {
+  if (!state.model.psMapping) return;
+  const used = new Set(jointsFor(state.model).map(item => item.key));
+  for (const key of Object.keys(state.model.psMapping)) {
+    if (!used.has(key)) delete state.model.psMapping[key];
+  }
+}
+
+function alignSelection(axis) {
+  const selected = [...state.selections.values()].filter(item => item.kind === "node").map(item => item.id);
+  if (selected.length < 2) return;
+  const before = beforeEdit();
+  const anchor = state.model.nodes.find(node => node.id === selected.at(-1))[axis];
+  for (const node of state.model.nodes) if (selected.includes(node.id)) node[axis] = anchor;
+  remember(before);
+  render();
+}
+
+function changeProperty(event) {
+  const field = event.target.dataset.field;
+  const item = selected();
+  if (!field || !item) return;
+  const before = beforeEdit();
+  const kind = state.selection.kind;
+  if (field === "psParent" || field === "psChild") {
+    const value = event.target.value.trim();
+    const key = jointKey(kind, item.id);
+    const side = field === "psParent" ? "parent" : "child";
+    const currentJoint = jointsFor(state.model).find(joint => joint.key === key);
+    if (value === currentJoint[side]) {
+      event.target.value = value;
+      return;
+    }
+    const mapping = state.model.psMapping ??= {};
+    const pair = mapping[key] ??= {};
+    if (value) pair[side] = value;
+    else delete pair[side];
+    if (!Object.keys(pair).length) delete mapping[key];
+    if (!Object.keys(mapping).length) delete state.model.psMapping;
+    const joint = jointsFor(state.model).find(joint => joint.key === key);
+    event.target.value = joint[side];
+    remember(before);
+    renderPS();
+    save();
+    return;
+  }
+  const old = item[field];
+  const numeric = typeof old === "number";
+  const value = numeric ? (event.target.type === "number" ? event.target.valueAsNumber : Number(event.target.value))
+    : event.target.value.trim();
+  item[field] = value;
+  if (field === "type") {
+    if (kind === "output") {
+      item.target = outputTargets(value)[0][0];
+      item.ref = "";
+    } else if (kind === "member") {
+      if (!["linear", "rotary"].includes(value)) item.ref = "";
+      if (value !== "linear" && item.length <= 0) item.length = 50;
+      if (value === "linear") {
+        for (const member of state.model.members) if (member.ref === item.id) member.ref = "";
+        for (const output of state.model.outputs) if (output.ref === item.id) output.ref = "";
+      }
+      for (const output of state.model.outputs.filter(entry => entry.type !== "guide" && entry.target === item.id)) {
+        if (value === "linear") output.type = "stroke";
+        if (output.type === "stroke" && !["linear", "cylinder"].includes(value)) output.type = "angle";
+        if (output.type !== "angle") output.ref = "";
+      }
+    } else if (old === "guide" && value !== "guide") {
+      cleanReferences([item.id], []);
+    }
+  }
+  if (field === "target" && item.ref === value) item.ref = "";
+  let valid = true;
+  try {
+    validate(state.model);
+  } catch (error) {
+    valid = false;
+    state.model = before.model;
+    event.target.value = old;
+    feedback(error.message);
+  }
+  if (valid) {
+    clearUnusedMappings();
+    remember(before);
+  }
+  renderStructure();
+  if (valid && ["type", "target"].includes(field)) renderDetails();
+  if (kind === "member") renderDrives();
+  renderMotion();
+  renderPS();
+  save();
+}
+
+function changeDrive(event) {
+  const control = event.target;
+  if (!control.dataset.drive || !Number.isFinite(control.valueAsNumber)) return;
+  const member = state.model.members.find(item => item.id === control.dataset.drive);
+  if (member.value === control.valueAsNumber) return;
+  if (!state.driveEdit) state.driveEdit = snapshot();
+  member.value = control.valueAsNumber;
+  const paired = Array.from($("drive-list").querySelectorAll("input")).find(input => input !== control && input.dataset.drive === member.id);
+  if (paired?.type === "range" && Math.abs(member.value) > Number(paired.max)) {
+    paired.max = Math.ceil(Math.abs(member.value));
+    paired.min = -paired.max;
+  }
+  if (paired) paired.value = member.value;
+  renderMotion();
+  updateHistoryButtons();
+  save();
+}
+
+function download(name, data, type) {
+  const url = URL.createObjectURL(new Blob([data], { type }));
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = name;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+async function copy(text, all = false) {
+  try {
+    await navigator.clipboard.writeText(text);
+    feedback("已复制公式。");
+  } catch {
+    if (!all) {
+      feedback("剪贴板不可用。请选择公式文本后复制。");
+      return;
+    }
+    download("PS-Joint-Dependency.txt", text, "text/plain;charset=utf-8");
+    feedback("剪贴板不可用，已下载公式文本。");
+  }
+}
+
+function bounds(a, b) {
+  return { x: Math.min(a.x, b.x), y: Math.min(a.y, b.y),
+    right: Math.max(a.x, b.x), bottom: Math.max(a.y, b.y) };
+}
+
+function segmentCrosses(a, b, box) {
+  let start = 0;
+  let end = 1;
+  for (const [axis, min, max] of [["x", box.x, box.right], ["y", box.y, box.bottom]]) {
+    const step = b[axis] - a[axis];
+    if (!step) {
+      if (a[axis] < min || a[axis] > max) return false;
+      continue;
+    }
+    const t1 = (min - a[axis]) / step;
+    const t2 = (max - a[axis]) / step;
+    start = Math.max(start, Math.min(t1, t2));
+    end = Math.min(end, Math.max(t1, t2));
+    if (start > end) return false;
+  }
+  return true;
+}
+
+function selectBox(drag) {
+  const box = bounds(drag.p, drag.to);
+  const crossing = drag.to.x < drag.p.x;
+  const positions = currentPositions();
+  const inside = point => point.x >= box.x && point.x <= box.right && point.y >= box.y && point.y <= box.bottom;
+  const nodes = state.model.nodes.filter(node => inside(positions.get(node.id))).map(node => ({ kind: "node", id: node.id }));
+  const members = state.model.members.filter(member => {
+    const a = positions.get(member.a);
+    const b = positions.get(member.b);
+    return crossing ? segmentCrosses(a, b, box) : inside(a) && inside(b);
+  }).map(member => ({ kind: "member", id: member.id }));
+  setSelection([...members, ...nodes], drag.additive);
+  refreshSelection();
+}
+
+function cancelGesture() {
+  const drag = state.drag;
+  state.drag = null;
+  state.start = null;
+  if (drag && canvas.hasPointerCapture(drag.pointer)) canvas.releasePointerCapture(drag.pointer);
+  updateModeNote();
+  draw();
+}
+
+function beginGesture(event) {
+  if (state.drag || (event.button !== 0 && event.button !== 1)) return;
+  const p = canvasPoint(event);
+  const drag = { p, to: p, pointer: event.pointerId, additive: event.shiftKey || event.ctrlKey || event.metaKey,
+    toggle: event.ctrlKey || event.metaKey };
+  if (event.button === 1 || state.space || state.mode === "pan") {
+    Object.assign(drag, { kind: "pan", origin: { x: view.x, y: view.y } });
+  } else {
+    const positions = currentPositions();
+    const node = hitNode(p, positions);
+    const member = node ? null : hitMember(p, positions);
+    if (state.mode === "node") drag.kind = "place";
+    else if (state.mode === "member" && state.start) Object.assign(drag, { kind: "end", node });
+    else if (node && (state.mode === "move" || event.altKey)) {
+      const picked = [...state.selections.values()].filter(item => item.kind === "node").map(item => item.id);
+      Object.assign(drag, { kind: "move", node, nodes: picked.includes(node.id) ? picked : [node.id] });
+    } else if (node) Object.assign(drag, { kind: "connect", node });
+    else if (state.mode === "member") return;
+    else if (member) Object.assign(drag, { kind: "pick-member", member });
+    else drag.kind = "box";
+  }
+  event.preventDefault();
+  canvas.focus({ preventScroll: true });
+  canvas.setPointerCapture(event.pointerId);
+  state.drag = drag;
+}
+
+function updateGesture(event) {
+  const drag = state.drag;
+  if (!drag || drag.pointer !== event.pointerId) return;
+  const p = canvasPoint(event);
+  const dx = p.x - drag.p.x;
+  const dy = p.y - drag.p.y;
+  if (!drag.moved && Math.hypot(dx, dy) < 5) return;
+  drag.moved = true;
+  drag.to = p;
+  if (drag.kind === "pick-member") drag.kind = "box";
+  if (drag.kind === "move") {
+    const target = snapPosition({ x: drag.node.x + dx / view.zoom, y: drag.node.y - dy / view.zoom });
+    drag.delta = { x: target.x - drag.node.x, y: target.y - drag.node.y };
+  }
+  if (drag.kind === "pan") {
+    view.x = drag.origin.x - dx / view.zoom;
+    view.y = drag.origin.y + dy / view.zoom;
+  }
+  draw();
+}
+
+function finishGesture(event) {
+  const drag = state.drag;
+  if (!drag || drag.pointer !== event.pointerId) return;
+  updateGesture(event);
+  state.drag = null;
+  const p = canvasPoint(event);
+  if (drag.kind === "place" && !drag.moved) addNode(world(p));
+  if (drag.kind === "connect") {
+    if (drag.moved) addMember(drag.node, hitNode(p, currentPositions()), world(p));
+    else if (state.mode === "member") state.start = drag.node.id;
+    else select("node", drag.node.id, drag.additive, drag.toggle);
+  }
+  if (drag.kind === "end" && !drag.moved) {
+    const origin = state.model.nodes.find(node => node.id === state.start);
+    if (drag.node?.id === state.start) state.start = null;
+    else if (origin) addMember(origin, drag.node, world(p));
+  }
+  if (drag.kind === "move") {
+    if (drag.moved) {
+      const before = beforeEdit();
+      for (const node of state.model.nodes.filter(node => drag.nodes.includes(node.id))) {
+        node.x = Number((node.x + drag.delta.x).toFixed(3));
+        node.y = Number((node.y + drag.delta.y).toFixed(3));
+      }
+      if (!hasSelection("node", drag.node.id)) setSelection([{ kind: "node", id: drag.node.id }]);
+      remember(before);
+      render();
+    } else select("node", drag.node.id, drag.additive, drag.toggle);
+  }
+  if (drag.kind === "pick-member" && !drag.moved) select("member", drag.member.id, drag.additive, drag.toggle);
+  if (drag.kind === "box") {
+    if (drag.moved) selectBox(drag);
+    else if (!drag.additive) select(null, null);
+  }
+  updateModeNote();
+  draw();
+}
+
+canvas.addEventListener("pointerdown", beginGesture);
+canvas.addEventListener("pointermove", updateGesture);
+canvas.addEventListener("pointerup", finishGesture);
+for (const eventName of ["pointercancel", "lostpointercapture"]) {
+  canvas.addEventListener(eventName, event => {
+    if (state.drag?.pointer === event.pointerId) cancelGesture();
+  });
+}
+canvas.addEventListener("auxclick", event => {
+  if (event.button === 1) event.preventDefault();
+});
+
+canvas.addEventListener("wheel", event => {
+  event.preventDefault();
+  if (state.drag) return;
+  const p = canvasPoint(event);
+  const before = world(p);
+  view.zoom = Math.max(.005, Math.min(50, view.zoom * Math.exp(-event.deltaY * .001)));
+  const after = world(p);
+  view.x += before.x - after.x;
+  view.y += before.y - after.y;
+  draw();
+}, { passive: false });
+
+document.addEventListener("click", event => {
+  const button = event.target.closest("button");
+  if (!button) return;
+  const { mode, surface, kind, id, action, copy: formulaIndex } = button.dataset;
+  const additive = event.shiftKey || event.ctrlKey || event.metaKey;
+  if (mode) setMode(mode);
+  if (surface) setSurface(surface);
+  if (kind) select(kind, id, additive, event.ctrlKey || event.metaKey);
+  if (action === "new-node") setMode("node");
+  if (action === "new-member") setMode("member");
+  if (action === "new-output") addOutput();
+  if (action === "remove") remove();
+  if (action === "align-x") alignSelection("x");
+  if (action === "align-y") alignSelection("y");
+  if (action === "show-joint") {
+    $("ps-search").value = "";
+    setSurface("ps");
+    const joint = [...$("ps-graph").querySelectorAll(".joint-item")].find(button =>
+      button.dataset.kind === state.selection.kind && button.dataset.id === state.selection.id);
+    joint?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }
+  if (action === "show-formula") {
+    state.tab = "formula";
+    refreshSelection();
+    const card = [...$("formula-panel").querySelectorAll(".formula-card")].find(card => card.dataset.output === state.selection.id);
+    if (card) card.scrollIntoView({ block: "nearest" });
+    else feedback("当前没有可显示的公式。");
+  }
+  if (action === "copy-all") {
+    const text = state.result.formulas.filter(item => item.formula).map(item => item.name + "\t" + item.formula).join("\r\n");
+    copy(text, true);
+  }
+  if (formulaIndex !== undefined) {
+    const textarea = button.closest(".formula-card").querySelector("textarea");
+    textarea.select();
+    copy(state.result.formulas[Number(formulaIndex)].formula);
+  }
+});
+
+$("project-name").addEventListener("change", event => {
+  const before = beforeEdit();
+  state.model.name = event.target.value;
+  remember(before);
+  save();
+});
+$("property-panel").addEventListener("change", changeProperty);
+$("drive-list").addEventListener("input", changeDrive);
+$("drive-list").addEventListener("change", finishDriveEdit);
+$("drive-list").addEventListener("focusout", event => {
+  if (event.target.type === "number" && !Number.isFinite(event.target.valueAsNumber)) {
+    const member = state.model.members.find(item => item.id === event.target.dataset.drive);
+    event.target.value = member.value;
+  }
+  finishDriveEdit();
+});
+$("ps-search").addEventListener("input", renderPS);
+$("ps-search").addEventListener("keydown", event => {
+  if (event.key !== "Enter") return;
+  const match = $("ps-graph").querySelector('.joint-item[data-match="true"]');
+  if (match) {
+    event.preventDefault();
+    match.focus();
+    match.scrollIntoView({ block: "nearest", inline: "nearest" });
+    match.click();
+  }
+});
+$("formula-tab").addEventListener("click", () => { state.tab = "formula"; renderDetails(); });
+$("property-tab").addEventListener("click", () => { state.tab = "property"; renderDetails(); });
+$("fit").addEventListener("click", fit);
+$("undo").addEventListener("click", () => travelHistory(state.undo, state.redo, "已撤销。"));
+$("redo").addEventListener("click", () => travelHistory(state.redo, state.undo, "已重做。"));
+$("snap").addEventListener("click", toggleSnap);
+$("zero-drives").addEventListener("click", () => {
+  const before = beforeEdit();
+  for (const member of state.model.members.filter(isDrive)) member.value = 0;
+  remember(before);
+  render();
+});
+$("new-project").addEventListener("click", () => {
+  if (state.model.nodes.length && !window.confirm("创建空白工程并替换当前视图？")) return;
+  updateModel({ name: "新连杆机构", nodes: [], members: [], outputs: [] });
+});
+$("presets").addEventListener("change", event => {
+  const factory = factories[event.target.value];
+  if (factory && (!state.model.nodes.length || window.confirm("载入示例并替换当前视图？"))) updateModel(factory());
+  event.target.value = "";
+});
+$("export-project").addEventListener("click", () => {
+  const filename = (state.model.name.trim() || "机构").replace(/[<>:"/\\|?*]/g, "_");
+  download(filename + ".json", JSON.stringify(state.model, null, 2), "application/json");
+});
+$("import-project").addEventListener("click", () => $("import-file").click());
+$("import-file").addEventListener("change", async event => {
+  try {
+    const file = event.target.files[0];
+    if (!file) return;
+    const model = JSON.parse(await file.text());
+    validate(model);
+    validateMapping(model);
+    if (typeof model.name !== "string") throw new Error("工程名称缺失。");
+    if (!state.model.nodes.length || window.confirm("导入工程并替换当前视图？")) updateModel(model);
+  } catch (error) {
+    feedback("无法导入工程。" + error.message);
+  } finally {
+    event.target.value = "";
+  }
+});
+function toggleSnap() {
+  state.snap = !state.snap;
+  $("snap").setAttribute("aria-pressed", String(state.snap));
+  draw();
+}
+
+document.addEventListener("keydown", event => {
+  if (event.defaultPrevented || event.isComposing) return;
+  if (event.key === "Escape") {
+    cancelGesture();
+    if (event.target.closest("input, textarea, select, [contenteditable]")) return;
+    setSelection([]);
+    refreshSelection();
+    return;
+  }
+  if (event.target.closest("input, textarea, select, [contenteditable]")) return;
+  const key = event.key.toLowerCase();
+  if (event.ctrlKey || event.metaKey) {
+    if (key === "z" || key === "y") {
+      event.preventDefault();
+      if (key === "y" || event.shiftKey) travelHistory(state.redo, state.undo, "已重做。");
+      else travelHistory(state.undo, state.redo, "已撤销。");
+    }
+    if (key === "a") {
+      event.preventDefault();
+      const items = state.surface === "geometry"
+        ? [...state.model.nodes.map(node => ({ kind: "node", id: node.id })),
+          ...state.model.members.map(member => ({ kind: "member", id: member.id }))]
+        : jointsFor(state.model).filter(joint => joint.kind !== "aux")
+          .map(({ kind, id }) => ({ kind, id }));
+      setSelection(items);
+      refreshSelection();
+    }
+    return;
+  }
+  if (key === "delete") {
+    event.preventDefault();
+    remove();
+    return;
+  }
+  if (state.surface !== "geometry" || event.altKey) return;
+  if (key === " " && !event.target.closest("button, summary")) {
+    event.preventDefault();
+    state.space = true;
+    canvas.classList.add("space-pan");
+  }
+  const modes = { v: "select", n: "node", l: "member", m: "move", h: "pan" };
+  if (modes[key]) setMode(modes[key]);
+  if (key === "f") fit();
+  if (key === "g" && !event.repeat) toggleSnap();
+});
+
+function releaseSpace() {
+  state.space = false;
+  canvas.classList.remove("space-pan");
+}
+
+document.addEventListener("keyup", event => { if (event.key === " ") releaseSpace(); });
+window.addEventListener("blur", releaseSpace);
+
+$("project-name").value = state.model.name;
+render();
+resize();
+new ResizeObserver(resize).observe($("drawing"));
+  </script>
+</body>
+</html>

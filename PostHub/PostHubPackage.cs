@@ -18,6 +18,25 @@ namespace TxTools.PostHub
     /// </summary>
     internal static class PostHubPackages
     {
+        internal static void ValidateDownload(string zipPath)
+        {
+            using (var input = File.OpenRead(zipPath))
+            {
+                if (input.Length == 0)
+                    throw new InvalidDataException("下载内容为空，请重试。");
+                // 站点可能将 HTML 或 JSON 错误响应也保存为 .zip，不能只看文件名或 MIME。
+                if (input.ReadByte() != 'P' || input.ReadByte() != 'K'
+                    || input.ReadByte() != 3 || input.ReadByte() != 4)
+                    throw new InvalidDataException("返回的内容不是模型 ZIP，请检查登录状态和下载权限。");
+                input.Position = 0;
+                using (var archive = new ZipArchive(input, ZipArchiveMode.Read))
+                {
+                    if (archive.Entries.Count == 0)
+                        throw new InvalidDataException("模型压缩包为空，请重新下载。");
+                }
+            }
+        }
+
         internal static PostHubPackage Extract(string zipPath)
         {
             if (string.IsNullOrWhiteSpace(zipPath) || !File.Exists(zipPath))

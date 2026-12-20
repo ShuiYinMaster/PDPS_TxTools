@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; form-action 'none'">
+<title>PostHub 浏览器</title>
+<style>
+* { box-sizing:border-box }
+body { margin:0; overflow:hidden; color:#203948; background:white; font:13px/1.5 "Segoe UI","Microsoft YaHei UI",sans-serif }
+header { border-bottom:1px solid #d2dfe6 }
+nav, button, #notice, #addressBox { display:flex; align-items:center }
+nav { padding:9px 14px; gap:4px; background:#f4f8fa }
+button, input { color:inherit; font:inherit }
+button { flex:none; justify-content:center; gap:7px; height:34px; min-width:34px; border:0; border-radius:6px; cursor:pointer; background:transparent }
+button:hover:enabled { background:#dfeaf0 }
+button:disabled { color:#a4b4bf; cursor:default }
+button:focus-visible, #addressBox:focus-within { outline:2px solid #00868b; outline-offset:1px }
+svg { fill:none; stroke:currentColor; stroke-linecap:round; stroke-linejoin:round; stroke-width:1.75; width:18px; height:18px; flex:none }
+#addressBox { background:#fff; border:1px solid #cbd9e1; border-radius:7px; flex:1; min-width:0; margin:0 9px; padding-left:12px; gap:8px; color:#57717f }
+input { border:none; background:transparent; flex:1; min-width:0; outline:none; color:#183446 }
+#robots { padding:0 14px; color:white; background:#006875; font-weight:600 }
+#robots:hover:enabled { background:#00535e }
+#notice { gap:12px; padding:8px 16px; min-height:44px; color:#005965; background:#e9f6f6 }
+[hidden] { display:none !important }
+#notice[data-kind=error] { background:#fff1eb; color:#a23417 }
+#notice[data-kind=done] { background:#eaf7ed; color:#176039 }
+#title { font-weight:600; flex:none; max-width:40%; white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+#detail { flex:1; min-width:0; overflow-wrap:anywhere; max-height:100px; overflow:auto; user-select:text }
+progress { width:clamp(96px,20vw,320px); height:8px; accent-color:#00868b }
+#notice button { height:28px; min-width:28px }
+@media(max-width:640px){ nav { padding:7px 6px; gap:0 } #addressBox { margin:0 4px } #robots { padding:0 8px } progress { width:75px } }
+</style>
+</head>
+<body>
+<header>
+  <nav aria-label="浏览器">
+    <button id="back" title="后退" disabled><svg viewBox="0 0 24 24"><path d="M20 12H4l7-7M4 12l7 7"/></svg></button>
+    <button id="forward" title="前进" disabled><svg viewBox="0 0 24 24"><path d="M4 12h16l-7-7m7 7-7 7"/></svg></button>
+    <button id="reload" title="刷新"><svg viewBox="0 0 24 24"><path d="M20 10a8 8 0 1 0 0 5M20 4v6h-6"/></svg></button>
+    <button id="home" title="主页 · 机床包"><svg viewBox="0 0 24 24"><path d="M3 11l9-8 9 8M5 10v11h5v-7h4v7h5V10"/></svg></button>
+    <form id="addressBox">
+      <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/></svg>
+      <input id="address" aria-label="地址栏" placeholder="输入网址或搜索内容" autocomplete="off" spellcheck="false">
+      <button title="前往"><svg viewBox="0 0 24 24"><path d="M5 12h14l-6-6m6 6-6 6"/></svg></button>
+    </form>
+    <button id="robots" title="机器人库 · 下载后自动解压并插入当前工程">
+      <svg viewBox="0 0 24 24"><path d="M3 21h13M6 21v-4h7v4M8 17 4 8m7 9L8 8m0-4 9 2M9 8l7 2m3 0v3m-3 3 3-3 3 3"/><circle cx="6" cy="6" r="2.5"/><circle cx="19" cy="8" r="2.5"/></svg>机器人库
+    </button>
+  </nav>
+  <section id="notice" role="status" hidden>
+    <span id="title"></span>
+    <progress max="100" aria-label="下载进度"></progress>
+    <span id="detail"></span>
+    <button id="retry" hidden>刷新页面</button>
+    <button id="close" title="关闭提示"><svg viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></svg></button>
+  </section>
+</header>
+<script>
+const byId = id => document.getElementById(id);
+const bridge = window.chrome?.webview;
+const send = command => bridge?.postMessage(command);
+const address = byId('address'), notice = byId('notice');
+const bar = document.querySelector('progress');
+let url = '', hideTimer;
+for (const id of ['back','forward','reload','home','robots']) byId(id).onclick = () => send(id);
+byId('addressBox').onsubmit = event => {
+  event.preventDefault();
+  const input = address.value.trim();
+  address.blur();
+  if (input) send('go:' + input);
+};
+address.onfocus = () => address.select();
+address.onblur = () => address.value = url;
+address.onkeydown = event => { if (event.key === 'Escape') address.blur(); };
+byId('close').onclick = () => notice.hidden = true;
+byId('retry').onclick = () => { notice.hidden = true; send('reload'); };
+bridge?.addEventListener('message', ({data}) => {
+  if (data.kind === 'navigation') {
+    url = data.url;
+    if (document.activeElement !== address) address.value = url;
+    byId('back').disabled = !data.back;
+    byId('forward').disabled = !data.forward;
+    return;
+  }
+  clearTimeout(hideTimer);
+  notice.hidden = false;
+  notice.dataset.kind = data.kind;
+  byId('title').textContent = byId('title').title = data.title;
+  byId('detail').textContent = data.detail;
+  byId('retry').hidden = !data.reload;
+  bar.hidden = data.kind !== 'busy';
+  byId('close').hidden = data.kind === 'busy';
+  if (data.kind === 'busy') {
+    if (data.percent == null) bar.removeAttribute('value');
+    else bar.value = data.percent;
+  } else if (data.kind === 'done') hideTimer = setTimeout(() => notice.hidden = true, 7000);
+});
+const header = document.querySelector('header');
+new ResizeObserver(() => send('height:' + Math.ceil(header.offsetHeight * devicePixelRatio))).observe(header);
+send('ready');
+</script>
+</body>
+</html>
