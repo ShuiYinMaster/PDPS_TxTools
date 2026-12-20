@@ -11,7 +11,9 @@ namespace TxTools.CrossEnvIO
     public partial class CrossEnvIOForm
     {
         private ComboBox _task;
-        private TabControl _workspaces;
+        private readonly RadioButton[] _workspaces = new RadioButton[2];
+        private bool IsWeld => _workspaces[1].Checked;
+        private static readonly Color Accent = Color.FromArgb(0, 111, 134);
         private Panel _cards;
         private GroupBox _sourceSection, _targetSection;
         private MeasuredColumn _sourceCard,_targetCard,_directoryGroup,_coordinateGroup,_weldSettings;
@@ -26,24 +28,36 @@ namespace TxTools.CrossEnvIO
 
         private void BuildGuidedHeader()
         {
-            _workspaces=new TabControl { Height=46,MinimumSize=new Size(0,46),Font=Font,SizeMode=TabSizeMode.Fixed,
-                ItemSize=new Size(188,34),DrawMode=TabDrawMode.OwnerDrawFixed,Padding=new Point(14,6) };
-            _workspaces.TabPages.Add("模型结构 · 资源与零件");_workspaces.TabPages.Add("焊点");
-            _workspaces.DrawItem+=(s,e)=>
+            var tabs = Row();
+            tabs.Margin = new Padding(2, 0, 2, 8);
+            for (int i = 0; i < _workspaces.Length; i++)
             {
-                bool selected=e.Index==_workspaces.SelectedIndex;
-                using(var brush=new SolidBrush(selected?Color.FromArgb(0,111,134):Color.FromArgb(227,234,241)))e.Graphics.FillRectangle(brush,e.Bounds);
-                using(var font=new Font(Font,selected?FontStyle.Bold:FontStyle.Regular))
-                    TextRenderer.DrawText(e.Graphics,_workspaces.TabPages[e.Index].Text,font,e.Bounds,selected?Color.White:Color.FromArgb(45,65,82),TextFormatFlags.HorizontalCenter|TextFormatFlags.VerticalCenter);
-                if((e.State&DrawItemState.Focus)!=0)ControlPaint.DrawFocusRectangle(e.Graphics,Rectangle.Inflate(e.Bounds,-4,-4));
-            };
-            _kind=Choice("模型结构","焊点");_kind.Visible=false;_header.Controls.Add(_kind);
-            _workspaces.SelectedIndexChanged+=(s,e)=> { if(!_populating&&_workspaces.SelectedIndex>=0)_kind.SelectedIndex=_workspaces.SelectedIndex; };
-            _kind.SelectedIndexChanged+=(s,e)=>
-            {if(_populating)return;ResetInput();UpdateKind();FitColumns();};
-            _header.Controls.Add(_workspaces);
-            _taskGroup=Column(false);_taskGroup.AutoSize=true;_taskGroup.Controls.Add(Caption("我要",true));
-            _task=Choice("把场景对象传到另一个工程","把已有数据文件重建到本端工程");
+                var tab = new RadioButton
+                {
+                    Text = i == 0 ? "模型结构 · 资源与零件" : "焊点",
+                    Appearance = Appearance.Button, FlatStyle = FlatStyle.Flat,
+                    TextAlign = ContentAlignment.MiddleCenter, Font = FormUiKit.BoldFont,
+                    Size = new Size(i == 0 ? 190 : 108, 34), Margin = Padding.Empty,
+                    BackColor = FormUiKit.Theme.GridHeader, ForeColor = FormUiKit.Theme.TextDim
+                };
+                tab.FlatAppearance.BorderSize = 0;
+                tab.FlatAppearance.CheckedBackColor = Accent;
+                tab.CheckedChanged += (s, e) =>
+                {
+                    tab.ForeColor = tab.Checked ? Color.White : FormUiKit.Theme.TextDim;
+                    tab.FlatAppearance.MouseOverBackColor = tab.Checked ? Accent : Color.FromArgb(218, 237, 241);
+                    if (!tab.Checked || _populating || _task == null) return;
+                    ResetInput();
+                    UpdateKind();
+                    FitColumns();
+                };
+                _workspaces[i] = tab;
+                tabs.Controls.Add(tab);
+            }
+            _workspaces[0].Checked = true;
+            _header.Controls.Add(tabs);
+            _taskGroup=Column(false);_taskGroup.AutoSize=true;_taskGroup.Controls.Add(Caption("传输方式",true));
+            _task=Choice("场景对象传到另一个工程","从数据文件重建到本端工程");
             _task.SelectedIndexChanged+=(s,e)=>
             {
                 if(_populating)return;
@@ -69,6 +83,7 @@ namespace TxTools.CrossEnvIO
             if (_task.SelectedIndex==1)
             {
                 _capturePending=false;
+                if (!IsWeld && _description!=null && _libraryTree.Nodes.Count==0) _receiverPending=true;
                 _scope.Text="请打开要在本端工程重建的数据文件。";
             }
         }
@@ -116,16 +131,18 @@ namespace TxTools.CrossEnvIO
             _objects.RowDeleted+=(s,e)=>ObserveSceneSelection();
             _objects.ValidObjectTyped+=(s,e)=>ObserveSceneSelection();
             _sourceCard.Controls.Add(_objects);
-            _filePreview=new DataGridView { ReadOnly=true,AllowUserToAddRows=false,AllowUserToDeleteRows=false,RowHeadersVisible=false,
-                AutoSizeColumnsMode=DataGridViewAutoSizeColumnsMode.Fill,Font=Font };
-            _filePreview.Columns.Add("Name","对象名称");_filePreview.Columns.Add("Type","类型");_filePreview.RowTemplate.Height=27;_filePreview.RowCount=5;
+            _filePreview=CreatePreviewGrid();
+            _filePreview.Columns.Add("Name","对象名称");_filePreview.Columns.Add("Type","类型");_filePreview.RowCount=5;
             _sourceCard.Controls.Add(_filePreview);
             _scope=Caption("在本端场景中选取要传输的对象。");_sourceCard.Controls.Add(_scope);
             var selection=Row();_sceneActions=selection;
             _whole=new CheckBox { AutoSize=true,Text="整个场景",Font=Font,Margin=new Padding(0,6,8,0) };
             _whole.CheckedChanged+=(s,e)=>{_objects.Enabled=!_whole.Checked;SourceChanged();};selection.Controls.Add(_whole);
             Btn(selection,"清空选择",()=>{_whole.Checked=false;_objects.Objects=new TxObjectList();},96);_sourceCard.Controls.Add(selection);
-            _sourceFileActions=Row();
+            var fileHeading=Caption("文件操作",true);
+            fileHeading.ForeColor=Accent;
+            _sourceCard.Controls.Add(fileHeading);
+            _sourceFileActions=new Panel { Margin=new Padding(0,2,0,4) };
             _exportTsv=Btn(_sourceFileActions,"导出 TSV…",()=>Run(()=>ExportData(false)),106);
             _exportBundle=Btn(_sourceFileActions,"导出离线包…",()=>Run(()=>ExportData(true)),120);
             _previewTransfer=Btn(_sourceFileActions,"传输明细",()=>Run(()=>
@@ -135,6 +152,13 @@ namespace TxTools.CrossEnvIO
                 return System.Threading.Tasks.Task.CompletedTask;
             }),100);
             _cleanupFiles=Btn(_sourceFileActions,"清理未用文件",()=>Run(CleanupFiles),128);
+            foreach(var button in new[]{_exportTsv,_exportBundle}.OfType<FormUiKit.FlatColorButton>())
+            {
+                button.BgColor=Color.FromArgb(228,244,247);
+                button.BorderColor=Color.FromArgb(174,212,220);
+                button.ForeColor=Accent;
+            }
+            _sourceFileActions.Resize+=(s,e)=>FitFileActions();
             _sourceCard.Controls.Add(_sourceFileActions);
 
             _targetCard=Column(false);
@@ -142,10 +166,14 @@ namespace TxTools.CrossEnvIO
             _targetSection.Dock=DockStyle.None;
             BuildStorageBrowser(_targetCard);
             _directoryGroup=Column(false);_directoryGroup.AutoSize=true;
-            _directoryGroup.Controls.Add(Caption("目录匹配方式（拖放分配优先）"));
-            _destination=new TextBox { Text="导入",Font=Font };_directoryGroup.Controls.Add(_destination);
+            var folders = new TableLayoutPanel { ColumnCount=4, RowCount=1, Height=34, Margin=new Padding(0,4,0,4) };
+            folders.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
+            for(int i=0;i<3;i++)folders.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            _destination=new TextBox { Text="导入",Font=Font, AccessibleName="目录匹配方式", Dock=DockStyle.Fill, Margin=new Padding(0,5,8,0) };
+            folders.Controls.Add(_destination,0,0);
             _destination.TextChanged+=(s,e)=>{if(!_populating&&_placement!=null&&_placement.SelectedIndex==1){_singleDir.Text=_destination.Text;if(_plan!=null)_plan.SingleDirectory=_destination.Text;InvalidatePlan();}};
-            var folders=Row();_browse=Btn(folders,"浏览目录…",()=>Run(async()=>{if(_description==null)await ConfirmReceiver();PickFolder(v=>_destination.Text=v);}),104);
+            _browse=Btn(folders,"浏览目录…",()=>Run(async()=>{if(_description==null)await ConfirmReceiver();PickFolder(v=>_destination.Text=v);}),104);
+            _refreshFolders=Btn(folders,"刷新目录",()=>Run(LoadLibraryTree));
             _settings=Btn(folders,"高级规则…",()=>OpenOptions(true),104);_settings.AccessibleDescription="类型规则、源文件重新定位及同名冲突处理。";
             _directoryGroup.Controls.Add(folders);_targetCard.Controls.Add(_directoryGroup);
 
@@ -162,14 +190,14 @@ namespace TxTools.CrossEnvIO
             _sourceOrigin=new TxFrameEditBoxCtrl { Height=28,Font=Font };PickFocus.Wire(_sourceOrigin);
             _sourceOrigin.ValidFrameSet+=(s,e)=>{_sourceFrameInvalid=false;InvalidatePlan();};
             _sourceOrigin.InvalidFrameSet+=(s,e)=>{_sourceFrameInvalid=true;InvalidatePlan();};
-            _sourceOriginFrame=new CrossEnvNativeFrame("源端参考坐标",_sourceOrigin) { Dock=DockStyle.Fill };
+            _sourceOriginFrame=new CrossEnvNativeFrame("源端参考坐标",_sourceOrigin, borderless:true) { Dock=DockStyle.Fill,Margin=new Padding(0,4,6,2) };
             _coordinateRow.Controls.Add(_sourceOriginFrame,0,0);
             _origin=new TxFrameEditBoxCtrl { Height=28,Font=Font };PickFocus.Wire(_origin);
             _origin.ValidFrameSet+=(s,e)=>{_frameInvalid=false;InvalidatePlan();};_origin.InvalidFrameSet+=(s,e)=>{_frameInvalid=true;InvalidatePlan();};
-            _originFrame=new CrossEnvNativeFrame("接收端参考坐标",_origin) { Dock=DockStyle.Fill };
+            _originFrame=new CrossEnvNativeFrame("接收端参考坐标",_origin, borderless:true) { Dock=DockStyle.Fill,Margin=new Padding(6,4,0,2) };
             _coordinateRow.Controls.Add(_originFrame,1,0);
             _coordinateGroup.Controls.Add(_coordinateRow);
-            _coordinateGroup.Controls.Add(Caption("左侧在本端选取，右侧在接收工程选取。默认使用世界坐标，指定参考坐标后按两端坐标对齐位置和朝向。"));
+            _coordinateGroup.Controls.Add(Caption("默认使用世界坐标。指定两端参考坐标后，按位置和朝向对齐。"));
             var world=Row();_pickTargetFrame=Btn(world,"在接收端选坐标…",()=>Run(()=>RequestPick("frame",null)),158);
             Btn(world,"两端恢复世界坐标",()=>{_sourceOrigin.SetLocation(new TxTransformation());_origin.SetLocation(new TxTransformation());_sourceFrameInvalid=_frameInvalid=false;InvalidatePlan();},160);_coordinateGroup.Controls.Add(world);
             _targetCard.Controls.Add(_coordinateGroup);
@@ -179,7 +207,7 @@ namespace TxTools.CrossEnvIO
 
         private void UpdateObjectPickerHeader()
         {
-            string title = _kind.SelectedIndex == 0 ? "场景对象（多选）" : "焊点或操作（多选）";
+            string title = IsWeld ? "焊点或操作（多选）" : "场景对象（多选）";
             _objects.AccessibleName = title;
             // Change the display caption without recreating the SDK column or its pick binding.
             var grid = _objects.Controls.OfType<DataGridView>().FirstOrDefault();
@@ -187,12 +215,23 @@ namespace TxTools.CrossEnvIO
                 grid.Columns[0].HeaderText = title;
         }
 
+        private void FitFileActions()
+        {
+            int gap=ScaleUi(6), height=ScaleUi(30);
+            int left=Math.Max(1,(_sourceFileActions.ClientSize.Width-gap)/2);
+            int right=Math.Max(1,_sourceFileActions.ClientSize.Width-left-gap);
+            _exportTsv.SetBounds(0,0,left,height);
+            _exportBundle.SetBounds(left+gap,0,right,height);
+            _previewTransfer.SetBounds(0,height+gap,left,height);
+            _cleanupFiles.SetBounds(left+gap,height+gap,right,height);
+        }
+
         private void FitPickers()
         {
             int height = CrossEnvPickForm.NativeGridHeight(_objects.Font, DeviceDpi);
-            _objects.MinimumSize = new Size(0, height);
-            _objects.Height = height;
-            _filePreview.Height = height;
+            _objects.MinimumSize = _filePreview.MinimumSize = new Size(0, height);
+            _sourceFileActions.Height=2*ScaleUi(30)+ScaleUi(6);
+            FitFileActions();
             _sourceOriginFrame.RefreshMetrics(DeviceDpi);
             _originFrame.RefreshMetrics(DeviceDpi);
             int coordinateHeight = Math.Max(
@@ -207,7 +246,7 @@ namespace TxTools.CrossEnvIO
             if(_next==null||_rendering||IsDisposed||Disposing)return;_rendering=true;
             try
             {
-                bool file=_task.SelectedIndex==1,model=_kind.SelectedIndex==0,editable=!_busy&&!_uncertain;
+                bool file=_task.SelectedIndex==1,model=!IsWeld,editable=!_busy&&!_uncertain;
                 bool source=file?_sourceFromFile&&!_sourceDirty:_whole.Checked||_objects.Count>0,target=SelectedPid()>=0;
                 _header.Enabled=_main.Enabled=_settings.Enabled=_settingsWindow.Enabled=editable;
                 bool fileActions=editable&&!_refreshingContext;
@@ -220,18 +259,19 @@ namespace TxTools.CrossEnvIO
                 UpdateObjectPickerHeader();
                 _openRow.Visible=_filePreview.Visible=file;
                 _sourceSection.Text=file?"1  文件内容和接收工程":"1  选取内容和接收工程";
-                _sourceNote.Text=file?"打开数据文件，核对内容。":model?"本端场景多选；资源与零件自动识别。":"选取焊点、焊点操作或操作组。";
+                _sourceNote.Text=file?"打开数据文件，核对内容。":model?"在场景中多选，自动识别资源和零件。":"选取焊点、焊点操作或操作组。";
                 _peers.Enabled=editable&&!file;
                 bool files=model||_includeWeldParts.Checked;
                 _storageSplit.Visible=_directoryGroup.Visible=files;_coordinateGroup.Visible=true;
-                // The allocation action row and hint belong to the browser, not the weld page.
-                foreach(Control c in _targetCard.Controls)if(c.Tag as string=="allocation")c.Visible=files;
+                _allocationStatus.Visible=files;
                 _weldSettings.Visible=!model;
                 _targetSection.Text=model?"2  分配存放位置与重建坐标":files?"2  绑定零件存放与焊点定位":"2  焊点定位与可选绑定";
                 _sourceOrigin.Enabled=editable;_origin.Enabled=editable&&SelectedPid()==TxTools.Agent.Core.PsInstanceRegistry.SelfPid;
                 _pickTargetFrame.Visible=SelectedPid()!=TxTools.Agent.Core.PsInstanceRegistry.SelfPid;
                 _pickTargetFrame.Enabled=editable&&target&&_pickId==null;
-                _browse.Enabled=editable&&target&&_placement.SelectedIndex==1&&!_destination.ReadOnly;
+                _browse.Visible=_placement.SelectedIndex==1;
+                _browse.Enabled=editable&&target&&!_destination.ReadOnly;
+                _refreshFolders.Enabled=editable&&!_refreshingContext&&_description!=null;
                 if(file&&_description==null)_receiver.Text="本端活动工程；正在读取。";
                 else if(SelectedPid()<0)_receiver.Text="选择接收进程后自动读取工程和库目录。";
                 _bindOnly.Enabled=_project.Enabled=!model;_bindOnly.Visible=_project.Visible=!model;
@@ -252,8 +292,7 @@ namespace TxTools.CrossEnvIO
         }
         private void UpdateGuidedSource(string originalFile=null)
         {
-            if(_plan==null||_workspaces==null)return;bool old=_populating;_populating=true;
-            try{_workspaces.SelectedIndex=_kind.SelectedIndex;}finally{_populating=old;}
+            if(_plan==null)return;
             if(_sourceFromFile)
             {
                 _dataPath.Text=originalFile??_plan.DataFile;var table=TransferTable.Read(_plan.DataFile);_filePreview.Rows.Clear();
@@ -269,22 +308,38 @@ namespace TxTools.CrossEnvIO
             int gap=ScaleUi(8),edge=ScaleUi(2);
             bool parallel=width>=ScaleUi(760);
             int available=width-2*edge;
-            int first=parallel?Math.Max(ScaleUi(260),(int)((available-gap)*.32)):available;
+            int first=parallel?Math.Max(ScaleUi(260),(int)((available-gap)*.29)):available;
             int second=parallel?available-first-gap:available;
             _sourceSection.Width=first;
             _targetSection.Width=second;
             FitColumn(_sourceCard);FitColumn(_targetCard);
-            int sourceHeight=SectionHeight(_sourceSection,_sourceCard);
+            // Size both lists from their minimums on every pass, independent of the previous page.
+            var picker = _filePreview.Visible ? (Control)_filePreview : _objects;
+            int sourceFixed=SectionHeight(_sourceSection,_sourceCard)-picker.Height;
+            int sourceHeight=sourceFixed+picker.MinimumSize.Height;
             int targetHeight=SectionHeight(_targetSection,_targetCard);
+            if (_storageSplit.Visible)
+            {
+                // Measure the fixed rows independently so the lists shrink again on resize.
+                int fixedHeight = targetHeight - _storageSplit.Height;
+                int desired = parallel ? Math.Max(sourceHeight, _main.ClientSize.Height - 2 * edge) - fixedHeight : ScaleUi(400);
+                _storageSplit.Height = Math.Max(ScaleUi(340), desired);
+                targetHeight = fixedHeight + _storageSplit.Height;
+                _targetCard.PerformLayout();
+            }
             if(parallel)
             {
                 int height=Math.Max(Math.Max(sourceHeight,targetHeight),_main.ClientSize.Height-2*edge);
+                picker.Height = height - sourceFixed;
+                _sourceCard.PerformLayout();
                 _sourceSection.SetBounds(edge,edge,first,height);
                 _targetSection.SetBounds(edge+first+gap,edge,second,height);
                 _cards.Size=new Size(width,height+2*edge);
             }
             else
             {
+                picker.Height=picker.MinimumSize.Height;
+                _sourceCard.PerformLayout();
                 _sourceSection.SetBounds(edge,edge,first,sourceHeight);
                 _targetSection.SetBounds(edge,edge+sourceHeight+gap,second,targetHeight);
                 _cards.Size=new Size(width,sourceHeight+targetHeight+gap+2*edge);
@@ -294,14 +349,6 @@ namespace TxTools.CrossEnvIO
         private static int SectionHeight(GroupBox section, MeasuredColumn content)
         {
             return content.GetPreferredSize(Size.Empty).Height + section.ClientSize.Height - section.DisplayRectangle.Height;
-        }
-        private void ExpandForContent()
-        {
-            if(!Visible||_fitting)return;FitColumns();
-            int needed=_header.Height+_cards.Height+_problemSection.Height+_problemSection.Margin.Vertical+_footer.Height+_root.Padding.Vertical+(Height-ClientSize.Height)+12;
-            var work=Screen.FromControl(this).WorkingArea;
-            int available=Math.Max(Height,work.Bottom-Math.Max(work.Top,Top));
-            int wanted=Math.Min(needed,available);if(wanted>Height+4)Height=wanted;
         }
         private int ScaleUi(int value)=>(int)Math.Ceiling(value*DeviceDpi/96.0);
     }

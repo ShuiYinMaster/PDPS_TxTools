@@ -11,22 +11,25 @@ namespace TxTools.ResourceImporter
             { Color.SteelBlue, Color.SeaGreen, Color.Firebrick, Color.SlateBlue, Color.DarkCyan };
 
         internal static void Add(ImageList images, ResourcePrototype type, FontFamily fontFamily)
+            => Add(images, type.Type, fontFamily);
+
+        internal static void Add(ImageList images, string type, FontFamily fontFamily)
         {
-            bool prefixed = type.Type.StartsWith("Pm", StringComparison.Ordinal) && type.Type.Length > 2;
-            string alias = prefixed ? type.Type.Substring(2) : "Pm" + type.Type;
-            foreach (string key in new[] { type.Type, alias })
+            bool prefixed = type.StartsWith("Pm", StringComparison.Ordinal) && type.Length > 2;
+            string alias = prefixed ? type.Substring(2) : "Pm" + type;
+            foreach (string key in new[] { type, alias })
             {
                 Image image = null;
                 try { image = TxImageProvider.GetImageByPlanningType(key); }
                 catch (Exception) { /* Some planning classes have no SDK icon. */ }
                 if (image == null) continue;
-                images.Images.Add(type.Type, image);
+                images.Images.Add(type, image);
                 return;
             }
 
             int size = images.ImageSize.Width;
-            int index = (StringComparer.OrdinalIgnoreCase.GetHashCode(type.Type) & int.MaxValue) % Colors.Length;
-            string name = prefixed ? alias : type.Type;
+            int index = (StringComparer.OrdinalIgnoreCase.GetHashCode(type) & int.MaxValue) % Colors.Length;
+            string name = prefixed ? alias : type;
             string initials = name.Substring(0, Math.Min(2, name.Length)).ToUpperInvariant();
             using (var fallback = new Bitmap(size, size))
             using (var graphics = Graphics.FromImage(fallback))
@@ -37,7 +40,7 @@ namespace TxTools.ResourceImporter
                 graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
                 graphics.FillEllipse(brush, 1, 1, size - 2, size - 2);
                 graphics.DrawString(initials, font, Brushes.White, new RectangleF(0, 0, size, size), centered);
-                images.Images.Add(type.Type, (Image)fallback.Clone());
+                images.Images.Add(type, (Image)fallback.Clone());
             }
         }
     }

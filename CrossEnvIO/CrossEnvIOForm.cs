@@ -13,7 +13,7 @@ namespace TxTools.CrossEnvIO
     public partial class CrossEnvIOForm : PickAwareTxForm
     {
         internal static CrossEnvIOForm Instance;
-        private readonly Size _design = new Size(900, 860);
+        private readonly Size _design = new Size(1080, 860);
         private bool _scaled, _busy, _populating, _uncertain, _finishedJob, _jobSucceeded, _fitting, _closeRequested;
         private MeasuredColumn _main, _header, _storagePage;
         private GroupBox _problemSection;
@@ -21,7 +21,7 @@ namespace TxTools.CrossEnvIO
         private TabControl _options;
         private Form _settingsWindow;
         private TableLayoutPanel _root, _footer;
-        private ComboBox _kind, _peers, _placement, _basis, _package, _conflict;
+        private ComboBox _peers, _placement, _basis, _package, _conflict;
         private CheckBox _whole, _copy, _bindOnly, _project,_includeWeldParts;
         private TxObjGridCtrl _objects;
         private TxFrameEditBoxCtrl _sourceOrigin,_origin;
@@ -29,7 +29,8 @@ namespace TxTools.CrossEnvIO
         private Label _scope, _receiver, _storageNote, _status, _summary;
         private TextBox _issueDetail;
         private TableLayoutPanel _executionTop;
-        private FlowLayoutPanel _sourceFileActions, _executionToolbar;
+        private Panel _sourceFileActions;
+        private FlowLayoutPanel _executionToolbar;
         private FlowLayoutPanel _executionActions;
         private FlowLayoutPanel _typeRules;
         private ListBox _issues;
@@ -50,7 +51,7 @@ namespace TxTools.CrossEnvIO
             BuildUi();
             FormClosing += (s, e) => { if (_busy) { e.Cancel = true; _closeRequested=true; _cancellation?.Cancel(); _status.Text = "正在结束当前操作，完成后关闭窗口。"; } };
             LibraryPersistence.Reloading+=ClearScenePickersForReload;
-            Shown += (s, e) => { FitColumns(); RestorePending(); if (!_uncertain) RefreshPeers(); _discoverTimer.Start();_contextTimer.Start(); BeginInvoke(new Action(ExpandForContent)); };
+            Shown += (s, e) => { FitColumns(); RestorePending(); if (!_uncertain) RefreshPeers(); _discoverTimer.Start();_contextTimer.Start(); BeginInvoke(new Action(FitColumns)); };
             DpiChanged += (s, e) => FitColumns();
             _pickTimer.Tick += (s, e) => { if (!_busy && !_uncertain && _pickId != null) Run(ReadPick); };
             _discoverTimer.Tick += (s, e) => { if (!_busy && !_uncertain) RefreshPeersCore(true); };
@@ -109,7 +110,7 @@ namespace TxTools.CrossEnvIO
                 if(_populating)return;
                 if(_sourceFromFile){if(_plan!=null)_plan.IncludeWeldParts=_includeWeldParts.Checked;InvalidatePlan();}
                 else SourceChanged();
-                UpdateKind();
+                UpdateKind(); FitColumns();
             };
             _bindOnly.CheckedChanged += (s,e) => InvalidatePlan(); _project.CheckedChanged += (s,e) => InvalidatePlan();
             _weldSettings.Controls.Add(Caption("焊点绑定选项",true));_weldSettings.Controls.Add(_includeWeldParts);_weldSettings.Controls.Add(_bindOnly);_weldSettings.Controls.Add(_project);
@@ -135,10 +136,10 @@ namespace TxTools.CrossEnvIO
 
 2. 选定目录分配方式
 
-• 自动关联源目录与类型：优先匹配源库目录，再按模型类型匹配。若有多个候选，回到主窗口，在该模型的「接收目录」列点击「选择目录」。
+• 自动关联源目录与类型：优先匹配源库目录，再按模型类型匹配。若有多个候选，在左侧文件上右键选择候选目录，或把文件拖到右侧目标目录。
 • 按实际类型分配：先选 SDK 实际对象类型、Planning 类型、Prototype 类型或 Family，再为下方列出的分类选择接收目录。共享模型同时命中不同目录时，在主窗口为该模型单独选定。
-• 统一存放目录：回到主窗口，在「目录匹配方式」下输入目录或点击「浏览目录…」。已有手动分配的模型仍按各自的分配存放。
-• 逐个组件包指定：在主窗口将模型拖到右侧接收库子目录，也可以先选文件和目录，再点击「分配 →」。
+• 统一存放目录：回到主窗口，在「浏览目录…」左侧输入目录或点击浏览。已有手动分配的模型仍按各自的分配存放。
+• 逐个组件包指定：在主窗口将模型拖到右侧接收库子目录，也可以先选文件和目录，再点击「分配到所选目录」。输入目录名或相对路径可搜索，单击结果或按回车定位，按 Esc 取消搜索。
 • 保持源库相对目录：沿用模型在源库中的相对目录。源位置不在源库内，或相对路径指向库根时，请手动指定接收库子目录。
 
 手动分配优先。选中模型并点击「清除分配」可恢复按规则计算。自动或按类型分配时，可设置兜底目录处理未匹配项。所有模型应放在接收库的子目录中，例如「设备\夹具」。保存为 JSON 的目录方案可在同一接收库根下加载。
@@ -219,7 +220,7 @@ namespace TxTools.CrossEnvIO
             _footer.Controls.Add(_status,0,0);
             var actions = Row();_executionActions=actions;actions.Anchor=AnchorStyles.Right;
             actions.FlowDirection=FlowDirection.RightToLeft;
-            _next = FormUiKit.MkBtn("检查重建条件",Color.FromArgb(0,111,134),180,34);
+            _next = FormUiKit.MkBtn("检查重建条件",Accent,180,34);
             _next.MinimumSize = new Size(180,34); _next.ForeColor = Color.White;
             _next.Click += (s,e) =>
             {
@@ -307,9 +308,10 @@ namespace TxTools.CrossEnvIO
             if (_destination == null || _singleDir == null) return;
             bool old = _populating; _populating = true;
             try { bool simple = _placement.SelectedIndex == 1;
-                int assigned=_sourceDirty?0:_plan?.Packages.Count(p=>!string.IsNullOrWhiteSpace(p.OverrideDirectory))??0;
-                _destination.ReadOnly = !simple||assigned>0;
-                _destination.Text = assigned>0?"已手动分配 "+assigned+" 个模型；见上方列表":simple ? _singleDir.Text : new[] { "按类型分配（高级规则）","","逐个模型指定","保持源库相对目录","自动匹配源目录 / 文件夹名称 / 类型" }[Math.Max(0,_placement.SelectedIndex)]; }
+                _destination.ReadOnly = !simple;
+                _destination.BorderStyle = simple ? BorderStyle.FixedSingle : BorderStyle.None;
+                _destination.BackColor = simple ? SystemColors.Window : FormUiKit.CardBack;
+                _destination.Text = simple ? _singleDir.Text : new[] { "按类型分配","","逐个模型指定","保持源库相对目录","自动匹配源目录和类型" }[Math.Max(0,_placement.SelectedIndex)] + " · 手动分配优先"; }
             finally { _populating=old; }
             UpdateGuidedState();
         }
@@ -323,7 +325,7 @@ namespace TxTools.CrossEnvIO
             _issues.Visible=_issues.Items.Count>1;
             if(_issues.Items.Count>0)_issues.SelectedIndex=0;
             else{_issueDetail.Text="";_issueDetail.Visible=false;}
-            UpdateGuidedState();FitColumns();ExpandForContent();
+            UpdateGuidedState();FitColumns();
         }
         private void ShowFailure(Exception error)
         {
@@ -364,7 +366,9 @@ namespace TxTools.CrossEnvIO
             {
                 if(!child.Visible)continue;
                 int available=Math.Max(120,width-child.Margin.Horizontal);
-                child.MaximumSize=new Size(available,child is CrossEnvNativeFrame?child.MaximumSize.Height:0); child.Width=available;
+                // A width-only MaximumSize can collapse fixed-height panels during a resize.
+                if(child is Label || child is FlowLayoutPanel)child.MaximumSize=new Size(available,0);
+                child.Width=available;
                 if(child is Label label)
                 {
                     if(label.AutoSize)label.Height=label.GetPreferredSize(new Size(available,0)).Height;

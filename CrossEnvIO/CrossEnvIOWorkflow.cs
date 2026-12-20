@@ -98,7 +98,7 @@ namespace TxTools.CrossEnvIO
             foreach(ITxObject item in _objects.Objects)if(item!=null)result.Add(item);
             return result;
         }
-        private string SceneSelectionSignature()=>_kind.SelectedIndex+"|"+_whole.Checked+"|"+TransferCapture.StudyId()+"|"
+        private string SceneSelectionSignature()=>IsWeld+"|"+_whole.Checked+"|"+TransferCapture.StudyId()+"|"
             +string.Join("|",ReadSceneSelection().Select(o=>o.Id).OrderBy(id=>id,StringComparer.Ordinal));
         private void ObserveSceneSelection()
         {
@@ -121,11 +121,11 @@ namespace TxTools.CrossEnvIO
             if(capture&&!_sourceFromFile)
             {
                 if(_objects.Count>0||_whole.Checked)EnsureCaptured();
-                else{_storageSources.Rows.Clear();_scope.Text="尚未选择传输对象。";}
+                else{_storageSources.Items.Clear();_scope.Text="尚未选择传输对象。";}
             }
             if(receiver&&SelectedPid()>=0)await ConfirmReceiver();
-            if(_description!=null&&(_kind.SelectedIndex==0||_includeWeldParts.Checked)&&_libraryTree.Nodes.Count==0)await LoadLibraryTree();
-            FitColumns();ExpandForContent();
+            if(_description!=null&&(!IsWeld||_includeWeldParts.Checked)&&_libraryTree.Nodes.Count==0)await LoadLibraryTree();
+            FitColumns();
         }
         private void NeedPlan()
         {
@@ -168,9 +168,9 @@ namespace TxTools.CrossEnvIO
             ClearReceiverBindings();
             _description = null; _confirmedPid = -1;
             _pickId = null; _pickTimer.Stop();
-            _libraryDirectories.Clear();if(_plan!=null)_plan.LibraryDirectories.Clear();
+            ClearLibraryTree();if(_plan!=null)_plan.LibraryDirectories.Clear();
             _receiver.Text = SelectedPid() >= 0 ? "检查时自动读取接收工程与库目录。" : "请选择接收工程。";
-            _libraryTree.Nodes.Clear();_receiverPending=SelectedPid()>=0;_contextTimer.Start();
+            _receiverPending=SelectedPid()>=0;_contextTimer.Start();
             InvalidatePlan(); UpdateKind();
         }
         private void ClearReceiverBindings()
@@ -224,7 +224,7 @@ namespace TxTools.CrossEnvIO
             if (_plan != null && !_sourceDirty && (!refresh || _sourceFromFile)) return;
             var objects = ReadSceneSelection();
             var file = Path.Combine(_session, Guid.NewGuid().ToString("N") + ".tsv");
-            var plan = TransferCapture.Capture(objects, _whole.Checked, _kind.SelectedIndex == 1, file, Log,_includeWeldParts.Checked);
+            var plan = TransferCapture.Capture(objects, _whole.Checked, IsWeld, file, Log,_includeWeldParts.Checked);
             ApplyPreferences(plan); SetPlan(plan);
         }
         private void SetPlan(TransferPlan plan,bool restoreFrames=false)
@@ -233,7 +233,7 @@ namespace TxTools.CrossEnvIO
             try
             {
                 _plan = plan; _sourceDirty = false;_sourceCaptureError=null;
-                _kind.SelectedIndex = plan.Kind == "weld" ? 1 : 0;
+                _workspaces[plan.Kind == "weld" ? 1 : 0].Checked = true;
                 _bindOnly.Visible = _project.Visible = plan.Kind == "weld";
                 if(restoreFrames)_includeWeldParts.Checked=plan.Kind=="weld"&&plan.IncludeWeldParts;
                 _bindOnly.Checked=plan.BindOnly;_project.Checked=plan.Project;_copy.Checked=plan.CopyModels;
@@ -377,17 +377,17 @@ namespace TxTools.CrossEnvIO
             if (_description != null && ReceiverScope(_confirmedPid,_description)!=ReceiverScope(pid,description))ClearReceiverBindings();
             if ((int?)description["protocol"] != 2) throw new InvalidOperationException("接收端插件版本不兼容，请在两端更新并重新加载插件（设备原型协议 v2）");
             if((bool?)description["native_library"]!=true)throw new InvalidOperationException("接收端尚不支持正式库引用检查，请更新并重新加载接收端插件。");
-            if(_kind.SelectedIndex==0&&(bool?)description["library_subfolders"]!=true)throw new InvalidOperationException("接收端尚不支持显式子目录入库，请更新接收端插件后重试，避免模型误存到库根。");
-            if(_kind.SelectedIndex==0&&((int?)description["library_save_version"]!=TransferRuntime.LibraryProtocol||(string)description["library_insert_mode"]!="guarded_appfunc_a"))throw new InvalidOperationException("接收端插入流程不兼容，请更新并重新加载两端插件（受保护的原路径插入 v6）。");
+            if(!IsWeld&&(bool?)description["library_subfolders"]!=true)throw new InvalidOperationException("接收端尚不支持显式子目录入库，请更新接收端插件后重试，避免模型误存到库根。");
+            if(!IsWeld&&((int?)description["library_save_version"]!=TransferRuntime.LibraryProtocol||(string)description["library_insert_mode"]!="guarded_appfunc_a"))throw new InvalidOperationException("接收端插入流程不兼容，请更新并重新加载两端插件（受保护的原路径插入 v6）。");
             _description = description; _confirmedPid = pid;
             _receiverPending=false;
             _receiver.Text = "接收工程：" + (string)description["study"];
-            _storageNote.Text = _kind.SelectedIndex == 1 ? "焊点不需要复制模型文件。" : "接收库根：" + (string)description["systemRoot"];
+            _storageNote.Text = IsWeld && !_includeWeldParts.Checked ? "焊点不需要复制模型文件。" : "接收库根：" + (string)description["systemRoot"];
             _status.Text = "";
             InvalidatePlan(); if (_plan != null && !_sourceDirty) SyncPlan();
             Log("接收工程：" + (string)description["study"] + "；SDK："+(string)description["sdk_runtime"]+"；Json.NET：" + (string)description["json_runtime"]
-                +(_kind.SelectedIndex==0?"；模型流程：原路径插入 v6；中文兼容配置："+(string)description["unicode_insert_profile"]:""));
-            if(_kind.SelectedIndex==0||_includeWeldParts.Checked)await LoadLibraryTree();
+                +(!IsWeld?"；模型流程：原路径插入 v6；中文兼容配置："+(string)description["unicode_insert_profile"]:""));
+            if(!IsWeld||_includeWeldParts.Checked)await LoadLibraryTree();
         }
         private void SyncPlan()
         {

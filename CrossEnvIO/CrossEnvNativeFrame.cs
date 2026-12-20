@@ -11,10 +11,12 @@ namespace TxTools.CrossEnvIO
     internal sealed class CrossEnvNativeFrame : FormUiKit.ColoredGroupBox
     {
         private readonly Control _picker;
+        private readonly bool _borderless;
         private int _nativeHeight, _top, _side, _bottom;
         private bool _arranging;
-        internal CrossEnvNativeFrame(string title,Control picker)
+        internal CrossEnvNativeFrame(string title,Control picker,bool borderless=false)
         {
+            _borderless=borderless;
             Text=title;
             Font=FormUiKit.BoldFont;
             TitleColor=FormUiKit.Theme.TxCol1.Color;
@@ -34,12 +36,19 @@ namespace TxTools.CrossEnvIO
             double scale=Math.Max(1,dpi/96.0);
             _nativeHeight=_picker is TxObjGridCtrl?CrossEnvPickForm.NativeGridHeight(_picker.Font,dpi)
                 :Math.Max((int)Math.Ceiling(28*scale),_picker.Font.Height+(int)Math.Ceiling(10*scale));
-            _side=(int)Math.Ceiling(10*scale); _bottom=(int)Math.Ceiling(8*scale);
-            _top=Font.Height+(int)Math.Ceiling(8*scale);
+            _side=_borderless?0:(int)Math.Ceiling(10*scale);
+            _bottom=_borderless?0:(int)Math.Ceiling(8*scale);
+            _top=Font.Height+(int)Math.Ceiling((_borderless?4:8)*scale);
             int height=_top+_nativeHeight+_bottom;
             int width=Math.Max(1,Width);
             MinimumSize=new Size(0,height); MaximumSize=new Size(MaximumSize.Width,height); Size=new Size(width,height);
             PerformLayout();
+        }
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            if(!_borderless){base.OnPaint(e);return;}
+            e.Graphics.Clear(BackColor);
+            TextRenderer.DrawText(e.Graphics,Text,Font,Point.Empty,TitleColor,TextFormatFlags.NoPadding);
         }
         protected override void OnLayout(LayoutEventArgs e)
         {
