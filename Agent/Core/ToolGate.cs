@@ -49,7 +49,7 @@ namespace TxTools.Agent.Core
 
                 // 视图与截图
                 { "view", new[] {
-                    "capture_viewer_image", "screenshot_window", "set_camera_view",
+                    "capture_viewer_image", "screenshot_window", "set_camera_view", "txrender_contacts", "export_txrender_report",
                     "set_view_to_object", "analyze_viewport", "analyze_image", "export_weld_screenshots" } },
 
                 // CATIA 集成

@@ -384,6 +384,8 @@ namespace TxTools.Agent
             reg.Register(new ScanDevicesZTool());         // 只读：扫描设备 Z 向落地状态
             reg.Register(new FindObjectsTool());          // 只读：按名称/类型关键字搜索对象
             reg.Register(new BatchRenameTool());          // 变更：批量重命名 (需审批, 可撤销)
+            reg.Register(new TxTools.TxRender.InspectContactsTool());
+            reg.Register(new TxTools.TxRender.ExportInspectionTool());
             reg.Register(new QueryCollisionSetsTool());   // 只读：查碰撞检测组配置
             reg.Register(new SimulateOperationTool());    // 变更：播放/暂停/停止仿真 (需审批)
 

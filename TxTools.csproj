@@ -499,6 +499,11 @@
     <Compile Include="TxRender\TxRenderCommand.cs" />
     <Compile Include="TxRender\PsScene.cs" />
     <Compile Include="TxRender\SurfaceMesh.cs" />
+    <Compile Include="TxRender\Inspection.cs" />
+    <Compile Include="TxRender\RenderHost.cs" />
+    <Content Include="TxRender\TxRender.DockingViewer.xml">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
     <EmbeddedResource Include="TxRender\View.html" />
     <Compile Include="MechArena\MechArenaEngine.cs" />
     <Compile Include="MechArena\MechArenaForm.cs">

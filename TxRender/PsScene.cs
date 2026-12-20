@@ -15,7 +15,13 @@ namespace TxTools.TxRender
         private readonly long generation = SceneUndoScope.DocumentGeneration;
         private readonly List<ITxGeometry> objects = new List<ITxGeometry>();
         internal readonly List<SurfaceMesh> Meshes = new List<SurfaceMesh>();
-        internal readonly List<object> Metadata = new List<object>();
+        internal sealed class Body
+        {
+            public int group, first, count;
+            public string name, id;
+            public int[] color;
+        }
+        internal readonly List<Body> Metadata = new List<Body>();
         internal readonly string[] Names = new string[2];
         internal int FaceCount { get; private set; }
         internal int Skipped { get; private set; }
@@ -110,7 +116,7 @@ namespace TxTools.TxRender
             var mesh = new SurfaceMesh(group, FaceCount, points, indices.ToArray());
             objects.Add(geometry);
             Meshes.Add(mesh);
-            Metadata.Add(new { group, name = geometry.Name, id = geometry.Id, first = FaceCount,
+            Metadata.Add(new Body { group = group, name = geometry.Name, id = geometry.Id, first = FaceCount,
                 count = mesh.Count, color = ColorOf(geometry, group) });
             FaceCount += mesh.Count;
         }
@@ -150,6 +156,20 @@ namespace TxTools.TxRender
                     Read(0,2),Read(1,2),Read(2,2),0, Read(0,3),Read(1,3),Read(2,3),1);
             }
             return poses;
+        }
+
+        internal void ZoomPair(SurfaceMesh.ContactPair pair)
+        {
+            CheckDocument();
+            var items = new TxObjectList();
+            foreach (int index in new[] { pair.First, pair.Second })
+            {
+                if (!objects[index].IsValid()) throw new InvalidOperationException("几何体已失效，请重新读取。");
+                items.Add(objects[index]);
+            }
+            TxApplication.ActiveSelection.SetItems(items);
+            TxApplication.CommandsManager.ExecuteCommand("GraphicViewer.ZoomToSelection");
+            TxApplication.RefreshDisplay();
         }
 
         internal void Select(int face)

@@ -1,0 +1,65 @@
+<?xml version="1.0" encoding="utf-8"?>
+<TecnomatixConfigurationData>
+  <ConfigurationsSection>
+    <Configuration ID="newviewer" Name="newviewer">
+      <DotNetViewers>
+        <DotNetViewer ClassName="TxRenderDockViewer" Assembly="DotNetCommands\TxTools\TxTools.dll" Namespace="TxTools.TxRender" Name="TxRenderDockViewer" />
+      </DotNetViewers>
+      <ViewersCreationDefaults>
+        <ViewerCreationDefault ViewerID="TxRenderDockViewer">
+          <ControlBarId>59740</ControlBarId>
+          <Creation>true</Creation>
+          <DockingSite>DockedLeft</DockingSite>
+          <HostType>DockedHost</HostType>
+          <TitleState>true</TitleState>
+          <MDIState>Default</MDIState>
+        </ViewerCreationDefault>
+      </ViewersCreationDefaults>
+    </Configuration>
+    <Configuration ID="newassemblertc" Name="newassemblertc">
+      <DotNetViewers>
+        <DotNetViewer ClassName="TxRenderDockViewer" Assembly="DotNetCommands\TxTools\TxTools.dll" Namespace="TxTools.TxRender" Name="TxRenderDockViewer" />
+      </DotNetViewers>
+      <ViewersCreationDefaults>
+        <ViewerCreationDefault ViewerID="TxRenderDockViewer">
+          <ControlBarId>59741</ControlBarId>
+          <Creation>true</Creation>
+          <DockingSite>DockedLeft</DockingSite>
+          <HostType>DockedHost</HostType>
+          <TitleState>true</TitleState>
+          <MDIState>Default</MDIState>
+        </ViewerCreationDefault>
+      </ViewersCreationDefaults>
+    </Configuration>
+    <Configuration ID="newassembler" Name="newassembler">
+      <DotNetViewers>
+        <DotNetViewer ClassName="TxRenderDockViewer" Assembly="DotNetCommands\TxTools\TxTools.dll" Namespace="TxTools.TxRender" Name="TxRenderDockViewer" />
+      </DotNetViewers>
+      <ViewersCreationDefaults>
+        <ViewerCreationDefault ViewerID="TxRenderDockViewer">
+          <ControlBarId>59742</ControlBarId>
+          <Creation>true</Creation>
+          <DockingSite>DockedLeft</DockingSite>
+          <HostType>DockedHost</HostType>
+          <TitleState>true</TitleState>
+          <MDIState>Default</MDIState>
+        </ViewerCreationDefault>
+      </ViewersCreationDefaults>
+    </Configuration>
+    <Configuration ID="viewer" Name="viewer">
+      <DotNetViewers>
+        <DotNetViewer ClassName="TxRenderDockViewer" Assembly="DotNetCommands\TxTools\TxTools.dll" Namespace="TxTools.TxRender" Name="TxRenderDockViewer" />
+      </DotNetViewers>
+      <ViewersCreationDefaults>
+        <ViewerCreationDefault ViewerID="TxRenderDockViewer">
+          <ControlBarId>59743</ControlBarId>
+          <Creation>true</Creation>
+          <DockingSite>DockedLeft</DockingSite>
+          <HostType>DockedHost</HostType>
+          <TitleState>true</TitleState>
+          <MDIState>Default</MDIState>
+        </ViewerCreationDefault>
+      </ViewersCreationDefaults>
+    </Configuration>
+  </ConfigurationsSection>
+</TecnomatixConfigurationData>

@@ -30,6 +30,17 @@ namespace TxTools.TxRender
         {
             try
             {
+                var manager = TxApplication.ViewersManager;
+                if (manager.IsViewer(TxRenderDockViewer.Id))
+                {
+                    if (!manager.IsNonOpenWithViewer(TxRenderDockViewer.Id))
+                        throw new InvalidOperationException("TxRenderDockViewer 需注册为单实例 Viewer。");
+                    var viewer = manager.ShowViewer(TxRenderDockViewer.Id).GetViewerControl() as TxRenderDockViewer;
+                    if (viewer == null) throw new InvalidOperationException("请核对 TxRenderDockViewer 注册类型。");
+                    viewer.Initialize();
+                    viewer.Focus();
+                    return;
+                }
                 if (window == null || window.IsDisposed)
                 {
                     window = new RenderForm();
@@ -42,21 +53,20 @@ namespace TxTools.TxRender
         }
     }
 
-    internal sealed class RenderForm : TxForm
+    internal sealed partial class RenderPanel : UserControl
     {
         private readonly WebView2 view = new WebView2 { Dock = DockStyle.Fill };
         private readonly System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer { Interval = 33 };
-        private readonly Size design = new Size(1060, 720);
-        private bool scaled, busy, paused, reloadPending;
+        internal static RenderPanel Current { get; private set; }
+        private bool started, busy, paused, reloadPending;
         private PsScene scene;
         private CancellationTokenSource lifetime;
         private Matrix3D[] displayed;
         private int revision;
 
-        internal RenderForm()
+        internal RenderPanel()
         {
-            FormUiKit.InitStandardForm(this, "TxRender  ·  三维干涉视窗", design, new Size(680, 480));
-            SemiModal = false;
+            Dock = DockStyle.Fill;
             Controls.Add(view);
             timer.Tick += (s,e) => RefreshScene(false);
         }
@@ -64,9 +74,9 @@ namespace TxTools.TxRender
         protected override async void OnLoad(EventArgs e)
         {
             base.OnLoad(e);
-            FormUiKit.ApplyDpiScaling(this, ref scaled, design);
-            FormBorderStyle = FormBorderStyle.Sizable;
-            MaximizeBox = true;
+            if (started) return;
+            started = true;
+            Current = this;
             try
             {
                 var cache = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
@@ -95,7 +105,7 @@ namespace TxTools.TxRender
             }
             catch (Exception ex)
             {
-                if (!IsDisposed && !Disposing) { MessageBox.Show(ex.Message, "TxRender"); Close(); }
+                if (!IsDisposed && !Disposing) { MessageBox.Show(ex.Message, "TxRender"); Dispose(); }
             }
         }
 
@@ -104,6 +114,7 @@ namespace TxTools.TxRender
             try
             {
                 string message = e.TryGetWebMessageAsString();
+                if (HandleInspection(message)) return;
                 if (message == "load")
                 {
                     if (busy)
@@ -114,9 +125,9 @@ namespace TxTools.TxRender
                     else RefreshScene(true);
                 }
                 else if (message == "stop") Stop();
-                else if (message == "pause" && scene != null)
+                else if ((message == "pause" || message == "freeze") && scene != null)
                 {
-                    paused = !paused;
+                    paused = message == "freeze" || !paused;
                     Send(new { type = "pause", paused });
                 }
                 else if (message.StartsWith("select:", StringComparison.Ordinal))
@@ -167,17 +178,21 @@ namespace TxTools.TxRender
                 }
                 if (scene == null) return;
                 scene.CheckDocument();
-                if (paused) return;
+                if (Pending && DateTime.UtcNow > deadline) ExportFailed("报告截图超时，请重新导出。");
+                if (paused || !Visible) return;
                 var poses = scene.Poses();
                 if (displayed != null && poses.SequenceEqual(displayed)) return;
                 var surfaces = scene.Meshes.ToArray();
                 var token = lifetime.Token;
                 // One outstanding calculation. Never combine highlights with a newer pose.
-                var frame = await Task.Run(() => Frame(surfaces, poses, token), token);
+                int number = ++sequence;
+                var sampled = DateTime.Now;
+                var frame = await Task.Run(() => Frame(surfaces, poses, number, sampled, token), token);
                 token.ThrowIfCancellationRequested();
                 scene.CheckDocument();
                 if (paused) return;
-                view.CoreWebView2.PostWebMessageAsJson(frame);
+                view.CoreWebView2.PostWebMessageAsJson(frame.Json);
+                current = frame;
                 displayed = poses;
             }
             catch (OperationCanceledException) { }
@@ -216,17 +231,22 @@ namespace TxTools.TxRender
             yield return tail;
         }
 
-        private static string Frame(SurfaceMesh[] meshes, Matrix3D[] poses, CancellationToken token)
+        private static Snapshot Frame(SurfaceMesh[] meshes, Matrix3D[] poses, int number, DateTime sampled, CancellationToken token)
         {
-            var hits = SurfaceMesh.Contacts(meshes, poses, token);
+            var pairs = new List<SurfaceMesh.ContactPair>();
+            var hits = SurfaceMesh.Contacts(meshes, poses, token, pairs);
+            var ordered = pairs.OrderByDescending(p => p.Faces.Count).ThenBy(p => p.First).ThenBy(p => p.Second).ToArray();
             var transforms = poses.Select(m => new[] { m.M11, m.M12, m.M13, m.M21, m.M22, m.M23,
                 m.M31, m.M32, m.M33, m.OffsetX, m.OffsetY, m.OffsetZ });
-            return JsonConvert.SerializeObject(new { type = "frame", transforms, hits });
+            var rows = ordered.Select(p => new { a = p.First, b = p.Second, faces = p.Faces });
+            var json = JsonConvert.SerializeObject(new { type = "frame", transforms, hits, pairs = rows, number });
+            return new Snapshot { Json = json, Number = number, Sampled = sampled, Pairs = ordered, Count = hits.Count };
         }
 
         private void Stop()
         {
             timer.Stop();
+            ClearInspection();
             lifetime?.Cancel();
             lifetime?.Dispose();
             lifetime = null;
@@ -240,7 +260,7 @@ namespace TxTools.TxRender
             if (IsDisposed || Disposing) return;
             Stop();
             try { Send(new { type = "reset", text = ex.Message }); }
-            catch (Exception) { Close(); }
+            catch (Exception) { Dispose(); }
         }
 
         protected override void Dispose(bool disposing)
@@ -249,6 +269,7 @@ namespace TxTools.TxRender
             {
                 Stop();
                 timer.Dispose();
+                if (ReferenceEquals(Current, this)) Current = null;
             }
             base.Dispose(disposing);
         }

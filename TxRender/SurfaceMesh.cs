@@ -76,6 +76,7 @@ namespace TxTools.TxRender
 
         private sealed class Instance
         {
+            internal int Index;
             internal SurfaceMesh Mesh;
             internal Matrix3D Pose;
             internal Rect3D Bounds;
@@ -94,17 +95,26 @@ namespace TxTools.TxRender
             internal Point3D Vertex(int face, int k) => Pose.Transform(Mesh.Points[Mesh.Indices[face*3+k]]);
         }
 
-        internal static HashSet<int> Contacts(SurfaceMesh[] meshes, Matrix3D[] poses, CancellationToken token)
+        internal sealed class ContactPair
+        {
+            internal int First, Second;
+            internal long Intersections;
+            internal readonly HashSet<int> Faces = new HashSet<int>();
+        }
+
+        internal static HashSet<int> Contacts(SurfaceMesh[] meshes, Matrix3D[] poses, CancellationToken token,
+            List<ContactPair> pairs = null)
         {
             var sorted = new Instance[meshes.Length];
             for (int i = 0; i < meshes.Length; i++)
             {
-                var obj = new Instance { Mesh = meshes[i], Pose = poses[i] };
+                var obj = new Instance { Index = i, Mesh = meshes[i], Pose = poses[i] };
                 obj.Bounds = obj.World(meshes[i].root);
                 sorted[i] = obj;
             }
             Array.Sort(sorted, (a,b) => a.Bounds.X.CompareTo(b.Bounds.X));
             var hits = new HashSet<int>();
+            var pair = new ContactPair();
             for (int i = 0; i < sorted.Length; i++)
             {
                 token.ThrowIfCancellationRequested();
@@ -114,27 +124,33 @@ namespace TxTools.TxRender
                     var b = sorted[j];
                     if (b.Bounds.X > a.Bounds.X + a.Bounds.SizeX) break;
                     if (a.Mesh.Group == b.Mesh.Group || !a.Bounds.IntersectsWith(b.Bounds)) continue;
-                    Visit(a, a.Mesh.root, a.Bounds, b, b.Mesh.root, b.Bounds, hits, token);
+                    Visit(a, a.Mesh.root, a.Bounds, b, b.Mesh.root, b.Bounds, pair, token);
+                    if (pair.Faces.Count == 0) continue;
+                    pair.First = a.Mesh.Group == 0 ? a.Index : b.Index;
+                    pair.Second = a.Mesh.Group == 0 ? b.Index : a.Index;
+                    hits.UnionWith(pair.Faces);
+                    pairs?.Add(pair);
+                    pair = new ContactPair();
                 }
             }
             return hits;
         }
 
         private static void Visit(Instance a, Node na, Rect3D ba, Instance b, Node nb, Rect3D bb,
-            HashSet<int> hits, CancellationToken token)
+            ContactPair pair, CancellationToken token)
         {
             if (!ba.IntersectsWith(bb)) return;
             token.ThrowIfCancellationRequested();
             if (na.Left != null && (nb.Left == null || na.End-na.Start >= nb.End-nb.Start))
             {
-                Visit(a, na.Left, a.World(na.Left), b, nb, bb, hits, token);
-                Visit(a, na.Right, a.World(na.Right), b, nb, bb, hits, token);
+                Visit(a, na.Left, a.World(na.Left), b, nb, bb, pair, token);
+                Visit(a, na.Right, a.World(na.Right), b, nb, bb, pair, token);
                 return;
             }
             if (nb.Left != null)
             {
-                Visit(a, na, ba, b, nb.Left, b.World(nb.Left), hits, token);
-                Visit(a, na, ba, b, nb.Right, b.World(nb.Right), hits, token);
+                Visit(a, na, ba, b, nb.Left, b.World(nb.Left), pair, token);
+                Visit(a, na, ba, b, nb.Right, b.World(nb.Right), pair, token);
                 return;
             }
             for (int i = na.Start; i < na.End; i++)
@@ -147,8 +163,9 @@ namespace TxTools.TxRender
                 {
                     int g = b.Mesh.order[j];
                     if (!Intersects(p, q, r, b.Vertex(g,0), b.Vertex(g,1), b.Vertex(g,2))) continue;
-                    hits.Add(a.Mesh.FirstFace + f);
-                    hits.Add(b.Mesh.FirstFace + g);
+                    pair.Intersections++;
+                    pair.Faces.Add(a.Mesh.FirstFace + f);
+                    pair.Faces.Add(b.Mesh.FirstFace + g);
                 }
             }
         }
