@@ -496,6 +496,10 @@
     <Compile Include="PostHub\PostHubPackage.cs" />
     <Compile Include="PostHub\PostHubProtocol.cs" />
     <Compile Include="MechArena\MechArenaCommand.cs" />
+    <Compile Include="TxRender\TxRenderCommand.cs" />
+    <Compile Include="TxRender\PsScene.cs" />
+    <Compile Include="TxRender\SurfaceMesh.cs" />
+    <EmbeddedResource Include="TxRender\View.html" />
     <Compile Include="MechArena\MechArenaEngine.cs" />
     <Compile Include="MechArena\MechArenaForm.cs">
       <SubType>Form</SubType>

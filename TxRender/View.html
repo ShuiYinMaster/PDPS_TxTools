@@ -1,0 +1,320 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>TxRender</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#131c27;color:#dae6f2;font:13px "Segoe UI","Microsoft YaHei",sans-serif;height:100vh;display:flex;flex-direction:column;user-select:none}
+header,footer{display:flex;align-items:center;padding:10px 16px;gap:10px;background:#192634}
+header{border-bottom:1px solid #354151}
+strong{font-size:17px;color:#f9fbfd;margin-right:8px}
+button{background:#26384a;color:#e7eef6;font:inherit;border:1px solid #42586a;border-radius:5px;padding:5px 12px;cursor:pointer}
+button:hover{background:#334a61}
+button:disabled{opacity:.45;cursor:default}
+#load{background:#72dfcc;color:#0c302e;border-color:transparent;font-weight:600}
+#status{margin-left:auto;color:#83e0ce}
+main{position:relative;flex:1;min-height:0;background:radial-gradient(ellipse at 50% 38%,#304354,#131b25)}
+canvas{width:100%;height:100%;display:block;cursor:crosshair;touch-action:none}
+#hint,#stats,#help,#legend{position:absolute;pointer-events:none}
+#hint{inset:0;display:grid;place-content:center;padding:30px;text-align:center;color:#d9eaf7;font-size:15px}
+#stats,#legend{top:14px;padding:8px 12px;line-height:1.7;background:#0a131ed9;border-radius:6px}
+#stats{left:14px;max-width:58%;white-space:pre-line;overflow-wrap:anywhere}
+#stats:empty,#legend:empty{display:none}
+#legend{right:14px;color:#ffa59c}
+#help{bottom:10px;left:16px;font-size:12px;color:#b2c7d8;text-shadow:0 1px 4px #000}
+footer{border-top:1px solid #354151}
+#info{flex:1;overflow-wrap:anywhere;user-select:text;max-height:76px;overflow:auto}
+#select{flex-shrink:0}
+</style>
+</head>
+<body>
+<header><strong>TxRender</strong><button id="load">读取选择</button><button id="pause" disabled>暂停同步</button><button id="fit" disabled>全部适配</button><button id="isolate" disabled>仅看相交面</button><span id="status"></span></header>
+<main>
+<canvas></canvas>
+<div id="stats"></div><div id="legend"></div>
+<div id="hint">正在初始化图形设备…</div>
+<div id="help">左键旋转　右键平移　滚轮缩放　单击拾取三角面</div>
+</main>
+<footer><div id="info">在 PS 中选择两个资源，例如机器人与夹具。</div><button id="select" disabled>在 PS 中选中</button></footer>
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const canvas = document.querySelector('canvas');
+const send = message => window.chrome.webview.postMessage(message);
+const gl = canvas.getContext('webgl2', {antialias:false, alpha:true});
+let scene, frame, selected = -1, positions, contact, buffer, texture, program;
+let center, radius, zoom, yaw, pitch, isolated = false;
+const uniforms = {};
+const add = (a,b) => a.map((x,i) => x+b[i]);
+const scale = (a,k) => a.map(x => x*k);
+const sub = (a,b) => a.map((x,i) => x-b[i]);
+
+function shader(type, source) {
+    const s = gl.createShader(type);
+    gl.shaderSource(s,source);
+    gl.compileShader(s);
+    if (!gl.getShaderParameter(s,gl.COMPILE_STATUS)) throw Error(gl.getShaderInfoLog(s));
+    gl.attachShader(program,s);
+    gl.deleteShader(s);
+}
+function init() {
+    if (!gl) throw Error('当前 WebView2 没有可用的 WebGL 2 设备。');
+    program = gl.createProgram();
+    shader(gl.VERTEX_SHADER, `#version 300 es
+        layout(location=0) in vec3 position;
+        uniform mat3 rotation, camera;
+        uniform vec3 offset, projection;
+        out vec3 eye;
+        flat out int face;
+        void main() {
+            face = gl_VertexID / 3;
+            eye = camera * (rotation * position + offset);
+            gl_Position = vec4(eye * projection, 1.);
+        }`);
+    shader(gl.FRAGMENT_SHADER, `#version 300 es
+        precision highp float;
+        precision highp int;
+        in vec3 eye;
+        flat in int face;
+        uniform vec3 albedo;
+        uniform int picked;
+        uniform bool ids, isolated;
+        uniform highp sampler2D contacts;
+        out vec4 color;
+        void main() {
+            bool hit = texelFetch(contacts,ivec2(face%1024,face/1024),0).r > .5;
+            if (isolated && !hit) discard;
+            if (ids) {
+                int key = face+1;
+                color = vec4(float(key & 255),float((key>>8) & 255),float(key>>16),255.)/255.;
+                return;
+            }
+            vec3 n = normalize(cross(dFdx(eye),dFdy(eye)));
+            float diffuse = max(0.,dot(n,normalize(vec3(-.4,.65,.7))));
+            float spec = pow(max(0.,dot(n,normalize(vec3(-.2,.35,.92)))),36.);
+            vec3 lit = albedo*(.44+.58*diffuse) + vec3(.22*spec+.04*n.z);
+            if (hit) lit = vec3(1.,.13,.09);
+            if (face==picked) lit = hit ? vec3(1.,.47,.19) : vec3(.1,1.,.94);
+            color = vec4(lit,1.);
+        }`);
+    gl.linkProgram(program);
+    if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw Error(gl.getProgramInfoLog(program));
+    gl.useProgram(program);
+    for (const name of ['camera','projection','rotation','offset','picked','ids','albedo','isolated'])
+        uniforms[name] = gl.getUniformLocation(program,name);
+    gl.enable(gl.DEPTH_TEST);
+    gl.disable(gl.DITHER);
+    buffer = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER,buffer);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0,3,gl.FLOAT,false,0,0);
+    texture = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D,texture);
+    gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAX_LEVEL,0);
+}
+
+function basis() {
+    const c = Math.cos(yaw), s = Math.sin(yaw), v = Math.cos(pitch), h = Math.sin(pitch);
+    return [[c,s,0],[-s*h,c*h,v],[s*v,-c*v,h]];
+}
+function fit() {
+    if (!frame || (isolated && !frame.hits.length)) return;
+    const min = [Infinity,Infinity,Infinity], max = min.map(x=>-x);
+    scene.meshes.forEach((mesh,i) => {
+        const m = frame.transforms[i];
+        for (let j=mesh.first*9; j<(mesh.first+mesh.count)*9; j+=3) {
+            if (isolated && !contact[Math.floor(j/9)]) continue;
+            for (let k=0;k<3;k++) {
+                const x = positions[j]*m[k]+positions[j+1]*m[k+3]+positions[j+2]*m[k+6]+m[k+9];
+                min[k] = Math.min(min[k],x);
+                max[k] = Math.max(max[k],x);
+            }
+        }
+    });
+    center = scale(add(min,max),.5);
+    radius = Math.max(.01,Math.hypot(...sub(max,min))*.54);
+    yaw = .57; pitch = .44; zoom = 1;
+    draw();
+}
+function draw(ids=false) {
+    gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
+    if (!frame) return;
+    const w = canvas.width, h = canvas.height;
+    const [right,up,out] = basis();
+    const unit = Math.min(w,h)*zoom/radius;
+    gl.uniformMatrix3fv(uniforms.camera,false,[right[0],up[0],out[0],right[1],up[1],out[1],right[2],up[2],out[2]]);
+    gl.uniform3f(uniforms.projection,unit/w,unit/h,-1/(8*radius));
+    gl.uniform1i(uniforms.ids,ids?1:0);
+    gl.uniform1i(uniforms.isolated,isolated?1:0);
+    gl.uniform1i(uniforms.picked,selected);
+    scene.meshes.forEach((mesh,i)=>{
+        const m = frame.transforms[i];
+        gl.uniformMatrix3fv(uniforms.rotation,false,m.slice(0,9));
+        gl.uniform3fv(uniforms.offset,sub(m.slice(9),center));
+        gl.uniform3fv(uniforms.albedo,scale(mesh.color,1/255));
+        gl.drawArrays(gl.TRIANGLES,mesh.first*3,mesh.count*3);
+    });
+}
+function describe() {
+    const mesh = scene?.meshes.find(m => selected>=m.first && selected<m.first+m.count);
+    $('select').disabled = !mesh;
+    $('info').textContent = mesh ?
+        scene.names[mesh.group]+'  /  '+mesh.name+'  ·  PS ID '+mesh.id+'  ·  三角面 #'+
+        (selected-mesh.first+1)+(contact[selected]?'  ·  相交或接触':'  ·  未检测到相交') :
+        '单击模型查看几何体 ID 和局部三角面编号';
+}
+function pick(clientX,clientY) {
+    if (!frame) return;
+    const r = canvas.getBoundingClientRect();
+    const x = Math.floor((clientX-r.left)*canvas.width/r.width);
+    const y = canvas.height-1-Math.floor((clientY-r.top)*canvas.height/r.height);
+    const pixel = new Uint8Array(4);
+    draw(true);
+    gl.readPixels(x,y,1,1,gl.RGBA,gl.UNSIGNED_BYTE,pixel);
+    selected = pixel[0]+256*pixel[1]+65536*pixel[2]-1;
+    draw();
+    describe();
+}
+function reset(text) {
+    frame = scene = positions = contact = null;
+    isolated = false;
+    $('isolate').textContent = '仅看相交面';
+    $('isolate').disabled = true;
+    selected = -1;
+    if (gl && buffer) {
+        gl.bufferData(gl.ARRAY_BUFFER,0,gl.STATIC_DRAW);
+        draw();
+    }
+    $('hint').textContent = text;
+    $('stats').textContent = $('legend').textContent = $('status').textContent = '';
+    $('pause').disabled = $('fit').disabled = $('select').disabled = true;
+    $('pause').textContent = '暂停同步';
+    $('load').disabled = false;
+    $('info').textContent = '在 PS 中选择两个已加载几何的资源。';
+}
+function receive(data) {
+    switch (data.type) {
+        case 'reset': reset(data.text); break;
+        case 'scene':
+            scene = data;
+            $('load').disabled = true;
+            $('hint').textContent = '构建空间索引 · '+data.count.toLocaleString()+' 个三角面';
+            positions = new Float32Array(data.count*9);
+            contact = new Uint8Array(1024*Math.ceil(data.count/1024));
+            gl.bufferData(gl.ARRAY_BUFFER,positions.byteLength,gl.STATIC_DRAW);
+            gl.texImage2D(gl.TEXTURE_2D,0,gl.R8,1024,contact.length/1024,0,gl.RED,gl.UNSIGNED_BYTE,null);
+            break;
+        case 'vertices': {
+            if (!scene) break;
+            const binary = atob(data.bytes);
+            const bytes = new Uint8Array(positions.buffer,data.offset,binary.length);
+            for (let i=0;i<binary.length;i++) bytes[i]=binary.charCodeAt(i);
+            gl.bufferSubData(gl.ARRAY_BUFFER,data.offset,bytes);
+            break;
+        }
+        case 'frame': {
+            if (!scene) break;
+            const first = !frame;
+            frame = data;
+            contact.fill(0);
+            for (const id of frame.hits) contact[id]=255;
+            gl.texSubImage2D(gl.TEXTURE_2D,0,0,0,1024,contact.length/1024,gl.RED,gl.UNSIGNED_BYTE,contact);
+            if (first) {
+                $('hint').textContent = '';
+                $('stats').textContent = scene.names.join('   ×   ')+'\n'+scene.meshes.length+' 个几何体   ·   '+
+                    scene.count.toLocaleString()+' 个三角面'+(scene.skipped?'   ·   跳过 '+scene.skipped+' 个无面对象':'');
+                $('status').textContent = '同步中';
+                $('load').disabled = $('pause').disabled = $('fit').disabled = false;
+                fit();
+            } else if (isolated && !data.hits.length) {
+                setIsolation(false);
+            } else {
+                if (isolated && !contact[selected]) selected = -1;
+                draw();
+            }
+            $('isolate').disabled = !data.hits.length;
+            $('legend').textContent = '相交或接触  ·  '+data.hits.length.toLocaleString()+' 面';
+            describe();
+            if (gl.getError() !== gl.NO_ERROR) throw Error('显存不足或绘制失败，请缩小选择范围。');
+            break;
+        }
+        case 'pause':
+            $('status').textContent = data.paused?'已暂停':'同步中';
+            $('pause').textContent = data.paused?'继续同步':'暂停同步';
+            break;
+    }
+}
+
+let drag;
+canvas.oncontextmenu = e=>e.preventDefault();
+canvas.onpointerdown = e=>{
+    if (!frame) return;
+    canvas.setPointerCapture(e.pointerId);
+    drag = {x:e.clientX,y:e.clientY,yaw,pitch,center,pan:e.button!==0,moved:false};
+};
+canvas.onpointermove = e=>{
+    if (!drag || !frame) return;
+    const dx = e.clientX-drag.x, dy = e.clientY-drag.y;
+    if (!drag.moved && Math.hypot(dx,dy)<3) return;
+    drag.moved = true;
+    if (drag.pan) {
+        const [right,up] = basis();
+        center = add(drag.center,scale(sub(scale(up,dy),scale(right,dx)),
+            2*radius/(zoom*Math.min(canvas.clientWidth,canvas.clientHeight))));
+    } else {
+        yaw = drag.yaw-dx*.007;
+        pitch = Math.max(-1.56,Math.min(1.56,drag.pitch+dy*.007));
+    }
+    draw();
+};
+canvas.onpointerup = e=>{
+    if (drag && !drag.pan && !drag.moved) pick(e.clientX,e.clientY);
+    drag = null;
+};
+canvas.onpointercancel = ()=>drag=null;
+canvas.onwheel = e=>{
+    if (!frame) return;
+    e.preventDefault();
+    zoom = Math.max(.03, Math.min(10000,zoom*Math.exp(-e.deltaY*.0015)));
+    draw();
+};
+function setIsolation(enabled) {
+    isolated = enabled;
+    if (isolated && !contact[selected]) selected = -1;
+    $('isolate').textContent = isolated ? '显示全部' : '仅看相交面';
+    fit();
+    describe();
+}
+$('isolate').onclick = ()=>setIsolation(!isolated);
+$('fit').onclick = fit;
+$('pause').onclick = ()=>send('pause');
+$('select').onclick = ()=>send('select:'+scene.revision+':'+selected);
+$('load').onclick = ()=>send('load');
+function fail(text) {
+    reset(text);
+    send('stop');
+}
+try {
+    init();
+    new ResizeObserver(()=>{
+        canvas.width = Math.max(1,Math.round(canvas.clientWidth*devicePixelRatio));
+        canvas.height = Math.max(1,Math.round(canvas.clientHeight*devicePixelRatio));
+        gl.viewport(0,0,canvas.width,canvas.height);
+        draw();
+    }).observe(canvas);
+    canvas.onwebglcontextlost = ()=>{ fail('图形设备已断开，请重新打开视窗。'); $('load').disabled=true; };
+    window.chrome.webview.addEventListener('message',e=>{
+        try { receive(e.data); } catch (error) { fail(error.message); }
+    });
+    send('load');
+} catch (error) {
+    reset(error.message);
+    $('load').disabled = true;
+}
+</script>
+</body>
+</html>

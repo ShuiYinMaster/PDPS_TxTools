@@ -120,6 +120,7 @@ flowchart LR
 
 | 类别 | 模块 | 工程用途 |
 |---|---|---|
+| 仿真与检查 | [TxRender](TxRender/README.md) | 独立三维视窗，同步两个已加载资源的运动、拾取三角面并高亮相交区域 |
 | 机器人与路径 | [AutoPath](AutoPath/README.md) | 进出枪点、Via、碰撞校验与可选焊点顺序优化 |
 | 机器人与路径 | [RobotReachabilityChecker](RobotReachabilityChecker/README.md) | 可达性、关节限位余量、TCP 余量与静态干涉检查 |
 | 机器人与路径 | [RobotBaseChecker](RobotBaseChecker/README.md) | BASE0 检查与批量同步 |
