@@ -11,64 +11,37 @@ namespace TxTools.TxRender
 {
     internal sealed partial class RenderPanel
     {
-        private TxSimulationPlayer observedPlayer;
         private CancellationTokenSource gapJob, reachJob;
-
-        private void AttachWeldEvents()
-        {
-            try
-            {
-                observedPlayer = TxApplication.ActiveDocument.SimulationPlayer;
-                observedPlayer.OperationReachedDestination += WeldArrived;
-            }
-            catch (Exception)
-            {
-                observedPlayer = null;
-                Send(new { type = "notice", text = "未能监听仿真焊点，仍可使用选面试焊。" });
-            }
-        }
-
-        private void WeldArrived(object sender, TxSimulationPlayer_OperationReachedDestinationEventArgs args)
-        {
-            // Marshal SDK reads back to PS. Never change the playback state in an arrival callback.
-            try
-            {
-                if (!(args.Operation is TxWeldLocationOperation operation)) return;
-                var player = observedPlayer;
-                BeginInvoke(new Action(() =>
-                {
-                    if (IsDisposed || paused || !Visible || current == null || player == null || player != observedPlayer) return;
-                    try
-                    {
-                        scene.CheckDocument();
-                        var t = operation.WeldPoint?.AbsoluteLocation ?? operation.AbsoluteLocation;
-                        if (t != null) Send(new { type = "weld", point = new[] { t[0,3], t[1,3], t[2,3] } });
-                    }
-                    catch (Exception) { /* A location can be deleted before the UI callback. */ }
-                }));
-            }
-            catch (InvalidOperationException) { /* Window closing. */ }
-        }
 
         private void StopEffects()
         {
-            if (observedPlayer != null)
-            {
-                try { observedPlayer.OperationReachedDestination -= WeldArrived; }
-                catch (Exception) { /* The previous document may already have closed. */ }
-                observedPlayer = null;
-            }
+            DetachWeldEvents();
             gapJob?.Cancel();
             reachJob?.Cancel();
         }
 
         private bool HandleEffects(string message)
         {
+            if (message == "weld:on" || message == "weld:off")
+            {
+                automaticWelds = message == "weld:on";
+                ClearWeldCycles();
+                return true;
+            }
             if (message == "reach:off") { reachJob?.Cancel(); return true; }
             if (message == "gap:0") { gapJob?.Cancel(); return true; }
             if (current == null) return false;
-            if (message == "reach:on") { SampleReach(); return true; }
+            if (message.StartsWith("reach:on",StringComparison.Ordinal))
+            {
+                SampleReach(message.Length>9 ? message.Substring(9) : null);
+                return true;
+            }
             if (!message.StartsWith("gap:", StringComparison.Ordinal)) return false;
+            if (current.Scope != scope)
+            {
+                Send(new { type = "gapError", text = "干涉集切换中，请稍后重试。" });
+                return true;
+            }
             if (int.TryParse(message.Substring(4), out int range) && (range == 2 || range == 5 || range == 10))
             {
                 paused = true;
@@ -88,15 +61,17 @@ namespace TxTools.TxRender
                 scene.CheckDocument();
                 var meshes = scene.Meshes.ToArray();
                 var poses = displayed;
+                var filter = current.Scope;
+                int number = current.Number;
                 var field = new SurfaceMesh.Clearance(scene.FaceCount, range);
                 var result = await Task.Run(() => {
-                    SurfaceMesh.Contacts(meshes, poses, token, null, field);
+                    SurfaceMesh.Contacts(meshes, poses, token, null, field, filter);
                     token.ThrowIfCancellationRequested();
                     return Convert.ToBase64String(field.Values);
                 }, token);
                 token.ThrowIfCancellationRequested();
                 scene.CheckDocument();
-                Send(new { type = "gap", range, values = result, number = current.Number });
+                Send(new { type = "gap", range, values = result, number });
             }
             catch (OperationCanceledException) { }
             catch (Exception ex) { if (!token.IsCancellationRequested) Send(new { type = "gapError", text = ex.Message }); }
@@ -116,7 +91,7 @@ namespace TxTools.TxRender
             return sum;
         }
 
-        private async void SampleReach()
+        private async void SampleReach(string id)
         {
             reachJob?.Cancel();
             var job = reachJob = new CancellationTokenSource();
@@ -124,8 +99,8 @@ namespace TxTools.TxRender
             try
             {
                 scene.CheckDocument();
-                var robot = scene.Robot;
-                if (robot == null) throw new InvalidOperationException("请直接选择一台机器人作为两个资源之一。");
+                var robot = scene.Robots.FirstOrDefault(r=>string.IsNullOrEmpty(id) || r.Id==id);
+                if (robot == null) throw new InvalidOperationException("未找到机器人，请读取包含机器人的复合资源。");
                 var joints = robot.DrivingJoints.Cast<TxJoint>().ToArray();
                 var primes = new[] {2,3,5,7,11,13,17,19,23,29,31,37};
                 if (joints.Length < 1 || joints.Length > primes.Length || robot.CurrentPose.JointValues.Count != joints.Length)

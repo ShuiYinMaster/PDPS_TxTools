@@ -5,6 +5,16 @@ namespace TxTools.ExportByColor
 {
     public static partial class CgrWriter
     {
+        private static byte[] FaceStyle(byte style, Face color)
+        {
+            byte opacity = color.Opacity ?? 255;
+            // FD FF 00 00 00 is reserved for inherited color. Use the explicit
+            // opacity layout for the one RGBA value that collides with it.
+            if (opacity == 0xfd && (color.R | color.G | color.B) == 0)
+                return new byte[] { (byte)(style | 0x80), 4, 4, 255, opacity, 0, 0, 0 };
+            return new byte[] { style, 4, 4, opacity, 255, color.B, color.G, color.R };
+        }
+
         public const string SceneRecordVersion = "CGRSCENE-20261016-R7-variable-attributes";
         private const byte FaceSuffix = 1;
         private const uint FirstId = 2047;

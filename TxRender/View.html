@@ -46,39 +46,167 @@ select{min-width:0;color:#e4edf6;background:#213447;font:inherit;border:1px soli
 #scale{position:absolute;right:14px;bottom:14px;background:#0a131ee0;padding:6px 10px;border-radius:4px}
 #scale i{display:inline-block;width:98px;height:7px;background:linear-gradient(90deg,#ff6a1a,#ffdd31,#25cbd7);margin:0 8px}
 #lodCount{font-size:12px;color:#9cc6d8}
+#photo{background:#72dfcc;color:#0c302e;border-color:transparent;font-weight:600}
+#lighting{position:absolute;top:10px;right:10px;z-index:2;box-sizing:border-box;width:min(315px,96%);max-height:calc(100% - 20px);overflow:auto;background:#172637f7;border:1px solid #415769;border-radius:9px;box-shadow:0 8px 28px #0005;padding:12px 16px}
+#lighting h3{font-size:13px;letter-spacing:.04em;color:#8be9d8;margin:4px 0 9px}
+#lighting label{display:grid;grid-template-columns:74px 1fr 50px;align-items:center;gap:6px;margin:7px 0}
+#lighting input[type=range]{min-width:0;width:100%;margin:0;accent-color:#72dfcc}
+#lighting output{text-align:right;font-variant-numeric:tabular-nums;color:#bfcedd}
+#lighting section{border-top:1px solid #354a60;padding-top:8px;margin-top:10px}
+#lighting select{grid-column:2/-1}
+#lighting p{color:#b0c2d1;line-height:1.6;margin:9px 0 2px;font-size:12px}
+#closeLights{float:right;padding:0 6px;background:transparent;border:0;font-size:18px}
+#lighting button:focus-visible{outline:2px solid #72dfcc}
+main{display:flex}
+#stage{position:relative;flex:1;min-width:0}
+#browser{width:clamp(242px,25vw,360px);max-width:70%;display:flex;flex-direction:column;background:#162331;border-right:1px solid #36495b;font-size:12px;overflow:auto}
+#browser[hidden],#browser [hidden]{display:none}
+#browser button{padding:4px 8px;font-size:12px}
+#browserHead,#treeActions,#setActions,#editSet,#setPane{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
+#browserHead,#treeActions,#editSet,#setPane{padding:9px;border-bottom:1px solid #314355}
+#browserHead{position:sticky;top:0;z-index:1;background:#1c2c3c}
+#browserHead strong{font-size:14px;margin-right:auto}
+#browser button.active,header button.active{color:#90f5dd;background:#1a494a;border-color:#449282}
+#browser select,#browser input[type=text],#browser input[type=search]{width:100%;min-width:0;box-sizing:border-box;font:inherit;color:#e1edf6;background:#101d2a;border:1px solid #3c5369;padding:6px;border-radius:4px}
+#browser p{line-height:1.55;color:#abbdce;overflow-wrap:anywhere;width:100%;margin:0}
+#browser #setInfo{white-space:pre-wrap;color:#d7e6f0;max-height:100px;overflow:auto}
+#tree{flex:1;min-height:135px;overflow:auto;padding:5px 0}
+#treeActions span{color:#98b4c8}
+#tree .node{display:flex;align-items:center;min-height:27px;gap:3px;padding-right:6px}
+#tree .node:hover,#tree .selected{background:#294256}
+#tree button{padding:1px 4px;border-radius:3px;line-height:18px;min-width:20px}
+#tree input{flex:none;accent-color:#65d5c2}
+#tree .name{min-width:30px;flex:1;text-overflow:ellipsis;white-space:nowrap;overflow:hidden;cursor:pointer}
+#tree .dim{opacity:.52}
+#tree .toggle{width:19px;flex:none;background:transparent;border:0;font-size:15px}
+#tree .sideA{background:#155963;color:#99f3df}
+#tree .sideB{background:#75472b;color:#ffd397}
+#tree .partial{border-style:dashed;color:#91daca}
+#browser #currentSet{font-size:12px;background:#12202c;padding:8px 10px;line-height:1.6;color:#89ddce;overflow-wrap:anywhere}
+#legend{max-width:37%;overflow-wrap:anywhere}
+#timeline{background:#101f2c;border-top:1px solid #344a5e;padding:6px 14px;font-size:12px}
+#timeline .trackRow{display:flex;align-items:center;gap:7px;flex-wrap:wrap}
+#timeline button,#timeline select{padding:3px 8px;font:inherit}
+#timeline label{white-space:nowrap}
+#timeline input{accent-color:#6be2ce}
+#trackRail{flex:1;min-width:120px;padding:3px 0}
+#intervals{height:7px;width:100%;cursor:default}
+#scrub{display:block;width:100%;height:13px;margin:2px 0 0;cursor:pointer}
+#simTime{font-variant-numeric:tabular-nums;color:#90efdc}
+#trackState.danger{color:#ff837b}
+#uncertain{color:#ffc96e}
+#eventList{width:175px}
+#resumeLive{color:#8de4d2}
+#movieBar,#job{display:flex;align-items:center;gap:8px;flex-wrap:wrap;background:#1c3241;padding:7px 14px}
+#movieBar[hidden],#job[hidden]{display:none}
+#job progress{flex:1;accent-color:#75dccb}
+#encode{background:#79e1cc;color:#0a2430}
+#robotList{max-width:190px}
 </style>
 </head>
 <body>
-<header><strong>TxRender</strong><button id="load">读取选择</button><button id="pause" disabled>暂停同步</button><button id="fit" disabled>全部适配</button><button id="isolate" disabled>仅看相交面</button><button id="align" disabled>PS 朝向</button><button id="options">渲染设置</button><button id="report" disabled>导出报告</button><span id="status"></span></header>
+<header><strong>TxRender</strong><button id="load">资源输入</button><button id="treeToggle">结构树</button><button id="setsToggle">干涉集</button><button id="pause" disabled>暂停同步</button><button id="fit" disabled>全部适配</button><button id="isolate" disabled>仅看相交面</button><button id="align" disabled>PS 朝向</button><button id="options">渲染设置</button><button id="report" disabled>当前帧报告</button><button id="series" disabled>连续干涉报告</button><button id="movie">动画输出</button><button id="lightsPanel" aria-controls="lighting" aria-expanded="false">布光</button><button id="photo" disabled title="使用当前视角渲染照片，预览后可保存为 PNG">渲染</button><span id="status"></span></header>
+<div id="movieBar" hidden>
+<label>分辨率 <select id="movieSize"><option value="1280">1280 × 720</option><option value="1920" selected>1920 × 1080</option></select></label>
+<label>帧率 <select id="fps"><option>24</option><option selected>30</option><option>60</option></select></label>
+<button id="cameraKey">记录当前镜头</button><button id="clearKeys">清空镜头</button><span id="keyCount">固定镜头</span>
+<button id="encode">导出 MP4</button><span id="clipRange">请先播放 PS 仿真</span>
+</div>
 <div id="review">
+<label>拾取 <select id="level"><option value="root">输入整体</option><option value="resource">所属资源</option><option value="mesh">几何体</option><option value="edge">网格边线</option><option selected value="face">三角面</option></select></label>
 <select id="pairs" aria-label="几何体对" disabled><option>全部几何体</option></select>
 <button id="focusPair" disabled>定位</button>
 <select id="finish" aria-label="光照和材质"><option value="0">柔光涂层</option><option value="1">金属工作室</option><option value="2">工程哑光</option></select>
 <label>亮度<input type="range" min="40" max="180" value="100" id="exposure"></label>
 </div>
 <div id="effects" hidden>
+<label><input type="checkbox" id="ground" checked>地面</label>
 <label><input type="checkbox" id="ao" checked>SSAO</label>
-<label><input type="checkbox" id="shadow" checked>接触阴影</label>
+<label><input type="checkbox" id="shadow" checked>阴影</label>
 <label><input type="checkbox" id="contours" checked>零件轮廓</label>
 <label>抗锯齿<select id="aa"><option value="off">关</option><option value="fxaa" selected>FXAA</option><option value="high">2× 超采样 + FXAA</option></select></label>
-<label><input type="checkbox" id="lod" checked>自动 LOD</label><span id="lodCount"></span>
+<label><input type="checkbox" id="lod" checked>自动 LOD</label>
+<label title="大场景运动时暂缓阴影和环境遮蔽，静止后恢复"><input type="checkbox" id="fastPreview" checked>流畅预览</label><span id="lodCount"></span>
 <label>间隙<select id="gap"><option value="0">关</option><option value="2">2 mm</option><option value="5">5 mm</option><option value="10">10 mm</option></select></label>
-<label><input type="checkbox" id="reach">TCP 可达点云</label>
-<label><input type="checkbox" id="autoWeld" checked>焊点联动</label>
+<label><input type="checkbox" id="reach">TCP 可达点云</label><select id="robotList" aria-label="已读取的机器人" hidden></select>
+<label title="到达焊点并确认焊钳闭合后播放特效"><input type="checkbox" id="autoWeld" checked>焊点联动</label>
 <label><input type="checkbox" id="sparks" checked>火花</label>
 <label><input type="checkbox" id="flash" checked>动态光源</label>
 <label><input type="checkbox" id="smoke" checked>烟雾</label>
 <button id="preview">选面试焊</button>
 </div>
 <main>
+<aside id="browser" hidden>
+<div id="browserHead"><strong id="panelTitle">模型结构</strong><button id="closeTree" aria-label="收起侧栏">×</button></div>
+<div id="currentSet"></div>
+<div id="setPane" hidden>
+<select id="setList" aria-label="选择干涉集"></select>
+<p id="setInfo"></p>
+<div id="setActions">
+<button id="applySet" class="active">应用</button><button id="loadSet" title="用原生集两侧成员替换当前模型">载入双方</button><button id="refreshSets">刷新 PS</button>
+<button id="newSet">新建自定义</button><button id="editLocal">编辑</button><button id="deleteSet">删除</button>
+</div>
+<p>仅按双方成员检查网格接触，PS 阈值供参考。载入双方会替换当前模型。</p>
+</div>
+<div id="editSet" hidden>
+<input id="setName" type="text" maxlength="80" placeholder="自定义干涉集名称" aria-label="干涉集名称">
+<p id="draftCount"></p>
+<button id="saveSet" class="active">保存并应用</button><button id="clearSides">清空两侧</button><button id="cancelEdit">取消</button>
+</div>
+<div id="treeActions">
+<input type="search" id="treeSearch" placeholder="搜索名称或 PS ID" aria-label="搜索模型结构">
+<button id="reveal">全显</button><button id="hideAll">全隐</button><button id="collapseTree">折叠</button><span id="visibleCount"></span>
+<p>隐藏对象不参与干涉和间隙检查。标有「免检」的实体保留显示，按 PS 工具定义排除。</p>
+</div>
+<div id="tree"></div>
+</aside>
+<div id="stage">
 <canvas></canvas>
+<aside id="lighting" hidden>
+<button id="closeLights" aria-label="收起布光">×</button>
+<h3>场景布光</h3>
+<label>全局光照<input id="indirect" type="range" min="0" max="200" value="85"><output></output></label>
+<label>固定光源<input id="sunPower" type="range" min="0" max="250" value="100"><output></output></label>
+<label>方位角<input id="sunAngle" type="range" min="-180" max="180" value="-105"><output></output></label>
+<label>仰角<input id="sunHeight" type="range" min="5" max="90" value="52"><output></output></label>
+<label>阴影柔化<input id="softness" type="range" min="0" max="200" value="100"><output></output></label>
+<section>
+<label>点光源<input id="bulbPower" type="range" min="0" max="250" value="65"><output></output></label>
+<label>方位角<input id="bulbAngle" type="range" min="-180" max="180" value="8"><output></output></label>
+<label>仰角<input id="bulbHeight" type="range" min="-80" max="90" value="28"><output></output></label>
+<label>距离<input id="bulbDistance" type="range" min="30" max="300" value="140"><output></output></label>
+<p>距离以初始场景半径为基准。光源固定在世界坐标系，强度调到 0 即关闭。</p>
+</section>
+<section>
+<h3>照片渲染</h3>
+<label>长边<select id="photoSize"><option>1280</option><option selected>1920</option><option>3840</option></select></label>
+<label>采样<select id="samples"><option value="4">快速 · 4 次</option><option selected value="16">精细 · 16 次</option><option value="64">高质量 · 64 次</option></select></label>
+<p>预览使用环境光近似。渲染时计算间接光、反射和软阴影，可在结果窗口保存 PNG。</p>
+</section>
+</aside>
 <div id="scale" hidden>0<i></i><span id="far"></span></div>
 <div id="stats"></div><div id="legend"></div>
 <div id="hint">正在初始化图形设备…</div>
 <div id="help">左键旋转　右键平移　滚轮缩放　单击拾取三角面</div>
+</div>
 </main>
+<section id="timeline" hidden aria-label="仿真时间轴">
+<div class="trackRow">
+<b>仿真时间轴</b><output id="simTime"></output>
+<div id="trackRail"><canvas id="intervals" height="9" title="红色为接触，橙红为推算接触，黄色为未确认区间，灰色为分段起点"></canvas>
+<input id="scrub" type="range" aria-label="拖动后回看历史帧" min="0" max="0" value="0"></div>
+<span id="trackState"></span><span id="uncertain" hidden title="细分或复核预算用尽，可能漏检，请慢放复查"></span>
+</div><div class="trackRow">
+<button id="prevFrame" title="上一帧">◀</button><button id="playTrack">回放</button><button id="nextFrame" title="下一帧">▶</button>
+<select id="playRate" aria-label="回放倍速"><option value=".25">¼×</option><option value=".5">½×</option><option value="1" selected>1×</option><option value="2">2×</option></select>
+<button id="resumeLive" title="结束回看并跟随当前 PS 位姿">回到实时</button>
+<label title="检查相邻正向仿真采样之间的新接触。中间位姿由刚体插值推算"><input type="checkbox" id="sweep" checked>连续检查</label>
+<button id="firstHit">首次干涉</button><select id="eventList" aria-label="干涉记录"><option value="">干涉记录</option></select>
+<button id="clearTrack" title="清除本次历史，保留当前显示帧">清空记录</button>
+</div></section>
+<div id="job" hidden><span id="jobText"></span><progress id="jobProgress"></progress><button id="abortJob">取消</button></div>
 <div id="notice" role="status"></div>
-<footer><div id="info">在 PS 中选择两个资源，例如机器人与夹具。</div><button id="zoomPair" disabled>PS 聚焦此对</button><button id="select" disabled>在 PS 中选中</button></footer>
+<footer><div id="info">在当前 PS 工程中选取资源或复合资源。</div><button id="zoomPair" disabled>PS 聚焦此对</button><button id="select" disabled>在 PS 中选中</button></footer>
 <script>
 'use strict';
 const $ = id => document.getElementById(id);
@@ -86,6 +214,9 @@ const canvas = document.querySelector('canvas');
 const send = message => window.chrome.webview.postMessage(message);
 const gl = canvas.getContext('webgl2', {antialias:true, alpha:true});
 let scene, frame, selected = -1, positions, contact, buffer, texture, program;
+// Each layer fits the minimum WebGL 2 texture size. Face IDs stay linear across layers.
+const contactWidth = 2048;
+let contactHeight, contactLayers, materialBytes, materialHeight, materialLayers;
 let center, radius, zoom, yaw, pitch, isolated = false;
 const uniforms = {};
 let focusIndex = -1, psBasis = null, pickTarget, pickColor, pickDepth, pickWidth, pickHeight;
@@ -96,6 +227,10 @@ const sub = (a,b) => a.map((x,i) => x-b[i]);
 
 /* RENDER_PIPELINE */
 /* SCENE_EFFECTS */
+/* SCENE_TREE */
+/* TIMELINE */
+/* WORKBENCH */
+/* ANIMATION */
 function shader(type, source) {
     const s = gl.createShader(type);
     gl.shaderSource(s,source);
@@ -106,14 +241,18 @@ function shader(type, source) {
 }
 function init() {
     if (!gl) throw Error('当前 WebView2 没有可用的 WebGL 2 设备。');
+    renderer.multi=gl.getExtension('WEBGL_multi_draw');
     program = gl.createProgram();
     shader(gl.VERTEX_SHADER, `#version 300 es
+        ${batchShader()}
         layout(location=0) in vec3 position;
-        uniform mat3 rotation, camera;
-        uniform vec3 offset, projection;
-        out vec3 eye;
+        uniform mat3 camera;
+        uniform vec3 projection;
+        out vec3 eye, bary;
         flat out int face;
         void main() {
+            loadBody();
+            bary=vec3(gl_VertexID%3==0,gl_VertexID%3==1,gl_VertexID%3==2);
             face = gl_VertexID / 3;
             eye = camera * (rotation * position + offset);
             gl_Position = vec4(eye * projection, 1.);
@@ -121,36 +260,54 @@ function init() {
     shader(gl.FRAGMENT_SHADER, `#version 300 es
         precision highp float;
         precision highp int;
-        in vec3 eye;
+        in vec3 eye, bary;
         flat in int face;
-        uniform vec3 albedo;
+        ${renderer.multi?'flat in highp uvec4 meta;':'uniform vec3 albedo; uniform int materialStart, firstFace, body;'}
         uniform int finish;
         uniform float exposure;
-        uniform int picked;
+        uniform int picked, edgeIndex;
         uniform bool ids, isolated;
-        uniform highp sampler2D contacts;
-        uniform int body;
+        uniform highp sampler2DArray contacts, materials;
         uniform bool coarse;
         uniform vec4 lights[6];
+        uniform vec3 worldUp, fixedLight, pointLight;
+        uniform vec3 power;
+        uniform float lightRadius;
         layout(location=0) out vec4 color;
         layout(location=1) out vec4 surface;
         void main() {
-            float field = coarse ? 0. : texelFetch(contacts,ivec2(face%1024,face/1024),0).r;
+            ${renderer.multi?`
+            int body=int(meta.x),firstFace=int(meta.y),materialStart=int(meta.z);
+            vec3 albedo=vec3(meta.w&255u,(meta.w>>8)&255u,(meta.w>>16)&255u)/255.;`:''}
+            ivec2 size = textureSize(contacts,0).xy;
+            int row = face / size.x;
+            ivec3 cell = ivec3(face % size.x, row % size.y, row / size.y);
+            float field = coarse ? 0. : texelFetch(contacts,cell,0).r;
             bool hit = field > .999;
             if (isolated && !hit) discard;
             if (ids) {
                 int key = face+1;
-                color = vec4(float(key & 255),float((key>>8) & 255),float(key>>16),255.)/255.;
+                color = vec4(ivec4(key,key>>8,key>>16,key>>24) & 255)/255.;
                 return;
             }
             vec3 n = normalize(cross(dFdx(eye),dFdy(eye)));
             // Orthographic eye space. Directional lights and a hemispherical ambient term in linear RGB.
-            vec3 base = pow(albedo,vec3(2.2));
-            vec3 key = normalize(vec3(-.68,.48,.58));
-            vec3 fill = normalize(vec3(.8,.22,.4));
-            vec3 sky = mix(vec3(.17,.16,.15),vec3(.44,.52,.65),.5+.5*n.y);
+            vec3 rgb = albedo;
+            if (materialStart >= 0) {
+                int index = materialStart + (face - firstFace);
+                ivec2 dims = textureSize(materials,0).xy;
+                int y = index / dims.x;
+                rgb = texelFetch(materials,ivec3(index % dims.x,y % dims.y,y / dims.y),0).rgb;
+            }
+            vec3 base = pow(rgb,vec3(2.2));
+            vec3 key = fixedLight;
+            vec3 sky = mix(vec3(.24,.21,.18),vec3(.60,.69,.82),.5+.5*dot(n,worldUp));
             float diffuse = max(0.,dot(n,key));
-            vec3 light = sky + vec3(.95,.89,.80)*diffuse + vec3(.25,.34,.43)*max(0.,dot(n,fill));
+            vec3 deltaPoint = (pointLight-eye)/lightRadius;
+            float d2Point=max(.0001,dot(deltaPoint,deltaPoint));
+            vec3 bulb=deltaPoint*inversesqrt(d2Point);
+            vec3 bulbFlux=vec3(.72,.84,1.)*power.z/(.08+d2Point);
+            vec3 light=power.x*sky + power.y*vec3(1.,.90,.78)*diffuse + bulbFlux*max(0.,dot(n,bulb));
             vec3 linear = base*light;
             if (finish != 2) {
                 vec3 viewDir = vec3(0.,0.,1.);
@@ -163,7 +320,9 @@ function init() {
                 float d = h*h*(a*a-1.)+1.;
                 float specular = min(4.,a*a/(3.14159*d*d)) * diffuse;
                 float band = smoothstep(.69,.86,abs(reflect(-viewDir,n).y));
-                linear = linear*(1.-.42*metal) + f0*(specular+.65*band) + rim*vec3(.11,.16,.22);
+                linear = linear*(1.-.42*metal) + f0*(power.y*specular+power.x*.65*band) + power.x*rim*vec3(.11,.16,.22);
+                float ph=max(0.,dot(n,normalize(viewDir+bulb)));
+                linear+=f0*bulbFlux*pow(ph,finish==1?84.:32.)*max(0.,dot(n,bulb))*3.;
             }
             for(int i=0;i<6;i++){
                 if(lights[i].w<=0.) continue;
@@ -177,15 +336,19 @@ function init() {
                 vec3 warm=vec3(1.,.87,.19);
                 lit=field<.5 ? mix(vec3(.14,.8,.84),warm,field*2.) : mix(warm,vec3(1.,.41,.09),field*2.-1.);
             }
-            surface=vec4(n.xy*.5+.5,float(body&255)/255.,float(body>>8)/255.);
+            surface=vec4(n.xy*.5+.5,float(body&255)/255.,float((body>>8)&255)/255.);
             if (hit) lit = vec3(1.,.13,.09);
-            if (!coarse && face==picked) lit = hit ? vec3(1.,.47,.19) : vec3(.1,1.,.94);
-            color = vec4(lit,field>0. || (!coarse && face==picked) ? .5 : 1.);
+            bool chosen=!coarse && face==picked;
+            vec3 limits=3.*fwidth(bary);
+            if(edgeIndex>=0)chosen=chosen && bary[edgeIndex]<limits[edgeIndex];
+            if((body&65536)!=0 && !hit)lit=mix(lit,vec3(.05,.95,.9),.52);
+            if(chosen)lit=hit ? vec3(1.,.47,.19) : vec3(.1,1.,.94);
+            color = vec4(lit,field>0. || chosen ? .5 : 1.);
         }`);
     gl.linkProgram(program);
     if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw Error(gl.getProgramInfoLog(program));
     gl.useProgram(program);
-    for (const name of ['camera','projection','rotation','offset','picked','ids','albedo','isolated','finish','exposure','body','coarse','lights'])
+    for (const name of ['camera','projection','rotation','offset','picked','edgeIndex','ids','albedo','isolated','finish','exposure','body','coarse','lights','materialStart','firstFace','worldUp','fixedLight','pointLight','power','lightRadius'])
         uniforms[name] = gl.getUniformLocation(program,name);
     gl.enable(gl.DEPTH_TEST);
     // ID passes must never average IDs from different triangles at MSAA edges.
@@ -197,11 +360,17 @@ function init() {
     gl.bindBuffer(gl.ARRAY_BUFFER,buffer);
     gl.enableVertexAttribArray(0);
     gl.vertexAttribPointer(0,3,gl.FLOAT,false,0,0);
+    gl.uniform1i(gl.getUniformLocation(program,'materials'),5);
+    gl.activeTexture(gl.TEXTURE5);
+    gl.bindTexture(gl.TEXTURE_2D_ARRAY,gl.createTexture());
+    gl.texParameteri(gl.TEXTURE_2D_ARRAY,gl.TEXTURE_MIN_FILTER,gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D_ARRAY,gl.TEXTURE_MAG_FILTER,gl.NEAREST);
+    gl.activeTexture(gl.TEXTURE0);
     texture = gl.createTexture();
-    gl.bindTexture(gl.TEXTURE_2D,texture);
-    gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.NEAREST);
-    gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.NEAREST);
-    gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAX_LEVEL,0);
+    gl.bindTexture(gl.TEXTURE_2D_ARRAY,texture);
+    gl.texParameteri(gl.TEXTURE_2D_ARRAY,gl.TEXTURE_MIN_FILTER,gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D_ARRAY,gl.TEXTURE_MAG_FILTER,gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D_ARRAY,gl.TEXTURE_MAX_LEVEL,0);
     initPipeline();
 }
 
@@ -212,8 +381,10 @@ function basis() {
 }
 function fit() {
     if (!frame || (isolated && !frame.hits.length)) return;
+    const bootstrap=!scene.anchor && scene.meshes.every(m=>m.hidden);
     const min = [Infinity,Infinity,Infinity], max = min.map(x=>-x);
     scene.meshes.forEach((mesh,i) => {
+        if(mesh.hidden && !bootstrap)return;
         const m = frame.transforms[i];
         for (let j=mesh.first*9; j<(mesh.first+mesh.count)*9; j+=3) {
             if (isolated && contact[Math.floor(j/9)]!==255) continue;
@@ -224,14 +395,30 @@ function fit() {
             }
         }
     });
+    if(!Number.isFinite(min[0])) {draw();return;}
     center = scale(add(min,max),.5);
     radius = Math.max(.01,Math.hypot(...sub(max,min))*.54);
+    if (!scene.anchor) { scene.anchor=center.slice(); scene.lightRadius=radius; }
     psBasis = null; yaw = .57; pitch = .44; zoom = 1;
     draw();
 }
+let restoreQuality=0, cameraPaint=0;
+function markMotion(){
+    if(!$('fastPreview').checked || !scene || (scene.count<500000 && scene.meshes.length<1000))return;
+    clearTimeout(restoreQuality);
+    restoreQuality=setTimeout(()=>{
+        restoreQuality=0;
+        if(frame)draw();
+    },220);
+}
+function moveCamera(){
+    markMotion();
+    if(!cameraPaint)cameraPaint=requestAnimationFrame(()=>{cameraPaint=0;if(frame)draw();});
+}
 function draw(ids=false, w=canvas.width, h=canvas.height) {
     const width=w,height=h;
-    const quality=!ids && frame && $('aa').value==='high' && w*h<=2304000 ? 2 : 1;
+    renderer.fast=!!(restoreQuality && $('fastPreview').checked && !capturing && !ids && !isolated && focusIndex<0 && !gapBytes);
+    const quality=!renderer.fast && !ids && frame && $('aa').value==='high' && w*h<=2304000 ? 2 : 1;
     w*=quality; h*=quality;
     if(!ids && frame) targetSize(w,h);
     gl.useProgram(program);
@@ -257,46 +444,66 @@ function draw(ids=false, w=canvas.width, h=canvas.height) {
     gl.uniform1i(uniforms.ids,ids?1:0);
     gl.uniform1i(uniforms.isolated,isolated?1:0);
     gl.uniform1i(uniforms.picked,selected);
+    gl.uniform1i(uniforms.edgeIndex,$('level').value==='edge'?pickedEdge:-1);
     const pair = frame.pairs?.[focusIndex];
     const selectedIndex=selected<0 ? -1 : scene.meshes.findIndex(m=>selected>=m.first && selected<m.first+m.count);
+    renderer.highlight=selectionFilter(scene.meshes[selectedIndex]);
     const automatic=!ids && !capturing && !pair && !isolated && !gapBytes && $('lod').checked && scene.count>90000;
-    let count=0, coarse=false;
-    if(!ids)castShadows(unit,selectedIndex,automatic);
+    let count=0;
+    renderer.calls=0;
+    if(!ids){
+        const lighting=lightSettings(), toEye=v=>[right,up,out].map(axis=>dot(axis,v));
+        const sun=toEye(lighting.sun);
+        gl.uniform3fv(uniforms.worldUp,toEye([0,0,1]));
+        gl.uniform3fv(uniforms.fixedLight,sun);
+        gl.uniform3fv(uniforms.pointLight,toEye(sub(lighting.point,center)));
+        gl.uniform3fv(uniforms.power,lighting.power);
+        gl.uniform1f(uniforms.lightRadius,scene.lightRadius);
+        castShadows(unit,selectedIndex,automatic,sun,lighting.power[1]);
+    }
     sendLights(ids);
-    useGeometry(false);
     scene.meshes.forEach((mesh,i)=>{
+        if (mesh.hidden) return;
         if (pair && pair.a!==i && pair.b!==i) return;
         const m = frame.transforms[i];
-        const offset=sub(m.slice(9),center);
         const mid=mesh.mid;
-        const v=[0,1,2].map(k=>offset[k]+mid[0]*m[k]+mid[1]*m[k+3]+mid[2]*m[k+6]);
-        if(Math.abs(dot(v,right))>w/unit+mesh.span/2 || Math.abs(dot(v,up))>h/unit+mesh.span/2) return;
-        const simplify=!!(automatic && mesh.lod && selectedIndex!==i && !mesh.hit && mesh.span*unit*.5<56);
-        if(simplify!==coarse){ coarse=simplify; useGeometry(coarse); }
-        gl.uniform1i(uniforms.body,1+i%65534);
-        gl.uniformMatrix3fv(uniforms.rotation,false,m.slice(0,9));
-        gl.uniform3fv(uniforms.offset,offset);
-        gl.uniform3fv(uniforms.albedo,scale(mesh.color,1/255));
-        if(coarse) {gl.drawArrays(gl.TRIANGLES,mesh.lod.start,mesh.lod.count); count++;}
-        else gl.drawArrays(gl.TRIANGLES,mesh.first*3,mesh.count*3);
+        const x=m[9]-center[0]+mid[0]*m[0]+mid[1]*m[3]+mid[2]*m[6];
+        const y=m[10]-center[1]+mid[0]*m[1]+mid[1]*m[4]+mid[2]*m[7];
+        const z=m[11]-center[2]+mid[0]*m[2]+mid[1]*m[5]+mid[2]*m[8];
+        if(Math.abs(x*right[0]+y*right[1]+z*right[2])>w/unit+mesh.span/2 ||
+            Math.abs(x*up[0]+y*up[1]+z*up[2])>h/unit+mesh.span/2)return;
+        const simplify=!!(automatic && mesh.lod && selectedIndex!==i && !mesh.hit && mesh.span*unit*.5<(renderer.fast?120:56));
+        if(simplify)count++;
+        submitMesh(mesh,i,m,simplify,false);
     });
-    if(coarse)useGeometry(false);
+    finishBatches(false);
     if(!ids){
         compose(width,height,quality,selectedIndex<0?-1:selectedIndex%65534,unit);
-        $('lodCount').textContent=(count?'简化 '+count+' 件':'原网格')+($('aa').value==='high'&&quality===1?' · 已限为 FXAA':'');
+        $('lodCount').textContent=(renderer.multi?'GPU 批绘':'逐件绘制')+' · '+renderer.calls+' 次 · '+(count?'简化 '+count+' 件':'原网格')+(renderer.fast?' · 流畅预览':$('aa').value==='high'&&quality===1?' · 已限为 FXAA':'');
     }
 }
 function describe() {
     const mesh = scene?.meshes.find(m => selected>=m.first && selected<m.first+m.count);
     $('select').disabled = !mesh;
+    markTreeSelection(mesh);
     $('info').textContent = mesh ?
         scene.names[mesh.group]+'  /  '+mesh.name+'  ·  PS ID '+mesh.id+'  ·  三角面 #'+
-        (selected-mesh.first+1)+(contact[selected]===255?'  ·  相交或接触':'  ·  未检测到相交') :
+        (selected-mesh.first+1)+(browseOnly()?'':mesh.side===0?'  ·  未加入当前干涉集':contact[selected]===255?'  ·  相交或接触':'  ·  未检测到相交') :
         '单击模型查看几何体 ID 和局部三角面编号';
-    if(mesh && gapBytes && contact[selected]!==255) {
+    if (mesh) {
+        selectionDescription(mesh);
+        const offset = 4*(mesh.material + selected - mesh.first);
+        const rgb = mesh.material >= 0 ? materialBytes.subarray(offset,offset+3) : mesh.color;
+        $('info').textContent += '  ·  材质 RGB '+rgb.join(', ');
+    }
+    if(mesh && mesh.side!==0 && gapBytes && contact[selected]!==255) {
         const b=gapBytes[selected];
         $('info').textContent+=b?' · 面间隙约 '+((254-b)*gapRange/253).toFixed(2)+' mm':' · 面间隙 > '+gapRange+' mm';
     }
+}
+// RGBA8 stores face + 1, leaving the cleared pixel for the background.
+function faceAt(pixels,k=0) {
+    return pixels[k]+256*pixels[k+1]+65536*pixels[k+2]+16777216*pixels[k+3]-1;
 }
 function pick(clientX,clientY) {
     if (!frame) return;
@@ -306,11 +513,15 @@ function pick(clientX,clientY) {
     const pixel = new Uint8Array(4);
     draw(true);
     gl.readPixels(x,y,1,1,gl.RGBA,gl.UNSIGNED_BYTE,pixel);
-    selected = pixel[0]+256*pixel[1]+65536*pixel[2]-1;
+    selected = faceAt(pixel);
+    if(selected>=0 && $('level').value==='edge')pickEdge(x,y);
     draw();
     describe();
 }
 function reset(text) {
+    clearTimeout(restoreQuality);restoreQuality=0;
+    cancelAnimationFrame(cameraPaint);cameraPaint=0;
+    resetTimeline();
     resetEffects();
     focusIndex = -1;
     pendingFocus = psBasis = null;
@@ -318,7 +529,10 @@ function reset(text) {
     $('notice').textContent = '';
     $('pairs').replaceChildren(new Option('全部几何体','-1'));
     $('zoomPair').disabled = $('pairs').disabled = $('focusPair').disabled = $('report').disabled = $('align').disabled = true;
-    frame = scene = positions = contact = null;
+    frame = scene = positions = contact = materialBytes = null;
+    paintedFaces=[];
+    resetTree();
+    $('gap').disabled = $('photo').disabled = true;
     isolated = false;
     $('isolate').textContent = '仅看相交面';
     $('isolate').disabled = true;
@@ -332,45 +546,71 @@ function reset(text) {
     $('pause').disabled = $('fit').disabled = $('select').disabled = true;
     $('pause').textContent = '暂停同步';
     $('load').disabled = false;
-    $('info').textContent = '在 PS 中选择两个已加载几何的资源。';
+    $('info').textContent = '点击「资源输入」，在当前 PS 工程中选取一个或多个资源。';
 }
 function receive(data) {
-    if(effectMessage(data))return;
+    if(workbenchMessage(data) || productionMessage(data) || timelineMessage(data) || treeMessage(data) || effectMessage(data))return;
     switch (data.type) {
         case 'reset': reset(data.text); break;
         case 'scene':
             scene = data;
+            buildTree();
+            configureScene(data);
             $('load').disabled = true;
-            $('hint').textContent = '构建空间索引 · '+data.count.toLocaleString()+' 个三角面';
+            $('hint').textContent = (scene.names.length>1?'构建空间索引':'载入模型')+' · '+data.count.toLocaleString()+' 个三角面';
             positions = new Float32Array(data.count*9);
-            contact = new Uint8Array(1024*Math.ceil(data.count/1024));
+            // Only mixed-colour meshes occupy the palette. Keep a valid sampler for uniform models.
+            materialLayers = Math.ceil((data.materialCount || 1)/(contactWidth*contactWidth));
+            materialHeight = Math.ceil((data.materialCount || 1)/(contactWidth*materialLayers));
+            materialBytes = new Uint8Array(4*contactWidth*materialHeight*materialLayers);
+            contactLayers = Math.ceil(data.count/(contactWidth*contactWidth));
+            contactHeight = Math.ceil(data.count/(contactWidth*contactLayers));
+            paintedFaces=[]; hadClearance=false;
+            contact = new Uint8Array(contactWidth*contactHeight*contactLayers);
             gl.bufferData(gl.ARRAY_BUFFER,positions.byteLength,gl.STATIC_DRAW);
-            gl.texImage2D(gl.TEXTURE_2D,0,gl.R8,1024,contact.length/1024,0,gl.RED,gl.UNSIGNED_BYTE,null);
+            gl.texImage3D(gl.TEXTURE_2D_ARRAY,0,gl.R8,contactWidth,contactHeight,contactLayers,0,gl.RED,gl.UNSIGNED_BYTE,null);
+            if (gl.getError() !== gl.NO_ERROR) throw Error('无法分配模型缓冲区，请检查可用显存或缩小选择范围。');
             break;
+        case 'materials':
         case 'vertices': {
             if (!scene) break;
             const binary = atob(data.bytes);
-            const bytes = new Uint8Array(positions.buffer,data.offset,binary.length);
+            const isMesh = data.type === 'vertices';
+            const bytes = new Uint8Array((isMesh ? positions : materialBytes).buffer,data.offset,binary.length);
             for (let i=0;i<binary.length;i++) bytes[i]=binary.charCodeAt(i);
-            gl.bufferSubData(gl.ARRAY_BUFFER,data.offset,bytes);
+            if (isMesh) gl.bufferSubData(gl.ARRAY_BUFFER,data.offset,bytes);
             break;
         }
         case 'frame': {
             if (!scene) break;
             const first = !frame;
+            if (!first && (playing || (!data.replayId && !data.cut))) markMotion();
+            acceptTime(data);
             frame = data;
-            if(first)buildLod();
+            setFrameScope(first);
+            if (!data.replayId && $('autoWeld').checked && data.weldPoints)
+                for (const point of data.weldPoints) newWeld(point, true);
+            if (first) {
+                gl.activeTexture(gl.TEXTURE5);
+                gl.texImage3D(gl.TEXTURE_2D_ARRAY,0,gl.RGBA8,contactWidth,materialHeight,materialLayers,0,gl.RGBA,gl.UNSIGNED_BYTE,materialBytes);
+                gl.activeTexture(gl.TEXTURE0);
+                buildLod();
+            }
             frame.pairs = frame.pairs || [];
             focusIndex = -1;
             uploadContacts();
             updatePairs();
             if (first) {
                 $('hint').textContent = '';
-                $('stats').textContent = scene.names.join('   ×   ')+'\n'+scene.meshes.length+' 个几何体   ·   '+
+                $('photo').disabled=false;
+
+                const label = scene.names.length > 3 ? scene.names.length+' 个输入项' : scene.names.join('、');
+                $('stats').textContent = label+'\n'+scene.meshes.length+' 个几何体   ·   '+
                     scene.count.toLocaleString()+' 个三角面'+(scene.skipped?'   ·   跳过 '+scene.skipped+' 个无面对象':'');
                 $('status').textContent = '同步中';
                 $('load').disabled = $('pause').disabled = $('fit').disabled = false;
                 fit();
+                restoreScene();
             } else if (isolated && !data.hits.length) {
                 setIsolation(false);
             } else {
@@ -380,7 +620,7 @@ function receive(data) {
             $('isolate').disabled = !data.hits.length;
             updateLegend();
             describe();
-            if (gl.getError() !== gl.NO_ERROR) throw Error('显存不足或绘制失败，请缩小选择范围。');
+            if ((first || data.number%120===0) && gl.getError() !== gl.NO_ERROR) throw Error('显存不足或绘制失败，请缩小选择范围。');
             break;
         }
         case 'notice': $('notice').textContent = data.text; break;
@@ -401,19 +641,39 @@ function receive(data) {
     }
 }
 
+let paintedFaces=[],hadClearance=false;
 function uploadContacts() {
-    contact.fill(0);
-    if(!capturing && gapBytes) contact.set(gapBytes);
-    for (const id of frame.pairs[focusIndex]?.faces || frame.hits) contact[id]=255;
+    const faces=frame.pairs[focusIndex]?.faces || frame.hits;
+    const field=!capturing && gapBytes;
+    const full=field || hadClearance || faces.length+paintedFaces.length>contact.length/8;
+    hadClearance=!!field;
+    const dirty=new Set();
+    if(full){
+        contact.fill(0);
+        if(field)contact.set(field);
+    }else for(const id of paintedFaces){
+        contact[id]=0;
+        dirty.add(Math.floor(id/contactWidth));
+    }
+    for(const id of faces){
+        contact[id]=255;
+        if(!full)dirty.add(Math.floor(id/contactWidth));
+    }
+    paintedFaces=faces;
     for(const m of scene.meshes)m.hit=false;
     for(const p of frame.pairs)scene.meshes[p.a].hit=scene.meshes[p.b].hit=true;
-    gl.texSubImage2D(gl.TEXTURE_2D,0,0,0,1024,contact.length/1024,gl.RED,gl.UNSIGNED_BYTE,contact);
+    if(full || dirty.size>64){
+        gl.texSubImage3D(gl.TEXTURE_2D_ARRAY,0,0,0,0,contactWidth,contactHeight,contactLayers,gl.RED,gl.UNSIGNED_BYTE,contact);
+    }else for(const row of dirty){
+        gl.texSubImage3D(gl.TEXTURE_2D_ARRAY,0,0,row%contactHeight,Math.floor(row/contactHeight),
+            contactWidth,1,1,gl.RED,gl.UNSIGNED_BYTE,contact,row*contactWidth);
+    }
 }
 function updateLegend() {
     const pair = frame.pairs[focusIndex];
     $('zoomPair').disabled = !pair;
-    $('legend').textContent = pair ? '第 '+(focusIndex+1)+' 对 · '+pair.faces.length+' 面' :
-        '相交或接触 · '+frame.pairs.length+' 对 · '+frame.hits.length.toLocaleString()+' 面';
+    $('legend').textContent = browseOnly() ? '无可比较的可见对象 · 请检查显隐或干涉集' : pair ? '第 '+(focusIndex+1)+' 对 · '+pair.faces.length+' 面' :
+        (frame.scopeKey && frame.scopeKey!=='all'?frame.scopeLabel+' · ':'相交或接触 · ')+frame.pairs.length+' 对 · '+frame.hits.length.toLocaleString()+' 面';
 }
 function updatePairs() {
     $('align').disabled = false;
@@ -424,7 +684,8 @@ function updatePairs() {
     const options = [new Option('全部几何体 · '+frame.pairs.length+' 对接触','-1')];
     frame.pairs.forEach((p,i)=>{
         const a=scene.meshes[p.a], b=scene.meshes[p.b];
-        const option=new Option((i+1)+'  '+a.name+' × '+b.name+' · '+p.faces.length+' 面',String(i));
+        const title=m=>scene.names[m.group]+' / '+m.name;
+        const option=new Option((i+1)+'  '+title(a)+' × '+title(b)+' · '+p.faces.length+' 面',String(i));
         option.title=a.id+' × '+b.id;
         options.push(option);
     });
@@ -478,7 +739,7 @@ function bestView() {
             gl.readPixels(0,0,128,96,gl.RGBA,gl.UNSIGNED_BYTE,pixels);
             let score=0;
             for (let k=0;k<pixels.length;k+=4)
-                if (contact[pixels[k]+256*pixels[k+1]+65536*pixels[k+2]-1]===255) score++;
+                if (contact[faceAt(pixels,k)]===255) score++;
             if (score>best) { best=score; angle=[yaw,pitch]; }
         }
     }
@@ -541,6 +802,38 @@ function captureReport(data) {
     }
     send('images:'+JSON.stringify(result));
 }
+function lightSettings(){
+    const value=id=>Number($(id).value);
+    function direction(name){
+        const a=value(name+'Angle')*Math.PI/180, h=value(name+'Height')*Math.PI/180;
+        return [Math.cos(a)*Math.cos(h),Math.sin(a)*Math.cos(h),Math.sin(h)];
+    }
+    return {
+        sun:direction('sun'),
+        point:add(scene.anchor,scale(direction('bulb'),scene.lightRadius*value('bulbDistance')/100)),
+        lightRadius:scene.lightRadius,softness:value('softness')/100,
+        power:['indirect','sunPower','bulbPower'].map(id=>value(id)/100)
+    };
+}
+function toggleLights(open){
+    $('lighting').hidden=!open;
+    $('lightsPanel').setAttribute('aria-expanded',String(open));
+}
+$('lightsPanel').onclick=()=>toggleLights($('lighting').hidden);
+$('closeLights').onclick=()=>toggleLights(false);
+for(const input of $('lighting').querySelectorAll('input')){
+    const show=()=>input.nextElementSibling.value=input.value+(/Angle|Height/.test(input.id)?'°':'%');
+    show();
+    input.oninput=()=>{show(); if(frame)draw();};
+}
+$('photo').onclick=()=>{
+    if(!frame)return;
+    toggleLights(false);
+    send('photo:'+JSON.stringify({...lightSettings(),frame:frame.number,center,axes:basis(),radius,zoom,
+        aspect:canvas.width/canvas.height,finish:Number($('finish').value),exposure:Number($('exposure').value)/100,
+        size:Number($('photoSize').value),samples:Number($('samples').value),pair:focusIndex,isolated,
+        shadows:$('shadow').checked,ground:$('ground').checked && !isolated}));
+};
 function requestFocus() {
     if (!frame?.pairs.length) return;
     pendingFocus=frame.pairs[Math.max(0,Number($('pairs').value))];
@@ -577,7 +870,7 @@ canvas.onpointermove = e=>{
         yaw = drag.yaw-dx*.007;
         pitch = Math.max(-1.56,Math.min(1.56,drag.pitch+dy*.007));
     }
-    draw();
+    moveCamera();
 };
 canvas.onpointerup = e=>{
     if (drag && !drag.pan && !drag.moved) pick(e.clientX,e.clientY);
@@ -588,7 +881,7 @@ canvas.onwheel = e=>{
     if (!frame) return;
     e.preventDefault();
     zoom = Math.max(.03, Math.min(10000,zoom*Math.exp(-e.deltaY*.0015)));
-    draw();
+    moveCamera();
 };
 function setIsolation(enabled) {
     isolated = enabled;
@@ -600,7 +893,7 @@ function setIsolation(enabled) {
 $('isolate').onclick = ()=>setIsolation(!isolated);
 $('fit').onclick = showAll;
 $('pause').onclick = ()=>send('pause');
-$('select').onclick = ()=>send('select:'+scene.revision+':'+selected);
+$('select').onclick = ()=>send('select:'+scene.revision+':'+selected+':'+$('level').value);
 $('load').onclick = ()=>send('load');
 function fail(text) {
     reset(text);
@@ -609,6 +902,7 @@ function fail(text) {
 try {
     init();
     new ResizeObserver(()=>{
+        if(producing)return;
         canvas.width = Math.max(1,Math.round(canvas.clientWidth*devicePixelRatio));
         canvas.height = Math.max(1,Math.round(canvas.clientHeight*devicePixelRatio));
         gl.viewport(0,0,canvas.width,canvas.height);
@@ -618,7 +912,7 @@ try {
     window.chrome.webview.addEventListener('message',e=>{
         try { receive(e.data); } catch (error) { fail(error.message); }
     });
-    send('load');
+    send('initial');
 } catch (error) {
     reset(error.message);
     $('load').disabled = true;

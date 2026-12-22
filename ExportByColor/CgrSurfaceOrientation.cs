@@ -257,14 +257,14 @@ namespace TxTools.ExportByColor
                         if (repairJtWinding || hasCylinders) { face.Nx=-face.Nx;face.Ny=-face.Ny;face.Nz=-face.Nz;repaired++; }
                         faces[f]=face;
                     }
-                    if (!addBackfaces || closed || anchored) continue;
+                    // A second translucent sheet would blend the same material twice.
+                    if (!addBackfaces || closed || anchored || (faces[f].Opacity ?? 255) != 255) continue;
                     if (visibility != null)
                     {
                         // A point contact does not give a planar sheet an outside. Also fill
                         // the exposed reverse side of open patches without splitting their winding.
                         byte back = reverse ? PsOpenMeshVisibility.Front : PsOpenMeshVisibility.Back;
-                        if ((faces[f].Opacity ?? 255) == 255 &&
-                            (planar || (exposure[f] & back) != 0 || (exposure[f] == 0 && visibility.HasObliqueBackExposure(f))))
+                        if (planar || (exposure[f] & back) != 0 || (exposure[f] == 0 && visibility.HasObliqueBackExposure(f)))
                             backFaces.Add(f);
                         continue;
                     }

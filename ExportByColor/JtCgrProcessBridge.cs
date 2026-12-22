@@ -50,7 +50,7 @@ namespace TxTools.ExportByColor
 
         internal static int[] ConvertCancelable(string source, string directory, string decoder, string output,
             double[] placement, CgrBackend backend, bool reconstruct, Action<string> log, int timeoutMs,
-            CancellationToken cancellation)
+            CancellationToken cancellation, bool localPrototype = false, byte opacity = 255)
         {
             cancellation.ThrowIfCancellationRequested();
             Directory.CreateDirectory(directory);
@@ -59,10 +59,15 @@ namespace TxTools.ExportByColor
             string stagedOutput = output + ".pending.cgr";
             using (var w = new BinaryWriter(File.Create(request), new UTF8Encoding(false)))
             {
-                w.Write("JT-CGR-JOB-1"); w.Write(source); w.Write(directory); w.Write(decoder); w.Write(stagedOutput);
+                w.Write((localPrototype ? "JT-CGR-LOCAL-" : "JT-CGR-JOB-") + (opacity == 255 ? "1" : "2"));
+                w.Write(source); w.Write(directory); w.Write(decoder); w.Write(stagedOutput);
                 w.Write((int)backend); w.Write(reconstruct);
-                if (placement == null || placement.Length != 16) throw new ArgumentException("Invalid resource placement");
-                foreach (double v in placement) w.Write(v);
+                if (opacity != 255) w.Write(opacity);
+                if (!localPrototype)
+                {
+                    if (placement == null || placement.Length != 16) throw new ArgumentException("Invalid resource placement");
+                    foreach (double v in placement) w.Write(v);
+                }
             }
             string logPath = request + ".log";
             try

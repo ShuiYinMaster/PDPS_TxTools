@@ -16,14 +16,14 @@ using TxTools.Common;
 
 namespace TxTools.TxRender
 {
-    /// <summary>Opens the live two-resource mesh inspection view for the active PS study.</summary>
+    /// <summary>Opens the live mesh inspection view for the active PS study.</summary>
     public sealed class TxRenderCommand : TxButtonCommand
     {
         public override string Name => "三维干涉视窗";
         public override string Category => "TxTools";
         public override string Bitmap => "image.Small.AutoRecorder.bmp";
         public override string LargeBitmap => "image.AutoRecorder.png";
-        public override string Tooltip => "选中两个资源，实时查看相交三角面";
+        public override string Tooltip => "浏览资源或复合资源，实时查看各输入项之间的干涉";
         private static RenderForm window;
 
         public override void Execute(object cmdParams)
@@ -58,8 +58,20 @@ namespace TxTools.TxRender
         private readonly WebView2 view = new WebView2 { Dock = DockStyle.Fill };
         private readonly System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer { Interval = 33 };
         internal static RenderPanel Current { get; private set; }
-        private bool started, busy, paused, reloadPending;
-        private PsScene scene;
+        private bool started, busy, syncPaused;
+        private bool paused
+        {
+            get => syncPaused;
+            set
+            {
+                syncPaused = value;
+                breakPath = true;
+                if (value) ClearWeldCycles();
+                else seeking = null;
+            }
+        }
+        private PsScene scene, requested;
+        private ResourcePicker picker;
         private CancellationTokenSource lifetime;
         private Matrix3D[] displayed;
         private int revision;
@@ -68,7 +80,8 @@ namespace TxTools.TxRender
         {
             Dock = DockStyle.Fill;
             Controls.Add(view);
-            timer.Tick += (s,e) => RefreshScene(false);
+            timer.Tick += (s,e) => { PollWelds(); RefreshScene(); };
+            VisibleChanged += (s,e) => { if (!Visible) { ClearWeldCycles(); breakPath = true; contactJob?.Cancel(); } };
         }
 
         protected override async void OnLoad(EventArgs e)
@@ -105,6 +118,10 @@ namespace TxTools.TxRender
                     using (var reader = new StreamReader(stream)) return reader.ReadToEnd();
                 }
                 string html = Resource("View.html").Replace("/* RENDER_PIPELINE */", Resource("Pipeline.js"))
+                    .Replace("/* TIMELINE */", Resource("Timeline.js"))
+                    .Replace("/* WORKBENCH */", Resource("Workbench.js"))
+                    .Replace("/* ANIMATION */", Resource("Animation.js"))
+                    .Replace("/* SCENE_TREE */", Resource("SceneTree.js"))
                     .Replace("/* SCENE_EFFECTS */", Resource("Effects.js"));
                 core.NavigateToString(PluginUiPolicy.PrepareWebDocument(html));
             }
@@ -119,15 +136,32 @@ namespace TxTools.TxRender
             try
             {
                 string message = e.TryGetWebMessageAsString();
-                if (HandleEffects(message) || HandleInspection(message)) return;
-                if (message == "load")
+                if (message.StartsWith("prefs:",StringComparison.Ordinal)) { SavePreferences(message.Substring(6)); return; }
+                if (HandleProduction(message)) return;
+                if (message.StartsWith("photo:", StringComparison.Ordinal)) { StartPhoto(message.Substring(6)); return; }
+                if (HandleTimeline(message) || HandleSets(message) || HandleEffects(message) || HandleInspection(message)) return;
+                if (message == "initial" || message == "load")
                 {
-                    if (busy)
+                    if (TxApplication.ActiveDocument == null) throw new InvalidOperationException("请先打开工程。");
+                    var selection = TxApplication.ActiveSelection.GetItems();
+                    if (message=="initial")
                     {
-                        reloadPending = true;
-                        lifetime?.Cancel();
+                        LoadPreferences();
+                        if (selection==null || selection.Count==0) selection=LastSelection();
                     }
-                    else RefreshScene(true);
+                    if (message == "initial" && selection != null && selection.Count > 0)
+                        RequestScene(new PsScene(selection.Cast<ITxObject>()));
+                    else if (picker != null && !picker.IsDisposed) picker.Activate();
+                    else
+                    {
+                        if (scene == null)
+                        {
+                            Send(new { type = "reset", revision, text = "请使用「资源输入」选取模型，或从「干涉集」载入 PS 原生干涉集。" });
+                            ReadNativeSets();
+                        }
+                        picker = new ResourcePicker(RequestScene);
+                        picker.Show();
+                    }
                 }
                 else if (message == "stop") Stop();
                 else if ((message == "pause" || message == "freeze") && scene != null)
@@ -139,8 +173,8 @@ namespace TxTools.TxRender
                 else if (message.StartsWith("select:", StringComparison.Ordinal))
                 {
                     var fields = message.Split(':');
-                    if (fields.Length == 3 && int.TryParse(fields[1], out int id) && id == revision &&
-                        int.TryParse(fields[2], out int face)) scene?.Select(face);
+                    if ((fields.Length == 3 || fields.Length == 4) && int.TryParse(fields[1], out int id) && id == revision &&
+                        int.TryParse(fields[2], out int face)) scene?.Select(face,fields.Length==4 ? fields[3] : "mesh");
                 }
             }
             catch (Exception ex) { Fail(ex); }
@@ -148,30 +182,66 @@ namespace TxTools.TxRender
 
         private void Send(object data) => view.CoreWebView2.PostWebMessageAsJson(JsonConvert.SerializeObject(data));
 
-        private async void RefreshScene(bool reload)
+        private void RequestScene(PsScene next)
+        {
+            if (IsDisposed || Disposing) return;
+            if (Pending || production!=null) throw new InvalidOperationException("请等待当前输出完成后再读取模型。");
+            if (SceneUndoScope.HasActiveTransaction) throw new InvalidOperationException("请等待当前场景事务结束后再读取模型。");
+            requested = next;
+            if (busy) lifetime?.Cancel();
+            else BeginInvoke(new Action(RefreshScene));
+        }
+
+        private async void RefreshScene()
         {
             if (busy || IsDisposed || Disposing) return;
             busy = true;
             try
             {
-                if (reload)
+                if (requested != null)
                 {
+                    var nextScene = requested;
+                    requested = null;
                     Stop();
                     lifetime = new CancellationTokenSource();
                     paused = false;
-                    Send(new { type = "reset", text = "正在读取 PS 选择…" });
-                    scene = new PsScene();
-                    scene.ReadSelection();
-                    var meshes = scene.Meshes.ToArray();
+                    Send(new { type = "reset", text = "正在展开资源并读取详细几何与材质…" });
+                    scene = nextScene;
                     var buildToken = lifetime.Token;
-                    Send(new { type = "scene", revision, names = scene.Names, meshes = scene.Metadata,
-                        count = scene.FaceCount, skipped = scene.Skipped });
+                    scene.ReadSelection(buildToken);
+                    var meshes = scene.Meshes.ToArray();
+                    var saved=scene.NativeId==null ? ModelSettings() : null;
+                    if (saved?["hidden"] is Newtonsoft.Json.Linq.JArray hidden)
+                        scope=new SurfaceMesh.ContactScope(scope,hidden.ToObject<int[]>(),meshes.Length);
+                    Send(new { type = "scene", revision, generation = SceneUndoScope.DocumentGeneration,
+                        names = scene.Names, meshes = scene.Metadata, tree = scene.Tree,
+                        robots=scene.Robots.Select(r=>new { id=r.Id,name=r.Name }), toolErrors=scene.ToolReadErrors,
+                        saved,
+                        count = scene.FaceCount, skipped = scene.Skipped, materialCount = scene.MaterialCount });
+                    ReadNativeSets(scene.NativeId);
                     await Task.Run(() =>
                     {
-                        foreach (var mesh in meshes) mesh.Build(buildToken);
+                        Parallel.ForEach(meshes,new ParallelOptions {
+                            CancellationToken = buildToken, MaxDegreeOfParallelism = Math.Max(1,Math.Min(4,Environment.ProcessorCount-1))
+                        },mesh => mesh.Build(buildToken));
                     }, buildToken);
                     buildToken.ThrowIfCancellationRequested();
-                    int offset = 0;
+                    long materialOffset = 0;
+                    foreach (var colors in scene.Materials)
+                    {
+                        for (int start = 0; start < colors.Length; start += 65536)
+                        {
+                            var bytes = new byte[Math.Min(65536, colors.Length - start) * sizeof(uint)];
+                            Buffer.BlockCopy(colors, start * sizeof(uint), bytes, 0, bytes.Length);
+                            Send(new { type = "materials", offset = materialOffset, bytes = Convert.ToBase64String(bytes) });
+                            materialOffset += bytes.Length;
+                            await Task.Yield();
+                            buildToken.ThrowIfCancellationRequested();
+                            scene.CheckDocument();
+                        }
+                    }
+                    scene.Materials.Clear();
+                    long offset = 0;
                     foreach (var chunk in Chunks(meshes))
                     {
                         scene.CheckDocument();
@@ -186,32 +256,74 @@ namespace TxTools.TxRender
                 if (scene == null) return;
                 scene.CheckDocument();
                 if (Pending && DateTime.UtcNow > deadline) ExportFailed("报告截图超时，请重新导出。");
-                if (paused || !Visible) return;
-                var poses = scene.Poses();
-                if (displayed != null && poses.SequenceEqual(displayed)) return;
+                var filter = scope;
+                bool changed = current == null || current.Scope != filter;
+                var seek = seeking;
+                if ((paused && !changed && seek == null) || !Visible) return;
+                bool frozen = paused && displayed != null;
+                var weld = !frozen && weldFrames.Count > 0 ? weldFrames.Peek() : null;
+                var poses = seek?.Poses ?? (frozen ? displayed : weld?.Poses ?? scene.Poses());
+                var prior = changed ? null : current;
+                var before = changed ? null : displayed;
+                var previous = history.Last?.Value;
+                var next = seek ?? new Sample {
+                    Stamp = frozen ? current.Sampled : weld?.Sampled ?? DateTime.Now,
+                    Seconds = frozen ? current.Seconds : weld != null ? weld.Seconds : SimulationTime(),
+                    Estimated = frozen && current.Estimated, Poses = poses, Welds = weld?.Points
+                };
+                if (seek == null)
+                {
+                    if (next.Seconds < previous?.Seconds || changed)
+                    {
+                        ResetTrack();
+                        previous = null;
+                    }
+                    next.Break = breakPath || previous == null || previous.Poses != before;
+                    if (!next.Break && weld == null && poses.SequenceEqual(before))
+                    {
+                        if (next.Seconds == previous.Seconds) return;
+                        next.Poses = before;
+                        next.Pairs = current.Pairs.Length;
+                        current.Seconds = next.Seconds;
+                        current.Sampled = next.Stamp;
+                        AppendSamples(new[] { next });
+                        return;
+                    }
+                }
                 var surfaces = scene.Meshes.ToArray();
-                var token = lifetime.Token;
-                // One outstanding calculation. Never combine highlights with a newer pose.
+                using var job = contactJob = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
+                var token = job.Token;
                 int number = ++sequence;
-                var sampled = DateTime.Now;
-                var frame = await Task.Run(() => Frame(surfaces, poses, number, sampled, token), token);
+                bool sweep = continuous && !backwards;
+                var result = await Task.Run(() =>
+                {
+                    var frame = Frame(surfaces,next,number,token,filter,before,prior,seek != null);
+                    var rows = seek == null ? InspectInterval(surfaces,previous,next,prior,frame,token,sweep) : null;
+                    return (frame,rows);
+                }, token);
                 token.ThrowIfCancellationRequested();
                 scene.CheckDocument();
-                if (paused) return;
-                view.CoreWebView2.PostWebMessageAsJson(frame.Json);
-                current = frame;
+                if (filter != scope || seeking != seek || (paused && !frozen && current != null)) return;
+                if (weld != null && (weldFrames.Count == 0 || weldFrames.Peek() != weld)) return;
+                view.CoreWebView2.PostWebMessageAsJson(result.frame.Json);
+                if (weld != null) weldFrames.Dequeue();
+                current = result.frame;
                 displayed = poses;
+                if (seek != null) seeking = null;
+                else
+                {
+                    AppendSamples(result.rows);
+                    breakPath = frozen;
+                }
             }
             catch (OperationCanceledException) { }
             catch (Exception ex) { Fail(ex); }
             finally
             {
                 busy = false;
-                if (reloadPending && !IsDisposed && !Disposing)
-                {
-                    reloadPending = false;
-                    BeginInvoke(new Action(() => RefreshScene(true)));
-                }
+                contactJob = null;
+                if ((requested != null || (seeking != null && Visible)) && !IsDisposed && !Disposing)
+                    BeginInvoke(new Action(RefreshScene));
             }
         }
 
@@ -238,36 +350,49 @@ namespace TxTools.TxRender
             yield return tail;
         }
 
-        private static Snapshot Frame(SurfaceMesh[] meshes, Matrix3D[] poses, int number, DateTime sampled, CancellationToken token)
+        private static Snapshot Frame(SurfaceMesh[] meshes, Sample sample, int number,
+            CancellationToken token, SurfaceMesh.ContactScope filter, Matrix3D[] before, Snapshot prior, bool replay)
         {
+            var poses = sample.Poses;
             var pairs = new List<SurfaceMesh.ContactPair>();
-            var hits = SurfaceMesh.Contacts(meshes, poses, token, pairs);
+            var hits = SurfaceMesh.Contacts(meshes,poses,token,pairs,scope:filter,previous:before,previousPairs:prior?.Pairs);
             var ordered = pairs.OrderByDescending(p => p.Faces.Count).ThenBy(p => p.First).ThenBy(p => p.Second).ToArray();
-            var transforms = poses.Select(m => new[] { m.M11, m.M12, m.M13, m.M21, m.M22, m.M23,
+            int[] changed = before == null ? null : Enumerable.Range(0,poses.Length).Where(i=>poses[i]!=before[i]).ToArray();
+            if (changed?.Length > poses.Length/2) changed = null;
+            var transforms = (changed == null ? poses : changed.Select(i=>poses[i])).Select(m => new[] { m.M11, m.M12, m.M13, m.M21, m.M22, m.M23,
                 m.M31, m.M32, m.M33, m.OffsetX, m.OffsetY, m.OffsetZ });
             var rows = ordered.Select(p => new { a = p.First, b = p.Second, faces = p.Faces });
-            var json = JsonConvert.SerializeObject(new { type = "frame", transforms, hits, pairs = rows, number });
-            return new Snapshot { Json = json, Number = number, Sampled = sampled, Pairs = ordered, Count = hits.Count };
+            var json = JsonConvert.SerializeObject(new { type = "frame", transforms, hits, pairs = rows, number, changed,
+                time=sample.Seconds, cut=sample.Break, replayId=replay ? sample.Id : 0, weldPoints=sample.Welds,
+                scopeKey = filter.Key, scopeLabel = filter.Label, scopeMask = filter.Mask, checkable = filter.CanCompare(meshes) });
+            return new Snapshot { Json = json, Number = number, Sampled = sample.Stamp, Seconds=sample.Seconds, Estimated=sample.Estimated, Pairs = ordered, Count = hits.Count, Scope = filter };
         }
 
         private void Stop()
         {
+            CancelProduction();
             timer.Stop();
             StopEffects();
             ClearInspection();
+            ResetTrack();
+            scope = SurfaceMesh.ContactScope.Default;
             lifetime?.Cancel();
             lifetime?.Dispose();
             lifetime = null;
+            var previous = scene;
             scene = null;
             displayed = null;
             revision++;
+            previous?.Dispose();
         }
 
         private void Fail(Exception ex)
         {
             if (IsDisposed || Disposing) return;
-            Stop();
-            try { Send(new { type = "reset", text = ex.Message }); }
+            string text = ex.Message;
+            try { Stop(); }
+            catch (Exception restore) { text += " " + restore.Message; }
+            try { Send(new { type = "reset", text }); }
             catch (Exception) { Dispose(); }
         }
 
@@ -275,7 +400,11 @@ namespace TxTools.TxRender
         {
             if (disposing)
             {
-                Stop();
+                picker?.Dispose();
+                photo?.Dispose();
+                picker = null;
+                try { Stop(); }
+                catch (Exception ex) { MessageBox.Show(ex.Message, "TxRender"); }
                 timer.Dispose();
                 if (ReferenceEquals(Current, this)) Current = null;
             }

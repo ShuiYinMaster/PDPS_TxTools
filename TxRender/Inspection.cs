@@ -31,8 +31,11 @@ namespace TxTools.TxRender
         private sealed class Snapshot
         {
             internal string Json;
+            internal SurfaceMesh.ContactScope Scope;
             internal int Number, Count;
             internal DateTime Sampled;
+            internal double? Seconds;
+            internal bool Estimated;
             internal SurfaceMesh.ContactPair[] Pairs;
         }
 
@@ -59,8 +62,9 @@ namespace TxTools.TxRender
                 {
                     var panel = Current;
                     if (panel == null || panel.IsDisposed || panel.current == null)
-                        return "Error: 请先打开三维干涉视窗，读取两个资源并等待首帧。";
+                        return "Error: 请先打开三维干涉视窗，读取资源并等待首帧。";
                     panel.scene.CheckDocument();
+                    if (panel.current.Scope != panel.scope) return "Error: 正在切换干涉集，请等待重新计算。";
                     int pair = input?["pair"]?.Value<int>() ?? (export ? 1 : 0);
                     if (export)
                     {
@@ -88,6 +92,8 @@ namespace TxTools.TxRender
             });
             return JsonConvert.SerializeObject(new {
                 frame = current.Number, sampled_local = current.Sampled, paused, resources = scene.Names,
+                simulation_seconds = current.Seconds, interpolated = current.Estimated,
+                collision_set = current.Scope.Label, hidden_bodies = current.Scope.HiddenCount,
                 skipped = scene.Skipped, contact_faces = current.Count, pair_count = pairs.Length, pairs = rows,
                 report = new { status = exportStatus, frame = exportFrame, pair = exportFrame == 0 ? 0 : exportPair+1,
                     path = exportPath, error = exportError },
@@ -116,13 +122,15 @@ namespace TxTools.TxRender
         {
             var m = scene.Metadata[index];
             var faces = pair.Faces.Where(f => f >= m.first && f < m.first + m.count).Select(f => f - m.first + 1);
-            return new { m.name, m.id, count = faces.Count(), faces = detailed ? faces.OrderBy(f => f).ToArray() : null };
+            return new { resource = scene.Names[m.group], m.name, m.id, count = faces.Count(), faces = detailed ? faces.OrderBy(f => f).ToArray() : null };
         }
 
         private void StartExport(int frame, int index)
         {
+            if (production!=null) throw new InvalidOperationException("请等待当前输出完成。");
             scene.CheckDocument();
             if (Pending) throw new InvalidOperationException("当前报告仍在导出。");
+            if (current?.Scope != scope) throw new InvalidOperationException("正在切换干涉集。");
             if (current == null || current.Number != frame) throw new InvalidOperationException("显示帧已更新，请暂停同步后重试。");
             if (index < 0 || index >= current.Pairs.Length) throw new InvalidOperationException("当前帧没有对应的接触几何体对。");
             exportFrame = frame;
@@ -191,7 +199,8 @@ namespace TxTools.TxRender
                     scene.CheckDocument();
                     var images = data["images"].Values<string>().ToArray();
                     var html = InspectionReport.Build(scene.Names, scene.Metadata.ToArray(), scene.Skipped,
-                        current.Pairs, current.Count, current.Sampled, current.Number, exportPair, images);
+                        current.Pairs, current.Count, current.Sampled, current.Number, exportPair, images, current.Scope,
+                        current.Seconds, current.Estimated);
                     var filename = "TxRender_" + DateTime.Now.ToString("yyyyMMdd_HHmmss_fff") + "_" + Guid.NewGuid().ToString("N").Substring(0,6) + ".html";
                     string path = Path.Combine(DocxExportTool.GetExportDir(), filename);
                     using (var file = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None))
@@ -215,7 +224,8 @@ namespace TxTools.TxRender
     internal static class InspectionReport
     {
         internal static string Build(string[] names, PsScene.Body[] bodies, int skipped,
-            SurfaceMesh.ContactPair[] pairs, int count, DateTime sampled, int frame, int focus, string[] images)
+            SurfaceMesh.ContactPair[] pairs, int count, DateTime sampled, int frame, int focus, string[] images,
+            SurfaceMesh.ContactScope scope, double? seconds = null, bool estimated = false)
         {
             if (images.Length != 3) throw new InvalidDataException("缺少报告截图。");
             string H(string value) => WebUtility.HtmlEncode(value);
@@ -227,10 +237,13 @@ img{width:100%;display:block}figure{margin:0 0 20px;break-inside:avoid}figcaptio
 table{border-collapse:collapse;width:100%;font-size:13px}td,th{border:1px solid #ccd8df;padding:6px;text-align:left;overflow-wrap:anywhere}
 tr{break-inside:avoid}th{background:#eaf1f6}small{display:block;color:#475d6f}b{color:#b53722}
 @media print{body{margin:0}figure{max-width:78%;margin:auto}}</style><body>");
-            html.Append("<h1>TxRender · 干涉检查</h1><h2>").Append(H(names[0])).Append(" × ").Append(H(names[1]))
-                .Append("</h2><p>本地采样时间 ").Append(sampled.ToString("yyyy-MM-dd HH:mm:ss.fff")).Append(" · 帧 ").Append(frame)
+            html.Append("<h1>TxRender · 干涉检查</h1><h2>").Append(H(string.Join("、", names)))
+                .Append("</h2><p>干涉集 · ").Append(H(scope.Label)).Append(" · 排除隐藏几何体 ").Append(scope.HiddenCount)
+                .Append(" 个</p><p>").Append(estimated ? "插值接触帧" : "PS 采样帧").Append(" · 仿真时间 ")
+                .Append(seconds.HasValue ? seconds.Value.ToString("F6")+" s" : "不可用")
+                .Append(" · 本地采集时间 ").Append(sampled.ToString("yyyy-MM-dd HH:mm:ss.fff")).Append(" · 帧 ").Append(frame)
                 .Append(" · ").Append(pairs.Length).Append(" 对几何体 · ").Append(count).Append(" 个去重命中面 · 跳过 ")
-                .Append(skipped).Append(" 个无面对象</p><p>红色表示当前网格相交或接触，含共面。结果仅对应本帧，未计算穿透深度、连续运动或安全间隙。</p>");
+                .Append(skipped).Append(" 个无面对象</p><p>红色表示当前网格相交或接触，含共面。结果仅对应本帧，未计算穿透深度或安全间隙。插值帧按相邻采样位姿推算。</p>");
             var labels = new[] { "全景 · 所有接触面", "局部 · 第 " + (focus+1) + " 对", "隔离 · 第 " + (focus+1) + " 对命中面" };
             for (int i=0;i<images.Length;i++)
             {
@@ -248,7 +261,7 @@ tr{break-inside:avoid}th{background:#eaf1f6}small{display:block;color:#475d6f}b{
                 foreach (var m in new[] {bodies[pair.First], bodies[pair.Second]})
                 {
                     var ids = pair.Faces.Where(f => f >= m.first && f < m.first+m.count).Select(f => f-m.first+1).OrderBy(f=>f).ToArray();
-                    html.Append("<td>").Append(H(m.name)).Append("<small>PS ID ").Append(H(m.id)).Append(" · ").Append(ids.Length)
+                    html.Append("<td>").Append(H(names[m.group])).Append(" / ").Append(H(m.name)).Append("<small>PS ID ").Append(H(m.id)).Append(" · ").Append(ids.Length)
                         .Append(" 面</small><details><summary>局部面号</summary>").Append(string.Join(", ",ids)).Append("</details></td>");
                 }
                 html.Append("<td>").Append(pair.Intersections).Append("</td></tr>");

@@ -42,7 +42,8 @@ namespace TxTools.ExportByColor
         }
 
         internal static int Run(string executable, string arguments, string logPath, int timeoutMs,
-            bool ownTree = false, Action afterAssigned = null, CancellationToken cancellation = default)
+            bool ownTree = false, Action afterAssigned = null, CancellationToken cancellation = default,
+            Action<string> stdoutLine = null)
         {
             cancellation.ThrowIfCancellationRequested();
             if (timeoutMs <= 0) throw new ArgumentOutOfRangeException("timeoutMs");
@@ -57,12 +58,18 @@ namespace TxTools.ExportByColor
                 object gate = new object(); bool closed = false; Exception logError = null;
                 Action<string, ManualResetEvent, string> receive = (line, eof, prefix) =>
                 {
+                    string progressLine = null;
                     lock (gate)
                     {
                         if (closed) return;
                         if (line == null) { eof.Set(); return; }
                         try { writer.WriteLine(prefix + line); }
                         catch (Exception ex) { if (logError == null) logError = ex; }
+                        if (prefix.Length == 0 && stdoutLine != null) progressLine = line;
+                    }
+                    if (progressLine != null)
+                    {
+                        try { stdoutLine(progressLine); } catch { /* Progress display must not break the worker pipe. */ }
                     }
                 };
                 process.StartInfo = new ProcessStartInfo(executable, arguments) {

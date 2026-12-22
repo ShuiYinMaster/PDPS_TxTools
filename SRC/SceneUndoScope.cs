@@ -24,6 +24,8 @@ namespace TxTools.Common
         private static TxDocumentCollection _observedDocuments;
         private static long _documentGeneration;
         [ThreadStatic] private static long _failedGeneration;
+        // Consumers outside the PS thread may check for a reload, but must never touch DocumentCollection.
+        internal static long ObservedDocumentGeneration => Interlocked.Read(ref _documentGeneration);
         /// <summary>2402 在工程重载后复用 TxDocument，因此以加载事件区分工程生命周期。</summary>
         public static long DocumentGeneration
         {

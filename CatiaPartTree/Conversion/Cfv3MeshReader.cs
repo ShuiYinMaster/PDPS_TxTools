@@ -20,9 +20,16 @@ namespace TxTools.CatiaPartTree.Conversion
             if ((style == 0x20 || style == 0x30 || style == 0xa0 || style == 0xb0) &&
                 data[offset + 1] == 4 && data[offset + 2] == 4)
             {
-                byte binding = data[offset + 3];
-                if (binding == 0xff) return new[] { data[offset + 7], data[offset + 6], data[offset + 5] };
-                if (binding == 0xfd && BitConverter.ToUInt32(data, offset + 4) == 0xff) return null;
+                byte slot = data[offset + 3], alpha = data[offset + 4];
+                // The unbound style has no RGB. ExportByColor's compact/line CGR
+                // stores opacity in slot 3, packed 3DRep uses slot 4 with flag 0x80.
+                if (slot == 0xfd && BitConverter.ToUInt32(data, offset + 4) == 0xff) return null;
+                if (slot == 0xff || ((style & 0x80) == 0 && alpha == 255))
+                {
+                    byte opacity = slot == 0xff ? alpha : slot;
+                    byte r = data[offset + 7], g = data[offset + 6], b = data[offset + 5];
+                    return opacity == 255 ? new[] { r, g, b } : new[] { r, g, b, opacity };
+                }
             }
             throw new NotSupportedException("CGR 面颜色布局未适配：" + style.ToString("X2") +
                 "（offset=" + offset + "）");
@@ -73,6 +80,7 @@ namespace TxTools.CatiaPartTree.Conversion
         {
             internal Frame12 Local;
             internal MeshShape Mesh;
+            internal byte? Opacity;
             internal readonly List<SceneNode> Children = new List<SceneNode>();
         }
 
@@ -147,11 +155,14 @@ namespace TxTools.CatiaPartTree.Conversion
                 var triangles = new List<int[]>();
                 var colors = new List<byte[]>();
                 var leafEnds = new List<int>();
-                void Append(SceneNode node, Frame12 parent, int depth)
+                void Append(SceneNode node, Frame12 parent, int depth, byte? inheritedOpacity)
                 {
                     if (depth > 100 || ++_expanded > 100000)
                         throw new InvalidDataException("CFV3 场景引用展开数或层级超限");
                     var frame = node.Local == null ? parent : parent == null ? node.Local : parent.ThenChild(node.Local);
+                    // A reference can occur under several different instance styles.
+                    // Resolve each path independently without editing the shared mesh.
+                    byte? opacity = inheritedOpacity ?? node.Opacity;
                     var mesh = node.Mesh;
                     if (mesh != null && frame != null)
                     {
@@ -164,12 +175,27 @@ namespace TxTools.CatiaPartTree.Conversion
                         vertices.AddRange(mesh.vertices);
                         normals.AddRange(mesh.normals);
                         foreach (var t in mesh.triangles) triangles.Add(new[] { first + t[0], first + t[1], first + t[2] });
-                        colors.AddRange(mesh.rgb);
+                        if (!opacity.HasValue) colors.AddRange(mesh.rgb);
+                        else
+                        {
+                            var styles = new Dictionary<int, byte[]>();
+                            foreach (byte[] color in mesh.rgb)
+                            {
+                                int key = color[0] | color[1] << 8 | color[2] << 16;
+                                if (!styles.TryGetValue(key, out var style))
+                                {
+                                    style = opacity == 255 ? new[] { color[0], color[1], color[2] }
+                                        : new[] { color[0], color[1], color[2], opacity.Value };
+                                    styles.Add(key, style);
+                                }
+                                colors.Add(style);
+                            }
+                        }
                         leafEnds.Add(triangles.Count);
                     }
-                    foreach (var child in node.Children) Append(child, frame, depth + 1);
+                    foreach (var child in node.Children) Append(child, frame, depth + 1, opacity);
                 }
-                Append(root, null, 0);
+                Append(root, null, 0, null);
                 string issue = LeafIssueDetails();
                 if (triangles.Count == 0)
                 {
@@ -211,12 +237,30 @@ namespace TxTools.CatiaPartTree.Conversion
             private static bool IsLeafFormatError(Exception error) =>
                 error is InvalidDataException || error is NotSupportedException || error is OverflowException;
 
+            // The inheritance mask is a compact unsigned integer. CATIA expands
+            // the common header by four bytes for SetRealOpacity(..., 1).
+            private byte? ReadStyle()
+            {
+                uint mask = Byte();
+                if (mask == 0xff) mask = UInt32();
+                byte state = Byte();
+                Skip(3);
+                byte opacity = Byte();
+                Skip(29);
+                return (mask & 0x1000) != 0 || (state & 0x80) != 0 ? (byte?)opacity : null;
+            }
+
             private SceneNode Node(int depth)
             {
                 if (depth > 100) throw new InvalidDataException("CFV3 场景层级超限");
                 int start = _position;
                 byte tag = Byte();
-                if (tag == 0x95) return new SceneNode { Mesh = Leaf(start) };
+                if (tag == 0x95)
+                {
+                    var leaf = new SceneNode();
+                    leaf.Mesh = Leaf(start, leaf);
+                    return leaf;
+                }
                 if (!_packed && tag == 0x67) return new SceneNode { Mesh = LegacyLeaf(start) };
                 if (tag == 0x64 || tag == 0x78 || tag == 0x73 || (_packed && tag == 0xa1) ||
                     (_legacyBlocks && (tag == 0x71 || tag == 0x74)))
@@ -241,14 +285,8 @@ namespace TxTools.CatiaPartTree.Conversion
                         restoreEnd = _end;
                         _end = (int)a3End;
                     }
-                    if (_packed)
-                    {
-                        // This prefix field can occupy one byte or a marker plus Int32.
-                        Skip(start + 6 - _position);
-                        Count();
-                        Skip(34);
-                    }
-                    else Skip(start + 41 - _position);
+                    Skip(start + 6 - _position);
+                    node.Opacity = ReadStyle();
                     if (!TryReadPackedSceneMaterial())
                     {
                         int header = Count();
@@ -264,11 +302,7 @@ namespace TxTools.CatiaPartTree.Conversion
                     // then the same transform and child links as a scene group.
                     bool annotation = tag == 0x70;
                     if (annotation) Skip(30);
-                    else if (_packed)
-                    {
-                        Count();
-                        Skip(34);
-                    }
+                    else if (_packed) node.Opacity = ReadStyle();
                     else
                     {
                         // Some compact CATPart scenes use a four-byte prefix
@@ -276,7 +310,8 @@ namespace TxTools.CatiaPartTree.Conversion
                         bool extended = _end - start >= 44 && (_legacyBlocks || BitConverter.ToUInt32(_data, start + 1) == 0) &&
                             _data[start + 7] == 4 && _data[start + 39] == 0xff &&
                             (_data[start + 40] == 3 || _data[start + 40] == 0xff);
-                        Skip(extended ? 38 : 35);
+                        if (extended) Skip(38);
+                        else node.Opacity = ReadStyle();
                         if (extended && _shortStyle) Skip(4);
                     }
                     if (annotation || (!_shortStyle && !TryReadPackedSceneMaterial()))
@@ -370,7 +405,7 @@ namespace TxTools.CatiaPartTree.Conversion
 
             private void ReadSceneMaterial(bool hasAppearanceSlot)
             {
-                // Scene appearance precedes the children. JT currently stores face RGB,
+                // Scene appearance precedes the children. JT stores face RGBA,
                 // so consume the environment image and its sampling parameters without applying them.
                 if (hasAppearanceSlot) Count();
                 if (Byte() != 1) throw new NotSupportedException("CFV3 场景材质头未适配");
@@ -411,7 +446,7 @@ namespace TxTools.CatiaPartTree.Conversion
                     throw new NotSupportedException("CFV3 场景环境贴图参数未适配");
             }
 
-            private MeshShape Leaf(int start)
+            private MeshShape Leaf(int start, SceneNode leaf)
             {
                 _leafCount++;
                 if (Byte() != 0xff) throw new NotSupportedException("CFV3 网格叶头未适配");
@@ -426,7 +461,11 @@ namespace TxTools.CatiaPartTree.Conversion
                 if (_packedStateLost) _skippedMeshLeaves++;
                 else
                 {
-                    try { mesh = ReadLeaf(); }
+                    try
+                    {
+                        leaf.Opacity = ReadStyle();
+                        mesh = ReadLeaf();
+                    }
                     catch (Exception error) when (IsLeafFormatError(error))
                     {
                         _skippedMeshLeaves++;
@@ -460,8 +499,7 @@ namespace TxTools.CatiaPartTree.Conversion
 
             private MeshShape ReadLeafFaces(out int indexWidth)
             {
-                Need(43);
-                Skip(35);
+                Need(8);
                 if (Byte() != 0xff || Byte() != 0xff) throw new NotSupportedException("CFV3 网格叶标志未适配");
                 byte variant = Byte(), reserved = Byte(), hasVertices = Byte();
                 if ((variant != 0 && variant != 2) || reserved != 0)

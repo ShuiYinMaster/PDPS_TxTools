@@ -462,7 +462,8 @@ namespace TxTools.CatiaPartTree.Conversion
                 foreach (int f in incident[vertex])
                 {
                     var other = mesh.rgb[f];
-                    if (color[0] == other[0] && color[1] == other[1] && color[2] == other[2]) continue;
+                    if (color[0] == other[0] && color[1] == other[1] && color[2] == other[2] &&
+                        color.Length == other.Length && (color.Length == 3 || color[3] == other[3])) continue;
                     rim[vertex] = true; break;
                 }
             }

@@ -500,7 +500,27 @@
     <Compile Include="MechArena\MechArenaCommand.cs" />
     <Compile Include="TxRender\TxRenderCommand.cs" />
     <Compile Include="TxRender\PsScene.cs" />
+    <Compile Include="TxRender\CollisionSets.cs" />
     <Compile Include="TxRender\SurfaceMesh.cs" />
+    <Compile Include="TxRender\ContinuousContacts.cs" />
+    <Compile Include="TxRender\Timeline.cs">
+      <SubType>UserControl</SubType>
+    </Compile>
+    <Compile Include="TxRender\Preferences.cs">
+      <SubType>UserControl</SubType>
+    </Compile>
+    <Compile Include="TxRender\Mp4Writer.cs" />
+    <Compile Include="TxRender\Production.cs">
+      <SubType>UserControl</SubType>
+    </Compile>
+    <Compile Include="TxRender\ContactAtlas.cs">
+      <SubType>UserControl</SubType>
+    </Compile>
+    <Compile Include="TxRender\PhotoRays.cs" />
+    <Compile Include="TxRender\PhotoRenderer.cs" />
+    <Compile Include="TxRender\PhotoWindow.cs">
+      <SubType>UserControl</SubType>
+    </Compile>
     <Compile Include="TxRender\Inspection.cs" />
     <Compile Include="TxRender\RenderHost.cs">
       <SubType>Form</SubType>
@@ -509,11 +529,16 @@
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>
     <EmbeddedResource Include="TxRender\View.html" />
+    <Compile Include="TxRender\WeldTiming.cs" />
     <Compile Include="TxRender\SceneEffects.cs">
       <SubType>UserControl</SubType>
     </Compile>
     <EmbeddedResource Include="TxRender\Pipeline.js" />
+    <EmbeddedResource Include="TxRender\SceneTree.js" />
     <EmbeddedResource Include="TxRender\Effects.js" />
+    <EmbeddedResource Include="TxRender\Timeline.js" />
+    <EmbeddedResource Include="TxRender\Workbench.js" />
+    <EmbeddedResource Include="TxRender\Animation.js" />
     <Compile Include="MechArena\MechArenaEngine.cs" />
     <Compile Include="MechArena\MechArenaForm.cs">
       <SubType>Form</SubType>
@@ -587,6 +612,9 @@
       <SubType>Form</SubType>
     </Compile>
     <Compile Include="ExportByColor\ExportByColorService.cs" />
+    <Compile Include="ExportByColor\MeshStepExport.cs" />
+    <Compile Include="ExportByColor\SceneJtExport.cs" />
+    <Compile Include="ExportByColor\SceneCgrPipeline.cs" />
     <Compile Include="ExportByColor\AppearanceGeometrySource.cs" />
     <Compile Include="ExportByColor\GeometryEntityLoader.cs" />
     <Compile Include="ExportByColor\ApproximationTriangles.cs" />
@@ -1847,4 +1875,5 @@
   </ItemGroup>
   <Import Project="FootingPlanExport\FootingPlanExport.Build.targets" />
   <Import Project="CatiaPartTree\CatiaPartTree.Build.targets" />
+  <Import Project="ExportByColor\MeshToStep.Build.targets" />
 </Project>

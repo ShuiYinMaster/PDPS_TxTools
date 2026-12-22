@@ -1033,7 +1033,7 @@ namespace TxTools.ExportGun
         // ---------- 辅助：改名核心（对齐已验证成功配方） ----------
         //   inst.GetType().InvokeMember("Name", SetProperty, ..., new object[]{ newName });
         //   写入后必须读回验证——CATIA 在非 STA 线程上会静默丢弃写入而不抛异常。
-        private static bool TrySetName(object inst, string targetName, out string debug)
+        internal static bool TrySetName(object inst, string targetName, out string debug)
         {
             debug = "";
             if (inst == null) { debug = "inst=null"; return false; }

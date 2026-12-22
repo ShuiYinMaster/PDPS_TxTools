@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Threading;
+using System.Threading.Tasks;
 
 namespace TxTools.ExportByColor
 {
@@ -80,9 +81,17 @@ namespace TxTools.ExportByColor
         internal static void AppendGeometry(ThreeDXmlWriter package, DecodedAssembly assembly, int offset,
             bool reconstructCylinders, Action<string> progress, CancellationToken cancellation)
         {
+            EncodeGeometry(assembly, CgrBackend.LineFace, reconstructCylinders, null,
+                (index, encode) => package.AddProductPart(offset + index, encode), progress, cancellation);
+        }
+
+        internal static void EncodeGeometry(DecodedAssembly assembly, CgrBackend backend, bool reconstructCylinders,
+            string workDir, Action<int, Func<string, byte[]>> write, Action<string> progress, CancellationToken cancellation,
+            int partWorkers = 1)
+        {
             // Link face indices in reverse to preserve the decoder's order without
             // allocating a second set of growable triangle lists in the PS process.
-            var source = assembly.Mesh.Faces;
+            IList<JtDirectBridge.Triangle> source = assembly.Mesh.Faces;
             var first = new int[assembly.Products.Count];
             var next = new int[source.Count];
             int total = 0;
@@ -98,23 +107,44 @@ namespace TxTools.ExportByColor
             }
             int processed = 0;
             long removed = 0;
-            for (int i = 0; i < first.Length; ++i)
+            partWorkers = Math.Min(partWorkers, total);
+            if (partWorkers > 1)
+            {
+                // Each face belongs to exactly one part. Clearing disjoint array slots is safe,
+                // whereas concurrent List index writes would race on its version counter.
+                source = assembly.Mesh.Faces.ToArray();
+                assembly.Mesh.Faces.Clear();
+            }
+            void EncodePart(int i)
             {
                 cancellation.ThrowIfCancellationRequested();
-                if (first[i] == 0) continue;
-                if (processed++ % 25 == 0) progress?.Invoke("处理零件线面几何 " + processed + "/" + total);
+                if (first[i] == 0) return;
+                int current = Interlocked.Increment(ref processed);
+                if (current % 25 == 1) progress?.Invoke("处理零件线面几何 " + current + "/" + total);
                 ReadPartMesh(assembly.Mesh.Vertices, source, first[i], next, assembly.MillimetersPerUnit, cancellation,
                     out var vertices, out var faces);
                 int originalCount = faces.Count;
                 faces = CgrWriter.FilterZeroArea(vertices, faces, null, cancellation, allowEmpty: true);
-                removed += originalCount - faces.Count;
-                if (faces.Count == 0) continue;
+                Interlocked.Add(ref removed, originalCount - faces.Count);
+                if (faces.Count == 0) return;
+                if (backend != CgrBackend.LineFace)
+                {
+                    string cgr = Path.Combine(workDir, Guid.NewGuid().ToString("N") + ".cgr");
+                    try
+                    {
+                        CgrWriter.BuildFile(vertices, faces, cgr, backend, 20000, null, true, cancellation);
+                        write(i, identity => Cfv3Encoder.Encode(File.ReadAllBytes(cgr), identity, out _, cancellation));
+                    }
+                    finally { File.Delete(cgr); }
+                    return;
+                }
                 CgrWriter.PrepareJtLineFaceWinding(vertices, faces, null, cancellation);
                 Dictionary<int, RoundHoleCgrMesh.Cylinder> cylinders = null;
                 if (reconstructCylinders)
                 {
                     var holes = RoundHoleReconstruction.Find(vertices, faces, new RoundHoleReconstruction.Options
                     {
+                        MaxDegreeOfParallelism = partWorkers > 1 ? 1 : 0,
                         IncludeExternalCylinders = true,
                         IncludeTransitionRims = true,
                         IncludeOpenCylinderEnds = true,
@@ -130,9 +160,14 @@ namespace TxTools.ExportByColor
                 }
                 var streams = CgrWriter.BuildLineFaceStreams95(vertices, faces, int.MaxValue,
                     true, cylinders, null, cancellation);
-                package.AddProductPart(offset + i, identity =>
+                write(i, identity =>
                     Cfv3Encoder.EncodeFeatureStreams(streams.Scene, streams.Picks, identity, out _, cancellation));
             }
+            if (partWorkers > 1)
+                Parallel.For(0, first.Length, new ParallelOptions { MaxDegreeOfParallelism = partWorkers,
+                    CancellationToken = cancellation }, EncodePart);
+            else
+                for (int i = 0; i < first.Length; i++) EncodePart(i);
             if (removed != 0) progress?.Invoke("跳过 " + removed + " 个零面积三角面");
         }
 

@@ -732,8 +732,11 @@ namespace TxTools.CatiaPartTree.Conversion
             var color = owner.Element(ns + "SurfaceAttributes")?.Element(ns + "Color");
             if (color == null) return null;
             var channels = new[] { "red", "green", "blue" }.Select(channel => Number((string)color.Attribute(channel))).ToArray();
-            return MeshShape.IsFiniteVector(channels) ? channels.Select(value =>
-                (byte)Math.Round(255 * Math.Max(0, Math.Min(1, value)))).ToArray() : null;
+            if (!MeshShape.IsFiniteVector(channels)) return null;
+            double alpha = Number((string)color.Attribute("alpha"));
+            if (!double.IsNaN(alpha) && !double.IsInfinity(alpha) && alpha < 1)
+                channels = new[] { channels[0], channels[1], channels[2], alpha };
+            return channels.Select(value => (byte)Math.Round(255 * Math.Max(0, Math.Min(1, value)))).ToArray();
         }
     }
 }

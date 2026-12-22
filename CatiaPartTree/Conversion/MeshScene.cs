@@ -34,6 +34,7 @@ namespace TxTools.CatiaPartTree.Conversion
         public string sourceSha256;
         public double[][] vertices;
         public int[][] triangles;
+        // RGB or RGBA per triangle. A missing fourth channel means fully opaque.
         public byte[][] rgb;
         public double[][] normals;
         public bool nativeNormalBindings;
@@ -169,7 +170,7 @@ namespace TxTools.CatiaPartTree.Conversion
             foreach(var p in vertices)if(p==null||p.Length!=3||p.Any(v=>double.IsNaN(v)||double.IsInfinity(v)))throw new InvalidDataException("Invalid mesh point");
             for(int i=0;i<triangles.Length;i++)
             {
-                var t=triangles[i];if(t==null||t.Length!=3||t.Distinct().Count()!=3||t.Any(v=>v<0||v>=vertices.Length)||rgb[i]==null||rgb[i].Length!=3)
+                var t=triangles[i];if(t==null||t.Length!=3||t.Distinct().Count()!=3||t.Any(v=>v<0||v>=vertices.Length)||rgb[i]==null||(rgb[i].Length!=3&&rgb[i].Length!=4))
                     throw new InvalidDataException("Invalid triangle/color");
                 if (Degenerate(vertices, t)) throw new InvalidDataException("Degenerate triangle");
             }

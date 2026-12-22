@@ -3,7 +3,6 @@ using System.Drawing;
 using System.Globalization;
 using System.IO;
 using System.Text;
-using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 
 namespace TxTools.WeldAnnotator
@@ -91,7 +90,8 @@ namespace TxTools.WeldAnnotator
             string temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
             try
             {
-                File.WriteAllText(temporary, json.ToString(Formatting.Indented), new UTF8Encoding(false));
+                // JObject.ToString() 默认缩进，兼容宿主中缺少 ToString(Formatting) 的 Json.NET。
+                File.WriteAllText(temporary, json.ToString(), new UTF8Encoding(false));
                 if (File.Exists(path)) File.Replace(temporary, path, null);
                 else File.Move(temporary, path);
             }

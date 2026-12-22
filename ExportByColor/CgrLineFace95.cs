@@ -342,7 +342,8 @@ namespace TxTools.ExportByColor
                     bounds.Add(Bounds(vs,indices));
                     w.Write(CompressFeaturePacket95(triangles,domain,wide));
                 }
-                foreach(var domain in domains)w.Write(new byte[]{48,4,4,color.Opacity??255,255,color.B,color.G,color.R});
+                var style = FaceStyle(0x30, color);
+                foreach(var domain in domains)w.Write(style);
                 w.Write(new byte[]{1,1});Compact(w,checked((uint)boundary.Count));
                 foreach(var edge in boundary)
                 {

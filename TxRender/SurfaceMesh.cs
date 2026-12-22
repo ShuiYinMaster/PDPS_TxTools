@@ -6,14 +6,17 @@ using System.Windows.Media.Media3D;
 namespace TxTools.TxRender
 {
     // Immutable local geometry. BVH partitioning permutes face numbers only, never the source indices.
-    internal sealed class SurfaceMesh
+    internal sealed partial class SurfaceMesh
     {
         // Millimetres. Contacts (including coplanar edges) are included.
         private const double Epsilon = 1e-7;
         internal readonly Point3D[] Points;
         internal readonly int[] Indices;
         internal readonly int FirstFace;
-        internal readonly int Group;
+        internal int Group;
+        internal bool ExcludedByTool;
+        internal readonly uint Color;
+        internal readonly uint[] FaceColors;
         internal int Count => Indices.Length / 3;
         private readonly int[] order;
         private Node root;
@@ -25,9 +28,12 @@ namespace TxTools.TxRender
             internal Node Left, Right;
         }
 
-        internal SurfaceMesh(int group, int firstFace, Point3D[] points, int[] indices)
+        internal SurfaceMesh(int group, int firstFace, Point3D[] points, int[] indices,
+            uint color = 0xffcccccc, uint[] faceColors = null)
         {
             Group = group;
+            Color = color;
+            FaceColors = faceColors;
             FirstFace = firstFace;
             Points = points;
             Indices = indices;
@@ -160,37 +166,151 @@ namespace TxTools.TxRender
             internal int First, Second;
             internal long Intersections;
             internal readonly HashSet<int> Faces = new HashSet<int>();
+            internal List<(int A,int B)> Triangles;
+        }
+
+        // A scope is immutable once published to the contact and clearance workers.
+        internal sealed class ContactScope
+        {
+            internal static readonly ContactScope Default = new ContactScope();
+            internal readonly string Key, Label, Mask;
+            private readonly byte[] sides;
+            private readonly HashSet<int> hidden = new HashSet<int>();
+            internal int HiddenCount => hidden.Count;
+            internal int[] HiddenIndices()
+            {
+                var indices = new int[hidden.Count];
+                hidden.CopyTo(indices);
+                return indices;
+            }
+
+            private ContactScope() { Key = "all"; Label = "全部资源之间"; }
+
+            internal ContactScope(string key, string label, int count, int[] first, int[] second)
+            {
+                Key = key;
+                Label = label;
+                sides = new byte[count];
+                void Mark(int[] list, byte side)
+                {
+                    if (list == null || list.Length == 0) throw new ArgumentException("干涉集两侧都需要已载入的几何体。");
+                    foreach (int index in list)
+                    {
+                        if ((uint)index >= count) throw new ArgumentException("干涉集成员已失效，请重新读取。");
+                        sides[index] |= side;
+                    }
+                }
+                Mark(first,1);
+                Mark(second,2);
+                if (Array.FindIndex(sides, x => x != 0) == Array.FindLastIndex(sides, x => x != 0))
+                    throw new ArgumentException("干涉集两侧只有同一个几何体，无法进行比较。");
+                Mask = Convert.ToBase64String(sides);
+            }
+
+            internal ContactScope(ContactScope filter, int[] excluded, int count)
+            {
+                Key = filter.Key;
+                Label = filter.Label;
+                Mask = filter.Mask;
+                sides = filter.sides;
+                foreach (int i in excluded)
+                {
+                    if ((uint)i >= count) throw new ArgumentException("模型已变化，请重新选择需要隐藏的对象。");
+                    hidden.Add(i);
+                }
+            }
+
+            internal bool Includes(int index) => (sides == null || sides[index] != 0) && !hidden.Contains(index);
+
+            internal bool CanCompare(SurfaceMesh[] meshes)
+            {
+                int first = -1, mask = 0;
+                for (int i = 0; i < meshes.Length; i++)
+                {
+                    if (!Includes(i) || meshes[i].ExcludedByTool) continue;
+                    if (sides != null) mask |= sides[i];
+                    if (first < 0) first = i;
+                    else if (sides == null ? meshes[first].Group != meshes[i].Group : mask == 3) return true;
+                }
+                return false;
+            }
+
+            internal bool Match(int a, int b, int groupA, int groupB, out bool forward)
+            {
+                if (sides == null)
+                {
+                    forward = groupA < groupB;
+                    return groupA != groupB;
+                }
+                bool ab = (sides[a]&1) != 0 && (sides[b]&2) != 0;
+                bool ba = (sides[b]&1) != 0 && (sides[a]&2) != 0;
+                forward = ab && (!ba || a < b);
+                return a != b && (ab || ba);
+            }
+        }
+
+        // Jump over runs of static equipment in the sorted broad phase.
+        private static int[] MovingIndices(int count, Func<int,bool> moving)
+        {
+            var next = new int[count+1];
+            next[count] = count;
+            for (int i=count-1;i>=0;i--) next[i] = moving(i) ? i : next[i+1];
+            return next;
         }
 
         internal static HashSet<int> Contacts(SurfaceMesh[] meshes, Matrix3D[] poses, CancellationToken token,
-            List<ContactPair> pairs = null, Clearance clearance = null)
+            List<ContactPair> pairs = null, Clearance clearance = null, ContactScope scope = null,
+            Matrix3D[] previous = null, ContactPair[] previousPairs = null, bool trace = false)
         {
+            scope = scope ?? ContactScope.Default;
+            if (!scope.CanCompare(meshes)) return new HashSet<int>();
             var sorted = new Instance[meshes.Length];
+            int included = 0;
             for (int i = 0; i < meshes.Length; i++)
             {
+                if (!scope.Includes(i) || meshes[i].ExcludedByTool) continue;
                 var obj = new Instance { Index = i, Mesh = meshes[i], Pose = poses[i], Margin = (clearance?.Range ?? 0) / 2 };
                 obj.Bounds = obj.World(meshes[i].root);
-                sorted[i] = obj;
+                sorted[included++] = obj;
             }
-            Array.Sort(sorted, (a,b) => a.Bounds.X.CompareTo(b.Bounds.X));
+            Array.Sort(sorted,0,included,Comparer<Instance>.Create((a,b) => a.Bounds.X.CompareTo(b.Bounds.X)));
             var hits = new HashSet<int>();
-            var pair = new ContactPair();
-            for (int i = 0; i < sorted.Length; i++)
+            // The caller supplies the preceding snapshot only within the same immutable scope.
+            bool reuse = previous != null && previousPairs != null && clearance == null && !trace;
+            var moving = reuse ? MovingIndices(included,i=>previous[sorted[i].Index] != sorted[i].Pose) : null;
+            if (reuse)
+                foreach (var old in previousPairs)
+                    if (previous[old.First] == poses[old.First] && previous[old.Second] == poses[old.Second])
+                    {
+                        pairs?.Add(old);
+                        hits.UnionWith(old.Faces);
+                    }
+            ContactPair Empty() => new ContactPair { Triangles=trace ? new List<(int,int)>() : null };
+            var pair = Empty();
+            for (int i = 0; i < included; i++)
             {
                 token.ThrowIfCancellationRequested();
                 var a = sorted[i];
-                for (int j = i+1; j < sorted.Length; j++)
+                bool fixedBody = reuse && moving[i]!=i;
+                for (int j = fixedBody ? moving[i+1] : i+1; j < included; j = fixedBody ? moving[j+1] : j+1)
                 {
                     var b = sorted[j];
                     if (b.Bounds.X > a.Bounds.X + a.Bounds.SizeX) break;
-                    if (a.Mesh.Group == b.Mesh.Group || !a.Bounds.IntersectsWith(b.Bounds)) continue;
+                    if (!scope.Match(a.Index,b.Index,a.Mesh.Group,b.Mesh.Group,out bool aFirst) ||
+                        !a.Bounds.IntersectsWith(b.Bounds)) continue;
                     Visit(a, a.Mesh.root, a.Bounds, b, b.Mesh.root, b.Bounds, pair, token, clearance);
                     if (pair.Faces.Count == 0) continue;
-                    pair.First = a.Mesh.Group == 0 ? a.Index : b.Index;
-                    pair.Second = a.Mesh.Group == 0 ? b.Index : a.Index;
+                    pair.First = aFirst ? a.Index : b.Index;
+                    pair.Second = aFirst ? b.Index : a.Index;
+                    if (!aFirst && trace)
+                        for (int k=0;k<pair.Triangles.Count;k++)
+                        {
+                            var t=pair.Triangles[k];
+                            pair.Triangles[k]=(t.B,t.A);
+                        }
                     hits.UnionWith(pair.Faces);
                     pairs?.Add(pair);
-                    pair = new ContactPair();
+                    pair = Empty();
                 }
             }
             return hits;
@@ -230,6 +350,7 @@ namespace TxTools.TxRender
                     }
                     if (!Intersects(p, q, r, b.Vertex(g,0), b.Vertex(g,1), b.Vertex(g,2))) continue;
                     pair.Intersections++;
+                    pair.Triangles?.Add((f,g));
                     pair.Faces.Add(a.Mesh.FirstFace + f);
                     pair.Faces.Add(b.Mesh.FirstFace + g);
                 }
@@ -239,7 +360,15 @@ namespace TxTools.TxRender
         // Separating axes in the common frame, translated to p to avoid projecting large offsets.
         // Edge-in-plane axes also separate disjoint coplanar triangles. Zero-area faces are ignored.
         internal static bool Intersects(Point3D p, Point3D q, Point3D r, Point3D u, Point3D v, Point3D w)
+            => Overlap(p,q,r,u,v,w,default,Epsilon,out _,out _);
+
+        // Each separating axis constrains the same normalized interval of relative translation.
+        private static bool Overlap(Point3D p, Point3D q, Point3D r, Point3D u, Point3D v, Point3D w,
+            Vector3D delta, double padding, out double enter, out double exit)
         {
+            enter = 0;
+            exit = 1;
+            double low = 0, high = 1;
             var x = q-p; var y = r-p;
             var a = u-p; var b = v-p; var c = w-p;
             var n = Vector3D.CrossProduct(x,y);
@@ -250,17 +379,25 @@ namespace TxTools.TxRender
             {
                 double s = Vector3D.DotProduct(axis,x), t = Vector3D.DotProduct(axis,y);
                 double i = Vector3D.DotProduct(axis,a), j = Vector3D.DotProduct(axis,b), k = Vector3D.DotProduct(axis,c);
-                double tolerance = Epsilon * axis.Length;
-                return Math.Min(i, Math.Min(j,k)) > Math.Max(0,Math.Max(s,t)) + tolerance ||
-                       Math.Max(i, Math.Max(j,k)) < Math.Min(0,Math.Min(s,t)) - tolerance;
+                double tolerance = padding * axis.Length;
+                double min = Math.Min(0,Math.Min(s,t)) - tolerance - Math.Max(i, Math.Max(j,k));
+                double max = Math.Max(0,Math.Max(s,t)) + tolerance - Math.Min(i, Math.Min(j,k));
+                double speed = Vector3D.DotProduct(delta,axis);
+                if (speed == 0) return min > 0 || max < 0;
+                low = Math.Max(low,(speed > 0 ? min : max)/speed);
+                high = Math.Min(high,(speed > 0 ? max : min)/speed);
+                return low > high;
             }
             bool Edge(Vector3D e) => Separate(Vector3D.CrossProduct(e, b-a)) ||
                                      Separate(Vector3D.CrossProduct(e, c-b)) ||
                                      Separate(Vector3D.CrossProduct(e, a-c)) ||
                                      Separate(Vector3D.CrossProduct(e, n));
-            return !(Separate(n) || Separate(m) || Edge(x) || Edge(y) || Edge(y-x) ||
+            bool overlaps = !(Separate(n) || Separate(m) || Edge(x) || Edge(y) || Edge(y-x) ||
                      Separate(Vector3D.CrossProduct(b-a,m)) || Separate(Vector3D.CrossProduct(c-b,m)) ||
                      Separate(Vector3D.CrossProduct(a-c,m)));
+            enter = low;
+            exit = high;
+            return overlaps;
         }
     }
 }

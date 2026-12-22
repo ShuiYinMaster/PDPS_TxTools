@@ -236,7 +236,7 @@ namespace TxTools.ExportByColor
                 w.Write(normalMap);w.Write(.2f);w.Write(new byte[]{0,1,2,10});Compact(w,1);w.Write(new byte[]{1,65});
                 Compact(w,(uint)faces.Count);Compact(w,(uint)checked(faces.Count*3));
                 foreach(var tri in faces)foreach(int j in tri)Index(w,remap[j],vs.Count>255);
-                w.Write(new byte[]{32,4,4,color.Opacity??255,255,color.B,color.G,color.R});payload=ms.ToArray();
+                w.Write(FaceStyle(0x20, color));payload=ms.ToArray();
             }
             var bounds=Bounds(vs,order.ToArray());
             leaves.Add(WriteCompactLeaf(payload,bounds,checked((uint)picks.Position)));

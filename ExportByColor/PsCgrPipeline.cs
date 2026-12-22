@@ -96,7 +96,8 @@ namespace TxTools.ExportByColor
             if (!reconstructCylinders)
             {
                 if (legacyOpacity) log?.Invoke("[PS] 旧版 CGR 编码支持 RGB，半透明材质已写为不透明");
-                bool preserveWinding = lineFace || (nativeWinding && backend != CgrBackend.Legacy);
+                bool preserveWinding = lineFace || (backend != CgrBackend.Legacy &&
+                    (nativeWinding || faces.Exists(f => (f.Opacity ?? 255) != 255)));
                 if (lineFace)
                 {
                     CgrWriter.PreparePsCgrOutput(ref vertices, ref faces, log, cancellation, orientOpenShells: true);

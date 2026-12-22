@@ -33,6 +33,9 @@ namespace TxTools.ExportByColor
                 new Dictionary<string, AssemblyNode>(StringComparer.Ordinal);
             internal readonly List<PartTicket> Parts = new List<PartTicket>();
             internal PartTicket Geometry;
+            internal string Matrix = IdentityMatrix;
+            internal AssemblyNode Definition;
+            internal int ReferenceId;
 
             internal AssemblyNode(string name, bool preserveInstanceName = false)
             {
@@ -100,6 +103,12 @@ namespace TxTools.ExportByColor
 
         internal PartTicket PreparePart(string exportName, IList<string> parentPath, IList<string> parentKeys = null)
         {
+            // JT workers reserve unique shell identities. Only the coordinator writes the archive and tree.
+            lock (_memberNames) return ReservePart(exportName, parentPath, parentKeys);
+        }
+
+        private PartTicket ReservePart(string exportName, IList<string> parentPath, IList<string> parentKeys)
+        {
             ThrowIfClosed();
             _cancellation.ThrowIfCancellationRequested();
             if (_usedDiscriminators.Count > ushort.MaxValue)
@@ -158,13 +167,32 @@ namespace TxTools.ExportByColor
         }
 
         internal int AppendResourceTree(IList<(int Parent, string Name)> products, string name, IList<string> parentPath,
-            IList<string> parentKeys, bool isJt)
+            IList<string> parentKeys, bool isJt, double[] placement = null)
         {
             ThrowIfClosed();
             var parent = FindParent(parentPath, parentKeys);
-            var root = new AssemblyNode(name, preserveInstanceName: true);
+            var root = new AssemblyNode(name, preserveInstanceName: true) { Matrix = MatrixText(placement) };
             parent.Children.Add(root);
             return AppendTree(products, root, isJt);
+        }
+
+        internal void AppendResourceInstance(int definition, string name, IList<string> path,
+            IList<string> keys, double[] placement)
+        {
+            ThrowIfClosed();
+            _cancellation.ThrowIfCancellationRequested();
+            FindParent(path, keys).Children.Add(new AssemblyNode(name, preserveInstanceName: true)
+            {
+                Definition = _productNodes[definition],
+                Matrix = MatrixText(placement)
+            });
+        }
+
+        private static string MatrixText(double[] placement)
+        {
+            if (placement == null) return IdentityMatrix;
+            if (placement.Length != 12) throw new ArgumentException("3DXML 实例矩阵需要 12 项");
+            return string.Join(" ", Array.ConvertAll(placement, v => v.ToString("R", CultureInfo.InvariantCulture)));
         }
 
         private int AppendTree(IList<(int Parent, string Name)> products, AssemblyNode root, bool isJt)
@@ -326,11 +354,18 @@ namespace TxTools.ExportByColor
                 {
                     var child = node.Children[index];
                     int instanceId = nextId++;
-                    int referenceId = nextId++;
-                    WriteInstance3D(writer, instanceId, child.PreserveInstanceName ? child.Name : child.Name + ".1", parentId, referenceId);
-                    WriteReference3D(writer, referenceId, child.Name);
+                    // Folder traversal can encounter a copy before the original occurrence.
+                    var definition = child.Definition ?? child;
+                    bool first = definition.ReferenceId == 0;
+                    if (first) definition.ReferenceId = nextId++;
+                    WriteInstance3D(writer, instanceId, child.PreserveInstanceName ? child.Name : child.Name + ".1",
+                        parentId, definition.ReferenceId, child.Matrix);
                     stack.Push((node, parentId, index + 1));
-                    stack.Push((child, referenceId, 0));
+                    if (first)
+                    {
+                        WriteReference3D(writer, definition.ReferenceId, definition.Name);
+                        stack.Push((definition, definition.ReferenceId, 0));
+                    }
                     continue;
                 }
                 foreach (PartTicket part in node.Parts)
@@ -377,7 +412,8 @@ namespace TxTools.ExportByColor
             writer.WriteEndElement();
         }
 
-        private static void WriteInstance3D(XmlWriter writer, int id, string name, int parentId, int referenceId)
+        private static void WriteInstance3D(XmlWriter writer, int id, string name, int parentId, int referenceId,
+            string matrix = IdentityMatrix)
         {
             writer.WriteStartElement("Instance3D", Namespace3DXml);
             writer.WriteAttributeString("xsi", "type", NamespaceXsi, "Instance3DType");
@@ -385,7 +421,7 @@ namespace TxTools.ExportByColor
             writer.WriteAttributeString("name", name);
             writer.WriteElementString("IsAggregatedBy", Namespace3DXml, parentId.ToString(CultureInfo.InvariantCulture));
             writer.WriteElementString("IsInstanceOf", Namespace3DXml, referenceId.ToString(CultureInfo.InvariantCulture));
-            writer.WriteElementString("RelativeMatrix", Namespace3DXml, IdentityMatrix);
+            writer.WriteElementString("RelativeMatrix", Namespace3DXml, matrix);
             writer.WriteEndElement();
         }
 

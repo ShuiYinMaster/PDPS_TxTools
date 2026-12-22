@@ -25,12 +25,14 @@ namespace TxTools.ExportByColor
         private TxObjGridCtrl _objGrid;
         private TxFrameEditBoxCtrl _frameOrigin;
         private CheckBox _chkAllVisible;
+        private CheckBox _staticNonRobots;
         private TabControl _exportTabs;
         private ExportMode _cgrMode;
         private ExportMode _meshFormat;
         private CheckBox _reconstructCylinders;
         private CheckBox _omitPsParents;
         private CheckBox _mergeMeshes;
+        private CheckBox _stpFacetedFallback;
         private RichTextBox _rtbLog;
         private Button _btnRun;
         private Button _btnEndModeling;
@@ -282,12 +284,41 @@ namespace TxTools.ExportByColor
                 Checked = ReadPreference("MergeMeshes") == "1", Margin = new Padding(3, 6, 3, 2) };
             _mergeMeshes.CheckedChanged += (s, e) => WritePreference("MergeMeshes", _mergeMeshes.Checked ? "1" : "0");
             meshOptions.Controls.Add(_mergeMeshes);
+            var stpTab = new TabPage("STP 实体");
+            var stpOptions = BuildOptionPanel(stpTab);
+            stpOptions.Controls.Add(new Label
+            {
+                Text = "将当前资源或全部可见资源的 PS 三角网格重建为封闭实体，写出一个装配 STP（毫米，AP214）。\n" +
+                       "平面和可识别圆柱优先重建为解析或混合实体；每个分件都通过实体、体积和采样偏差回读后才写出最终文件。",
+                AutoSize = true, MaximumSize = new Size(285, 0), Font = FormUiKit.BaseFont,
+                Margin = new Padding(3, 4, 3, 8)
+            });
+            _stpFacetedFallback = new CheckBox
+            {
+                Text = "解析重建失败时回退为折面实体",
+                AutoSize = true,
+                Checked = ReadPreference("StpFacetedFallback") != "0",
+                AccessibleDescription = "TrueForm 重建或验证失败后，用 Verbatim 折面实体重试；输入无效、开放壳或非流形时不回退",
+                Margin = new Padding(3, 4, 3, 2)
+            };
+            _stpFacetedFallback.CheckedChanged += (s, e) =>
+                WritePreference("StpFacetedFallback", _stpFacetedFallback.Checked ? "1" : "0");
+            stpOptions.Controls.Add(_stpFacetedFallback);
+            stpOptions.Controls.Add(new Label
+            {
+                Text = "采样偏差门槛 0.02 mm；任一资源或分件未通过检查时，不生成最终 STP，详细报告保留在本次导出目录。",
+                AutoSize = true, MaximumSize = new Size(285, 0), Font = FormUiKit.BaseFont,
+                Margin = new Padding(3, 8, 3, 4)
+            });
             _exportTabs.TabPages.Add(cgrTab);
             _exportTabs.TabPages.Add(meshTab);
-            _exportTabs.SelectedIndex = ReadPreference("ExportTab") == "mesh" ? 1 : 0;
+            _exportTabs.TabPages.Add(stpTab);
+            string savedTab = ReadPreference("ExportTab");
+            _exportTabs.SelectedIndex = savedTab == "mesh" ? 1 : savedTab == "stp" ? 2 : 0;
             _exportTabs.SelectedIndexChanged += (s, e) =>
             {
-                WritePreference("ExportTab", _exportTabs.SelectedIndex == 1 ? "mesh" : "cgr");
+                WritePreference("ExportTab", _exportTabs.SelectedIndex == 2 ? "stp" :
+                    _exportTabs.SelectedIndex == 1 ? "mesh" : "cgr");
                 UpdateEndModelingAction();
             };
             layout.Controls.Add(_exportTabs, 0, 1);
@@ -392,6 +423,21 @@ namespace TxTools.ExportByColor
             _btnEndModeling.Click += (s, e) => EndSelectedModeling();
             actions.Controls.Add(_btnEndModeling, 2, 0);
 
+            _staticNonRobots = new CheckBox
+            {
+                Appearance = Appearance.Button, AutoSize = true, Anchor = AnchorStyles.Right,
+                Font = FormUiKit.BaseFont, Text = "非机器人用静态 JT",
+                AccessibleDescription = "仅机器人采集当前姿态，其他设备优先使用 JT 文件中的静态姿态"
+            };
+            _staticNonRobots.CheckedChanged += (s, e) =>
+            {
+                Log(_staticNonRobots.Checked
+                    ? "[静态 JT] 机器人保留当前姿态，其他设备使用 JT 文件姿态。无法直读时回退到 PS。"
+                    : "[静态 JT] 已关闭，恢复所选导出路线。");
+                UpdateEndModelingAction();
+            };
+            actions.Controls.Add(_staticNonRobots, 3, 0);
+
             _btnRun = FormUiKit.MkButton("开始导出", true);
             _btnRun.Anchor = AnchorStyles.Right;
             _btnRun.Click += (s, e) => RunExport();
@@ -459,7 +505,9 @@ namespace TxTools.ExportByColor
         private void UpdateEndModelingAction()
         {
             if (_btnEndModeling == null) return;
-            bool jt = _exportTabs.SelectedIndex == 0 && _cgrMode?.UsesJt == true;
+            _staticNonRobots.Visible = _exportTabs.SelectedIndex == 0;
+            _staticNonRobots.Enabled = _btnRun.Enabled;
+            bool jt = _exportTabs.SelectedIndex == 0 && (_cgrMode?.UsesJt == true || _staticNonRobots.Checked);
             _btnEndModeling.Visible = jt;
             _btnEndModeling.Enabled = jt && _btnRun.Enabled;
             SuspendPicking(!_btnRun.Enabled);
@@ -532,12 +580,14 @@ namespace TxTools.ExportByColor
 
         private void RunExport()
         {
-            var route = _exportTabs.SelectedIndex == 0 ? _cgrMode : _meshFormat;
-            string format = route.Format;
+            bool stp = _exportTabs.SelectedIndex == 2;
+            var route = stp ? null : _exportTabs.SelectedIndex == 0 ? _cgrMode : _meshFormat;
+            string format = stp ? "STP" : route.Format;
             bool allVisible = _chkAllVisible.Checked;
+            bool staticNonRobots = _exportTabs.SelectedIndex == 0 && _staticNonRobots.Checked;
             List<ITxObject> picked = null;
             if (!allVisible && !TryGetExportResources(out picked)) return;
-            if (!allVisible && route.UsesJt)
+            if (!allVisible && route != null && route.UsesJt && !staticNonRobots)
             {
                 try
                 {
@@ -562,11 +612,27 @@ namespace TxTools.ExportByColor
                 return;
             }
             string origin = originLocation == null ? "" : _frameOrigin.Text.Trim();
-            bool reconstructCylinders = route.SupportsCylinders && _reconstructCylinders.Checked;
+            bool reconstructCylinders = route != null && route.SupportsCylinders && _reconstructCylinders.Checked;
             bool includePsParents = _exportTabs.SelectedIndex != 0 || !_omitPsParents.Checked;
-            CgrBackend cgrBackend = reconstructCylinders ? CgrBackend.LineFace : route.Backend;
+            CgrBackend cgrBackend = reconstructCylinders ? CgrBackend.LineFace : route == null ? CgrBackend.Compact : route.Backend;
             string output = null;
-            if (format == "3DXML" || format == "JT_3DXML")
+            if (stp)
+            {
+                using (var dialog = new SaveFileDialog
+                {
+                    Title = "保存 STP 实体装配",
+                    Filter = "STEP 实体装配 (*.stp)|*.stp",
+                    DefaultExt = "stp",
+                    AddExtension = true,
+                    OverwritePrompt = true,
+                    FileName = "TxTools_" + DateTime.Now.ToString("yyyyMMdd_HHmmss") + ".stp"
+                })
+                {
+                    if (dialog.ShowDialog(this) != DialogResult.OK) return;
+                    output = dialog.FileName;
+                }
+            }
+            else if (format == "3DXML" || format == "JT_3DXML")
             {
                 using (var dialog = new SaveFileDialog
                 {
@@ -602,6 +668,8 @@ namespace TxTools.ExportByColor
             if (!includePsParents) Log("[无层级导出] 导出资源直接置于输出装配根节点。");
             if (reconstructCylinders && route.Backend != cgrBackend)
                 Log("[CGR] 内外圆柱重建已启用，使用支持圆柱面和圆边的线面编码。");
+            if (stp)
+                Log("[STP] 毫米、AP214；" + (_stpFacetedFallback.Checked ? "允许解析失败后回退折面实体。" : "仅尝试解析重建。"));
             Action<bool, string> complete = (ok, msg) =>
             {
                 try
@@ -623,14 +691,25 @@ namespace TxTools.ExportByColor
             };
             try
             {
-                if (format == "JT_3DXML")
+                if (stp)
+                {
+                    _svc.RunMeshToStepAsync(picked, output, allVisible, _stpFacetedFallback.Checked, originLocation,
+                        Log, SetProgress, complete, cancellation.Token);
+                }
+                else if (staticNonRobots)
+                {
+                    string target = format == "JT_3DXML" ? "3DXML" : format == "JT_CGR" ? "CGR" : format;
+                    _svc.RunAsync(picked, origin, target, output, false, Log, SetProgress, complete, cgrBackend,
+                        reconstructCylinders, originLocation, cancellation.Token, includePsParents, allVisible, staticNonRobots: true);
+                }
+                else if (format == "JT_3DXML")
                 {
                     _svc.RunJtToThreeDXmlAsync(picked, output, reconstructCylinders, originLocation,
                         Log, SetProgress, complete, cancellation.Token, includePsParents, allVisible);
                 }
                 else if (format == "JT_CGR")
                 {
-                    Log("JT 模式：从资源解析 JT 文件生成 CGR；外观读取关联零件三角面并变换到外观位置，再插入 CATIA。");
+                    if (!allVisible) Log("JT 模式：从资源解析 JT 文件生成 CGR；外观读取关联零件三角面并变换到外观位置，再插入 CATIA。");
                     _svc.RunJtToCgrAsync(picked, Log, SetProgress, complete, cgrBackend, reconstructCylinders, originLocation,
                         cancellation.Token, includePsParents, allVisible);
                 }

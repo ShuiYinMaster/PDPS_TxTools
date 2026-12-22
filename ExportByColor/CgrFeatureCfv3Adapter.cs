@@ -203,6 +203,11 @@ namespace TxTools.ExportByColor
                 for (int i = 0; i < domains; i++)
                 {
                     Need(8, end);
+                    if (_scene[_position] == 0xb0 && _scene[_position + 3] == 255)
+                    {
+                        Copy(writer, 8, end);
+                        continue;
+                    }
                     if (_scene[_position] != 0x30 || _scene[_position + 4] != 255)
                         throw new InvalidDataException("线面 CGR 面颜色无效");
                     if (_scene[_position + 3] == 255) Copy(writer, 8, end);

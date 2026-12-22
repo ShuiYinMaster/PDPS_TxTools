@@ -40,31 +40,40 @@ function initParticles(){
     gl.bindVertexArray(null);
     gl.bindBuffer(gl.ARRAY_BUFFER,buffer);
 }
-function newWeld(point){
+function ageOf(w,now){
+    return Number.isFinite(w.time) && Number.isFinite(simClock)?(simClock-w.time)*1000:now-w.start;
+}
+function expireWelds(now){
+    welds=welds.filter(w=>ageOf(w,now)>=0 && ageOf(w,now)<($('smoke').checked?2500:720));
+}
+function newWeld(point,automatic=false,time=simClock){
     if(!frame || point.length!==3 || !point.every(Number.isFinite))return;
+    // Rebuilding a historical frame must not change the trajectories of existing sparks.
+    let seed=point.reduce((s,x)=>Math.imul(s,31)+Math.round(x*100),Math.round((time||0)*1000));
+    const random=automatic?()=>((seed=(Math.imul(seed,1664525)+1013904223)>>>0)/4294967296):Math.random;
     const sparks=Array.from({length:88},()=>{
-        const a=Math.random()*6.283, speed=320+Math.random()*1800;
-        return [Math.cos(a)*speed,Math.sin(a)*speed,Math.random()*2100-330,.17+Math.random()*.46];
+        const a=random()*6.283, speed=320+random()*1800;
+        return [Math.cos(a)*speed,Math.sin(a)*speed,random()*2100-330,.17+random()*.46];
     });
-    welds.push({point,sparks,start:performance.now()});
+    welds.push({point,sparks,automatic,time:automatic?time:null,start:performance.now()});
     if(welds.length>6) welds.shift();
-    if(!animation) animation=requestAnimationFrame(animate);
+    if(!animation && (!automatic || !Number.isFinite(time))) animation=requestAnimationFrame(animate);
 }
 function animate(now){
     animation=0;
     if(!frame)return;
     if(now-lastPaint>=30){
-        welds=welds.filter(w=>now-w.start<($('smoke').checked?2500:720));
+        expireWelds(now);
         draw(); lastPaint=now;
     }
-    if(welds.length) animation=requestAnimationFrame(animate);
+    if(welds.some(w=>!Number.isFinite(w.time))) animation=requestAnimationFrame(animate);
 }
 function sendLights(ids){
     const data=new Float32Array(6*4);
     if(!ids && !capturing && $('flash').checked){
         const camera=basis(), now=performance.now();
         welds.forEach((w,i)=>{
-            const age=(now-w.start)/1000;
+            const age=ageOf(w,now)/1000;
             if(age>.36)return;
             const v=sub(w.point,center);
             for(let k=0;k<3;k++) data[i*4+k]=dot(v,camera[k]);
@@ -94,7 +103,7 @@ function renderParticles(unit){
     }
     const now=performance.now();
     for(const w of welds){
-        const t=Math.max(0,(now-w.start)/1000);
+        const t=Math.max(0,ageOf(w,now)/1000);
         if($('flash').checked && t<.28) emit(sparks,w.point,165,[.68,.84,1,Math.exp(-9*t)]);
         if($('sparks').checked) for(const [vx,vy,vz,life] of w.sparks){
             if(t>=life) continue;
@@ -138,16 +147,13 @@ function clearGap(){
 }
 function effectMessage(data){
     switch(data.type){
-        case 'weld':
-            if($('autoWeld').checked) newWeld(data.point);
-            break;
         case 'gap':
             if(data.number!==frame?.number || data.range!==Number($('gap').value))break;
             gapBytes=Uint8Array.from(atob(data.values),c=>c.charCodeAt(0));
             gapRange=data.range;
             $('scale').hidden=false;
             $('far').textContent=gapRange+' mm';
-            $('notice').textContent='冻结帧 · 颜色表示三角面到另一资源的最近间隙，红色为接触。';
+            $('notice').textContent='冻结帧 · 颜色表示当前检查范围内三角面到对侧的最近间隙，红色为接触。';
             uploadContacts();draw();describe();
             break;
         case 'gapError':clearGap(); $('notice').textContent=data.text; break;
@@ -171,7 +177,15 @@ function resetEffects(){
 }
 $('options').onclick=()=>{ $('effects').hidden=!$('effects').hidden; };
 $('preview').onclick=previewWeld;
-for(const k of ['ao','shadow','contours','aa','lod','sparks','smoke','flash'])
+$('autoWeld').onchange=()=>{
+    const on=$('autoWeld').checked;
+    send(on?'weld:on':'weld:off');
+    if(!on){
+        welds=welds.filter(w=>!w.automatic);
+        if(frame)draw();
+    }
+};
+for(const k of ['ground','ao','shadow','contours','aa','lod','fastPreview','sparks','smoke','flash'])
     $(k).onchange=()=>{if(frame)draw();};
 $('gap').onchange=()=>{
     if(!frame){clearGap();return;}
@@ -189,5 +203,5 @@ $('reach').onchange=()=>{
     const on=$('reach').checked;
     if(!on){reachPoints=null;draw();}
     $('notice').textContent=on?'正在按关节软限位采样 TCP…':'';
-    send('reach:'+(on?'on':'off'));
+    send('reach:'+(on?'on:'+$('robotList').value:'off'));
 };

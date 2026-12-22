@@ -40,24 +40,29 @@ internal static class CgrWorker
             if (clock.ElapsedMilliseconds >= 10000) throw new TimeoutException("JT job ownership handshake timed out");
             Thread.Sleep(25);
         }
-        string source, directory, decoder, output; CgrBackend backend; bool reconstruct;
+        string source, directory, decoder, output; CgrBackend backend; bool reconstruct, localPrototype;
         var placement = new double[16];
+        byte opacity = 255;
         using (var r = new BinaryReader(File.OpenRead(request)))
         {
-            if (r.ReadString() != "JT-CGR-JOB-1") throw new InvalidDataException("Unknown job protocol");
+            string protocol = r.ReadString();
+            localPrototype = protocol == "JT-CGR-LOCAL-1" || protocol == "JT-CGR-LOCAL-2";
+            if (!localPrototype && protocol != "JT-CGR-JOB-1" && protocol != "JT-CGR-JOB-2")
+                throw new InvalidDataException("Unknown job protocol");
             source = r.ReadString(); directory = r.ReadString(); decoder = r.ReadString(); output = r.ReadString();
             backend = (CgrBackend)r.ReadInt32(); reconstruct = r.ReadBoolean();
-            for (int i = 0; i < placement.Length; i++) placement[i] = r.ReadDouble();
+            if (protocol.EndsWith("-2", StringComparison.Ordinal)) opacity = r.ReadByte();
+            if (!localPrototype)
+                for (int i = 0; i < placement.Length; i++) placement[i] = r.ReadDouble();
             if (r.BaseStream.Position != r.BaseStream.Length) throw new InvalidDataException("Trailing job data");
         }
         int inner = 0, outer = 0;
         Console.WriteLine("[JT isolated worker] " + CgrWriter.Version + "; source=" + source);
-        if (reconstruct)
-        {
-            var holes = JtDirectBridge.ConvertToCgrWithHoles(source, directory, decoder, output, placement, backend, Console.WriteLine);
+        var holes = localPrototype
+            ? JtDirectBridge.ConvertLocalToCgr(source, decoder, output, backend, reconstruct, Console.WriteLine, opacity)
+            : JtDirectBridge.ConvertToCgrCore(source, directory, decoder, output, placement, backend, Console.WriteLine, reconstruct, opacity);
+        if (holes != null)
             foreach (var hole in holes) { if (hole.ExternalCylinder) outer++; else inner++; }
-        }
-        else JtDirectBridge.ConvertToCgr(source, directory, decoder, output, placement, backend, Console.WriteLine);
         using (var w = new BinaryWriter(File.Create(request + ".done")))
         { w.Write("JT-CGR-DONE-1"); w.Write(inner); w.Write(outer); }
         return 0;

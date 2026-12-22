@@ -9,7 +9,7 @@ using System.Text;
 
 namespace TxTools.CatiaPartTree.Conversion
 {
-    // JT 8.0 compatibility profile: opaque materials, float32 XYZ and explicit
+    // JT 8.0 compatibility profile: diffuse RGBA, float32 XYZ and explicit
     // unit face normals at each corner. Geometry is already in the requested mm frame.
     public static class Jt8Writer
     {
@@ -84,7 +84,7 @@ namespace TxTools.CatiaPartTree.Conversion
         static byte[] Material(Piece p){return Element(Type("10dd1030"),1,Build(w=>{
             w.Write(p.MaterialId);w.Write((byte)0);w.Write(0U);w.Write((ushort)0);
             foreach(float v in new[]{.3f,.3f,.3f,1f})w.Write(v);
-            foreach(float v in new[]{p.Color[0]/255f,p.Color[1]/255f,p.Color[2]/255f,1f})w.Write(v);
+            foreach(float v in new[]{p.Color[0]/255f,p.Color[1]/255f,p.Color[2]/255f,p.Color.Length==4?p.Color[3]/255f:1f})w.Write(v);
             foreach(float v in new[]{.8f,.8f,.8f,1f,0f,0f,0f,1f})w.Write(v);w.Write(15f);}));}
         static byte[] PropertyString(int id,string text){return Element(Type("10dd106e"),5,Build(w=>{w.Write(id);w.Write(0x40000000U);String(w,text);}));}
         // JT_PROP_NAME encodes assembly and part names as name.type;version;instance:.

@@ -47,13 +47,50 @@ namespace TxTools.ExportByColor
             return ConvertToCgrCore(source, directory, worker, output, placement, backend, log, true);
         }
 
-        private static List<RoundHoleReconstruction.Hole> ConvertToCgrCore(string source, string directory,
-            string worker, string output, double[] placement, CgrBackend backend, Action<string> log, bool reconstruct)
+        public static List<RoundHoleReconstruction.Hole> ConvertToCgrCore(string source, string directory,
+            string worker, string output, double[] placement, CgrBackend backend, Action<string> log, bool reconstruct,
+            byte opacity = 255)
         {
             if (backend != CgrBackend.Compact && backend != CgrBackend.LineFace && backend != CgrBackend.LineFacePlanar)
                 throw new ArgumentException("JT output requires an explicit compact or line/face backend", "backend");
             var mesh = Convert(source, directory, worker, 300000);
             Place(mesh, placement);
+            ApplyDisplayOpacity(mesh, opacity);
+            return WriteCgr(mesh, output, backend, log, reconstruct);
+        }
+
+        // The scene worker builds a local prototype. The assembly tree carries JT units,
+        // while the occurrence's rotation and translation are applied only by CATIA.
+        public static List<RoundHoleReconstruction.Hole> ConvertLocalToCgr(string source, string decoder,
+            string output, CgrBackend backend, bool reconstruct, Action<string> log)
+            => ConvertLocalToCgr(source, decoder, output, backend, reconstruct, log, 255);
+
+        public static List<RoundHoleReconstruction.Hole> ConvertLocalToCgr(string source, string decoder,
+            string output, CgrBackend backend, bool reconstruct, Action<string> log, byte opacity)
+        {
+            var assembly = JtThreeDXmlExport.Decode(source, decoder, default);
+            if (assembly.MillimetersPerUnit != 1)
+                Place(assembly.Mesh, new double[] { 1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1 }, assembly.MillimetersPerUnit, default);
+            ApplyDisplayOpacity(assembly.Mesh, opacity);
+            return WriteCgr(assembly.Mesh, output, backend, log, reconstruct);
+        }
+
+        // The PS display value fills opaque materials only. An explicit JT
+        // translucency already present on a face must survive a round trip.
+        internal static void ApplyDisplayOpacity(Mesh mesh, byte opacity, System.Threading.CancellationToken cancellation = default)
+        {
+            if (opacity == 255) return;
+            int index = 0;
+            foreach (var face in mesh.Faces)
+            {
+                if ((index++ & 4095) == 0) cancellation.ThrowIfCancellationRequested();
+                if (face.Alpha == 255) face.Alpha = opacity;
+            }
+        }
+
+        private static List<RoundHoleReconstruction.Hole> WriteCgr(Mesh mesh, string output,
+            CgrBackend backend, Action<string> log, bool reconstruct)
+        {
             var faces = new List<CgrWriter.Face>(mesh.Faces.Count);
             foreach (var face in mesh.Faces)
                 faces.Add(new CgrWriter.Face { Idx=face.Indices, R=face.R, G=face.G, B=face.B,
@@ -81,15 +118,37 @@ namespace TxTools.ExportByColor
             return rebuilt;
         }
 
+        internal static int AvailableProcessors
+        {
+            get
+            {
+                // .NET Framework can report all machine processors even under a restricted affinity mask.
+                int system = Environment.ProcessorCount;
+                if (system > IntPtr.Size * 8) return system;
+                try
+                {
+                    using (var process = Process.GetCurrentProcess())
+                    {
+                        ulong mask = unchecked((ulong)process.ProcessorAffinity.ToInt64());
+                        if (IntPtr.Size == 4) mask &= uint.MaxValue;
+                        int count = 0;
+                        for (; mask != 0; mask &= mask - 1) count++;
+                        return count == 0 ? system : Math.Min(system, count);
+                    }
+                }
+                catch (System.ComponentModel.Win32Exception) { return system; }
+                catch (NotSupportedException) { return system; }
+            }
+        }
+
         public static int ConversionWorkers
         {
             get
             {
-                // A 32-bit PS host has limited address space; default to two on 64-bit.
-                int limit = Environment.Is64BitProcess ? Math.Min(4, Environment.ProcessorCount) : 1;
+                int limit = AvailableProcessors;
                 int requested;
                 if (!int.TryParse(Environment.GetEnvironmentVariable("TXTOOLS_JT_WORKERS"), out requested)
-                    || requested < 1) requested = 2;
+                    || requested < 1) requested = limit;
                 return Math.Max(1, Math.Min(limit, requested));
             }
         }
@@ -183,14 +242,7 @@ namespace TxTools.ExportByColor
 
         internal static void Place(Mesh mesh,double[] m,double scale,System.Threading.CancellationToken cancellation)
         {
-            if(m==null||m.Length!=16)throw new ArgumentException("放置矩阵需 16 项");
-            foreach(double v in m)if(double.IsNaN(v)||double.IsInfinity(v))throw new ArgumentException("放置矩阵非有限");
-            if(Math.Abs(m[3])+Math.Abs(m[7])+Math.Abs(m[11])+Math.Abs(m[15]-1)>1e-8)throw new ArgumentException("非仿射放置矩阵");
-            for(int i=0;i<3;i++)for(int j=0;j<3;j++) {
-                double dot=0;for(int k=0;k<3;k++)dot+=m[i*4+k]*m[j*4+k];
-                if(Math.Abs(dot-(i==j?1:0))>1e-5)throw new ArgumentException("放置矩阵暂仅支持刚体变换");
-            }
-            double det=m[0]*(m[5]*m[10]-m[6]*m[9])-m[1]*(m[4]*m[10]-m[6]*m[8])+m[2]*(m[4]*m[9]-m[5]*m[8]);
+            double det = ValidatePlacement(m);
             for(int i=0;i<mesh.Vertices.Count;i++) {
                 if((i&4095)==0)cancellation.ThrowIfCancellationRequested();
                 var p=mesh.Vertices[i];
@@ -211,6 +263,18 @@ namespace TxTools.ExportByColor
                     f.Indices[2] = second;
                 }
             }
+        }
+
+        internal static double ValidatePlacement(double[] m)
+        {
+            if(m==null||m.Length!=16)throw new ArgumentException("放置矩阵需 16 项");
+            foreach(double v in m)if(double.IsNaN(v)||double.IsInfinity(v))throw new ArgumentException("放置矩阵非有限");
+            if(Math.Abs(m[3])+Math.Abs(m[7])+Math.Abs(m[11])+Math.Abs(m[15]-1)>1e-8)throw new ArgumentException("非仿射放置矩阵");
+            for(int i=0;i<3;i++)for(int j=0;j<3;j++) {
+                double dot=0;for(int k=0;k<3;k++)dot+=m[i*4+k]*m[j*4+k];
+                if(Math.Abs(dot-(i==j?1:0))>1e-5)throw new ArgumentException("放置矩阵暂仅支持刚体变换");
+            }
+            return m[0]*(m[5]*m[10]-m[6]*m[9])-m[1]*(m[4]*m[10]-m[6]*m[8])+m[2]*(m[4]*m[9]-m[5]*m[8]);
         }
     }
 }

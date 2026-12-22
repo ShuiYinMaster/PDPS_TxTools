@@ -17,6 +17,88 @@ function bindMap(p,name,tex,unit) {
     gl.bindTexture(gl.TEXTURE_2D,tex);
     gl.uniform1i(gl.getUniformLocation(p,name),unit);
 }
+// A 16 KiB std140 block holds 256 transforms and exact integer face offsets.
+const batchSize=256;
+function batchShader(){
+    return renderer.multi ? `#extension GL_ANGLE_multi_draw : require
+        layout(std140) uniform Instances { highp uvec4 fields[1024]; };
+        flat out highp uvec4 meta;
+        mat3 rotation;
+        vec3 offset;
+        void loadBody(){
+            int i=gl_DrawID*4;
+            vec4 a=uintBitsToFloat(fields[i]);
+            vec4 b=uintBitsToFloat(fields[i+1]);
+            vec4 c=uintBitsToFloat(fields[i+2]);
+            rotation=mat3(a.xyz,b.xyz,c.xyz);
+            offset=vec3(a.w,b.w,c.w);
+            meta=fields[i+3];
+        }` : `uniform mat3 rotation;
+        uniform vec3 offset;
+        void loadBody(){}`;
+}
+function initBatches(){
+    const r=renderer;
+    r.batches=[false,true].map(coarse=>{
+        const bits=new Uint32Array(batchSize*16);
+        return {coarse,bits,values:new Float32Array(bits.buffer),n:0,starts:new Int32Array(batchSize),counts:new Int32Array(batchSize)};
+    });
+    const p=r.sun;
+    r.shadowRotation=gl.getUniformLocation(p,'rotation');
+    r.shadowOffset=gl.getUniformLocation(p,'offset');
+    if(!r.multi)return;
+    r.instanceBuffer=gl.createBuffer();
+    gl.bindBufferBase(gl.UNIFORM_BUFFER,0,r.instanceBuffer);
+    for(const pass of [p,program])
+        gl.uniformBlockBinding(pass,gl.getUniformBlockIndex(pass,'Instances'),0);
+}
+function flushBatch(batch,shadow){
+    if(!batch.n)return;
+    gl.bindBuffer(gl.ARRAY_BUFFER,batch.coarse?renderer.lodBuffer:buffer);
+    gl.vertexAttribPointer(0,3,gl.FLOAT,false,0,0);
+    if(!shadow)gl.uniform1i(uniforms.coarse,batch.coarse);
+    gl.bindBuffer(gl.UNIFORM_BUFFER,renderer.instanceBuffer);
+    gl.bufferData(gl.UNIFORM_BUFFER,batch.bits,gl.STREAM_DRAW);
+    renderer.multi.multiDrawArraysWEBGL(gl.TRIANGLES,batch.starts,0,batch.counts,0,batch.n);
+    batch.n=0;
+    renderer.calls++;
+}
+function submitMesh(mesh,i,m,coarse,shadow){
+    const r=renderer,start=coarse?mesh.lod.start:mesh.first*3, count=coarse?mesh.lod.count:mesh.count*3;
+    const bodyId=(1+i%65534)|(r.highlight?.(mesh)?65536:0);
+    if(!r.multi){
+        gl.bindBuffer(gl.ARRAY_BUFFER,coarse?r.lodBuffer:buffer);
+        gl.vertexAttribPointer(0,3,gl.FLOAT,false,0,0);
+        if(!shadow){
+            gl.uniform1i(uniforms.coarse,coarse);
+            gl.uniform1i(uniforms.body,bodyId);
+            gl.uniform1i(uniforms.materialStart,mesh.material??-1);
+            gl.uniform1i(uniforms.firstFace,mesh.first);
+            gl.uniform3fv(uniforms.albedo,scale(mesh.color,1/255));
+        }
+        gl.uniformMatrix3fv(shadow?r.shadowRotation:uniforms.rotation,false,m.slice(0,9));
+        gl.uniform3f(shadow?r.shadowOffset:uniforms.offset,m[9]-center[0],m[10]-center[1],m[11]-center[2]);
+        gl.drawArrays(gl.TRIANGLES,start,count);
+        r.calls++;
+        return;
+    }
+    const b=r.batches[+coarse],j=b.n*16,v=b.values;
+    for(let k=0;k<3;k++){
+        const p=j+k*4,t=k*3;
+        v[p]=m[t];v[p+1]=m[t+1];v[p+2]=m[t+2];v[p+3]=m[9+k]-center[k];
+    }
+    b.bits[j+12]=bodyId;
+    b.bits[j+13]=mesh.first;
+    b.bits[j+14]=mesh.material??-1;
+    b.bits[j+15]=mesh.color[0]|(mesh.color[1]<<8)|(mesh.color[2]<<16);
+    b.starts[b.n]=start;b.counts[b.n]=count;
+    if(++b.n===batchSize)flushBatch(b,shadow);
+}
+function finishBatches(shadow){
+    for(const b of renderer.batches)flushBatch(b,shadow);
+    gl.bindBuffer(gl.ARRAY_BUFFER,buffer);
+}
+
 function initPipeline() {
     const full=`#version 300 es
     out vec2 uv;
@@ -26,10 +108,11 @@ function initPipeline() {
     }`;
     // Orthographic shadow map aligned with the same key light as the material shader.
     renderer.sun=linkPass(`#version 300 es
+        ${batchShader()}
         layout(location=0) in vec3 position;
-        uniform mat3 rotation, sunCamera;
-        uniform vec3 offset, projection;
-        void main(){gl_Position=vec4((sunCamera*(rotation*position+offset))*projection,1.);}`,
+        uniform mat3 sunCamera;
+        uniform vec3 projection;
+        void main(){loadBody();gl_Position=vec4((sunCamera*(rotation*position+offset))*projection,1.);}`,
         `#version 300 es
         precision highp float;
         void main(){}`);
@@ -44,7 +127,7 @@ function initPipeline() {
     gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.DEPTH_ATTACHMENT,gl.TEXTURE_2D,renderer.shadowMap,0);
     gl.drawBuffers([gl.NONE]);gl.readBuffer(gl.NONE);
     renderer.shadowReady=gl.checkFramebufferStatus(gl.FRAMEBUFFER)===gl.FRAMEBUFFER_COMPLETE;
-    if(!renderer.shadowReady){$('shadow').checked=false;$('shadow').disabled=true;}
+    if(!renderer.shadowReady) $('shadow').title='当前设备仅支持照片渲染阴影';
     gl.activeTexture(gl.TEXTURE0);
     gl.bindFramebuffer(gl.FRAMEBUFFER,null);
     renderer.light=linkPass(full,`#version 300 es
@@ -53,14 +136,22 @@ function initPipeline() {
     in vec2 uv;
     uniform highp sampler2D depthMap, surface, paint, sunDepth;
     uniform mat3 lightBasis;
-    uniform float lightSize;
+    uniform mat3 eyeToWorld;
+    uniform vec3 target;
+    uniform float mmPerPixel;
+    uniform float lightSize, softness;
     uniform vec2 px;
     uniform float depthPixels, density;
-    uniform bool ao, shadow, contours;
+    uniform bool ao, shadow, contours, ground;
     uniform int selection;
     out vec4 result;
     int owner(vec4 s){ return int(round(s.b*255.))+256*int(round(s.a*255.)); }
     float delta(vec2 at,float z){return (z-texture(depthMap,at).r)*depthPixels;}
+    float grid(vec2 world,vec2 footprint,float spacing) {
+        vec2 dist=abs(fract(world/spacing+.5)-.5)*spacing;
+        vec2 lines=(1.-smoothstep(.1,1.,dist/footprint))*(1.-smoothstep(.12,.48,footprint/spacing));
+        return max(lines.x,lines.y);
+    }
     void main(){
         vec4 s=texture(surface,uv);
         int id=owner(s);
@@ -78,8 +169,23 @@ function initPipeline() {
                 if(selection!=0 && ((id==selection)!=(owner(texture(surface,uv+stepUV*1.7))==selection))) outline=true;
             }
         }
-        if(id==0) {
-            result=vec4(outline?vec3(.14,.96,.91):mix(vec3(.067,.103,.149),vec3(.19,.265,.33),uv.y),1.);
+        // Intersect the orthographic rays with PS world Z=0 only on background pixels.
+        vec3 sky=mix(vec3(.067,.103,.149),vec3(.19,.265,.33),uv.y);
+        float floorMix=1.;
+        if(ground && eyeToWorld[2].z>.02){
+            vec3 origin=target+eyeToWorld*vec3((uv-.5)/px*mmPerPixel,0.);
+            float height=-origin.z/eyeToWorld[2].z;
+            vec2 world=origin.xy+height*eyeToWorld[2].xy;
+            vec2 footprint=max(fwidth(world),vec2(.00001));
+            if(id==0){
+                normal=vec3(eyeToWorld[0].z,eyeToWorld[1].z,eyeToWorld[2].z);
+                z=.5-height/(mmPerPixel*depthPixels);
+                floorMix=smoothstep(.02,.22,normal.z);
+                float lines=.065*grid(world,footprint,100.)+.105*grid(world,footprint,1000.);
+                base=vec3(.245,.296,.342)+lines;
+            }
+        }else if(id==0){
+            result=vec4(outline?vec3(.14,.96,.91):sky,1.);
             return;
         }
         float attenuation=1.;
@@ -111,7 +217,7 @@ function initPipeline() {
                     float gap=(.5-texture(sunDepth,st+d/lightSize).r)*depthPixels-q.z+dot(n.xy,d)/n.z;
                     if(gap>bias){blocker+=gap; weight++;}
                 }
-                float penumbra=clamp(blocker/max(1.,weight)*.085,texel*1.45,10.*density);
+                float penumbra=clamp(blocker/max(1.,weight)*.085,texel*1.45,10.*density)*softness;
                 float obscured=0.;
                 for(int i=0;i<20;i++){
                     float a=float(i)*2.399963+phase*.55;
@@ -123,8 +229,9 @@ function initPipeline() {
             }
         }
         // Keep inspection colours independent of lighting.
-        if(texture(paint,uv).a>.75) base*=attenuation;
-        if(contours && edge) base*=.56;
+        if(id==0) base=mix(sky,base*attenuation,floorMix);
+        else if(texture(paint,uv).a>.75) base*=attenuation;
+        if(id!=0 && contours && edge) base*=.56;
         if(outline) base=vec3(.14,.96,.91);
         result=vec4(base,1.);
     }`);
@@ -158,6 +265,7 @@ function initPipeline() {
     renderer.lighting=gl.createFramebuffer();
     renderer.blank=gl.createVertexArray();
     renderer.lodBuffer=gl.createBuffer();
+    initBatches();
     initParticles();
 }
 function targetSize(w,h) {
@@ -192,12 +300,12 @@ function targetSize(w,h) {
     r.w=w; r.h=h;
     gl.activeTexture(gl.TEXTURE0);
 }
-function castShadows(unit,selectedIndex,automatic) {
+function castShadows(unit,selectedIndex,automatic,sun,intensity) {
     const r=renderer;
-    r.cast=$('shadow').checked && !isolated && r.shadowReady;
+    r.cast=!r.fast && $('shadow').checked && intensity>0 && !isolated && r.shadowReady;
     if(!r.cast)return;
     const normalize=v=>scale(v,1/Math.hypot(...v));
-    const z=normalize([-.68,.48,.58]),x=normalize([z[2],0,-z[0]]);
+    const z=normalize(sun),x=Math.abs(z[1])<.95 ? normalize([z[2],0,-z[0]]) : normalize([0,z[2],-z[1]]);
     const y=[z[1]*x[2],z[2]*x[0]-z[0]*x[2],-z[1]*x[0]];
     r.lightBasis=[x[0],y[0],z[0],x[1],y[1],z[1],x[2],y[2],z[2]];
     const b=basis(), camera=[];
@@ -215,22 +323,14 @@ function castShadows(unit,selectedIndex,automatic) {
     gl.clear(gl.DEPTH_BUFFER_BIT);
     gl.uniformMatrix3fv(gl.getUniformLocation(p,'sunCamera'),false,camera);
     gl.uniform3f(gl.getUniformLocation(p,'projection'),2/span,2/span,-1/(8*radius));
-    const rot=gl.getUniformLocation(p,'rotation'), pos=gl.getUniformLocation(p,'offset');
-    let coarse=null;
     scene.meshes.forEach((mesh,i)=>{
+        if(mesh.hidden)return;
         if(pair && pair.a!==i && pair.b!==i)return;
         const m=frame.transforms[i];
         const simplify=!!(automatic && mesh.lod && selectedIndex!==i && !mesh.hit && mesh.span*unit*.5<56);
-        if(coarse!==simplify){
-            coarse=simplify;
-            gl.bindBuffer(gl.ARRAY_BUFFER,coarse?r.lodBuffer:buffer);
-            gl.vertexAttribPointer(0,3,gl.FLOAT,false,0,0);
-        }
-        gl.uniformMatrix3fv(rot,false,m.slice(0,9));
-        gl.uniform3fv(pos,sub(m.slice(9),center));
-        if(coarse)gl.drawArrays(gl.TRIANGLES,mesh.lod.start,mesh.lod.count);
-        else gl.drawArrays(gl.TRIANGLES,mesh.first*3,mesh.count*3);
+        submitMesh(mesh,i,m,simplify,true);
     });
+    finishBatches(true);
     gl.useProgram(program);
     gl.bindFramebuffer(gl.FRAMEBUFFER,r.geometry);
     gl.viewport(0,0,r.w,r.h);
@@ -248,12 +348,17 @@ function compose(w,h,density,selectedIndex,unit) {
     if(r.cast){
         gl.uniformMatrix3fv(gl.getUniformLocation(p,'lightBasis'),false,r.lightBasis);
         gl.uniform1f(gl.getUniformLocation(p,'lightSize'),r.lightSize);
+        gl.uniform1f(gl.getUniformLocation(p,'softness'),Number($('softness').value)/100);
     }
-    for(const k of ['ao','contours']) gl.uniform1i(gl.getUniformLocation(p,k),$(k).checked);
+    for(const k of ['ao','contours']) gl.uniform1i(gl.getUniformLocation(p,k),$(k).checked && !(k==='ao' && r.fast));
     gl.uniform1i(gl.getUniformLocation(p,'selection'),selectedIndex+1);
     gl.uniform2f(gl.getUniformLocation(p,'px'),1/r.w,1/r.h);
     gl.uniform1f(gl.getUniformLocation(p,'density'),density);
     gl.uniform1f(gl.getUniformLocation(p,'depthPixels'),8*radius*unit);
+    gl.uniform1i(gl.getUniformLocation(p,'ground'),$('ground').checked && !isolated);
+    gl.uniformMatrix3fv(gl.getUniformLocation(p,'eyeToWorld'),false,basis().flat());
+    gl.uniform3fv(gl.getUniformLocation(p,'target'),center);
+    gl.uniform1f(gl.getUniformLocation(p,'mmPerPixel'),2/unit);
     gl.drawArrays(gl.TRIANGLES,0,3);
     renderParticles(unit);
     gl.bindFramebuffer(gl.FRAMEBUFFER,null);
@@ -284,7 +389,8 @@ function buildLod() {
         mesh.mid=scale(add(lo,hi),.5);
         mesh.span=Math.hypot(...sub(hi,lo));
         mesh.lod=null;
-        if(!use || mesh.count<256 || mesh.span<1e-6) continue;
+        // Clustering has no one-to-one source face mapping for a mixed material.
+        if(!use || mesh.material>=0 || mesh.count<256 || mesh.span<1e-6) continue;
         const factor=32/mesh.span;
         const cells=new Map(), temp=new Float32Array(end-start);
         let n=0;
@@ -308,9 +414,4 @@ function buildLod() {
     let at=0;
     for(const chunk of chunks){gl.bufferSubData(gl.ARRAY_BUFFER,at,chunk); at+=chunk.byteLength;}
     gl.bindBuffer(gl.ARRAY_BUFFER,buffer);
-}
-function useGeometry(coarse) {
-    gl.bindBuffer(gl.ARRAY_BUFFER,coarse?renderer.lodBuffer:buffer);
-    gl.vertexAttribPointer(0,3,gl.FLOAT,false,0,0);
-    gl.uniform1i(uniforms.coarse,coarse);
 }

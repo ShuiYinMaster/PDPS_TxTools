@@ -157,8 +157,7 @@ namespace TxTools.ExportByColor
                     }
                     if (faceOffset != rgba.Length)
                         throw new InvalidDataException("PS 形状三角面数与近似网格不一致");
-                    for (int i = 0; i < rgba.Length; i++)
-                        if ((rgba[i] >> 24) == 0) rgba[i] = ModelGray;
+                    // Zero alpha is an explicit material value, including on colored glass.
                     return new Snapshot(rgba, reverse, paletteTriangles);
                 }
                 finally { DeleteMesh(mesh); }
@@ -197,9 +196,11 @@ namespace TxTools.ExportByColor
                 if (!colorsBySlot.TryGetValue(slot, out uint color))
                     colorsBySlot.Add(slot, color = ResolveMaterial(shape, path, slot, stateStorage));
                 int i = offset + (int)atom;
-                if (rgba[i] != ModelGray && rgba[i] != color)
+                // Approximation APIs may omit the palette's alpha. A mismatch
+                // in alpha alone does not invalidate the triangle mapping.
+                if (rgba[i] != ModelGray && ((rgba[i] ^ color) & 0xffffffu) != 0)
                     throw new InvalidDataException("PS 近似材质与调色板范围不匹配");
-                rgba[i] = color;
+                if ((color >> 24) != 255 || (rgba[i] >> 24) == 255) rgba[i] = color;
             }
         }
 

@@ -191,6 +191,33 @@ namespace TxTools.CatiaPartTree.Conversion
             // explicit matrix/reference expansion; never silently flatten them.
             if(graph.Length<6||graph[0]!=0xa3)throw new NotSupportedException("Native cache scene branches require matrix expansion");
             var env=new Cursor(graph,1,graph.Length);int envelope=env.Count();if(envelope+2!=graph.Length)throw new InvalidDataException("Incomplete native A3 cache");
+            // The fast CATPart path only reads face palettes. Node opacity
+            // needs the scene reader to resolve style inheritance per occurrence.
+            MeshShape ReadStyledScene(out string issue)
+            {
+                var scene = Cfv3MeshReader.ReadCompactCgr(graph, name, source, hash, out issue);
+                scene.instanceId = instance;
+                return scene;
+            }
+            // Look for style headers only between validated geometry envelopes.
+            // The structured reader verifies the actual node boundaries.
+            int previousEnd = 0;
+            bool HasStyledBranch(int limit)
+            {
+                for (int p = previousEnd; p <= limit - 36; p++)
+                {
+                    int mask;
+                    if (graph[p] == 0x62) mask = p + 1;
+                    else if (graph[p] == 0xa3 && graph[p+1] == 0xff) mask = p + 6;
+                    else continue;
+                    bool extended = graph[mask] == 0xff;
+                    int state = mask + (extended ? 5 : 1);
+                    if (state > limit - 34 || (graph[state+3] != 0xff && graph[state+3] != 0xfd)) continue;
+                    if ((graph[state] & 0x80) != 0 || (extended && (BitConverter.ToUInt32(graph,mask+1) & 0x1000) != 0))
+                        return true;
+                }
+                return false;
+            }
             var vs=new List<double[]>();var ts=new List<int[]>();var colors=new List<byte[]>();var normals=new List<double[]>();double[][] leafNormals=null;byte[] signature={255,255,2,0,1};int search=0,leaves=0;
             int skippedFaces=0, unsupportedNormals=0, skippedLeaves=0, partialLeaves=0;
             var leafEnds = new List<int>();
@@ -199,6 +226,11 @@ namespace TxTools.CatiaPartTree.Conversion
             while(true)
             {
                 int start=Find(graph,signature,search,graph.Length);if(start<0)break;int header=start-41;
+                // A five-byte inheritance mask moves the leaf marker by four bytes.
+                if (header >= 4 && graph[header-4] == 0x95 && graph[header-3] == 0xff && graph[header+2] == 0xff &&
+                    (long)header-3+BitConverter.ToUInt32(graph,header-2) <= graph.Length &&
+                    BitConverter.ToUInt32(graph,header-2) > 44)
+                    return ReadStyledScene(out warning);
                 // The five-byte marker can also occur inside packed coordinate
                 // words; only an envelope header confirms a leaf. Stray markers are
                 // data noise and must not invalidate the leaves that did parse.
@@ -212,6 +244,8 @@ namespace TxTools.CatiaPartTree.Conversion
                     continue;
                 }
                 int end=(int)endLong;
+                if ((graph[header+7] & 0x80) != 0 || HasStyledBranch(header)) return ReadStyledScene(out warning);
+                previousEnd = end;
                 search=end;
                 int firstTriangle = ts.Count;
                 try
@@ -258,9 +292,7 @@ namespace TxTools.CatiaPartTree.Conversion
                     if(cur.D[cur.P]!=0)
                     {
                         // Alternate LODs require the structured reader to walk the entire scene.
-                        var scene = Cfv3MeshReader.ReadCompactCgr(graph,name,source,hash,out warning);
-                        scene.instanceId = instance;
-                        return scene;
+                        return ReadStyledScene(out warning);
                     }
                     if(cur.Byte()!=0||!new[]{2,3,4,5}.Contains(cur.Byte())||cur.Byte()!=2||cur.Byte()!=10)throw new NotSupportedException("Native primitive transition");
                     int domains=cur.Count();if(domains>cur.End-cur.P)throw new InvalidDataException("Native primitive domains exceed remaining data");
@@ -367,9 +399,7 @@ namespace TxTools.CatiaPartTree.Conversion
                 if(firstIssue!=null)throw new NotSupportedException("CATPart 面网格解码失败："+firstIssue);
                 // An absent 95 signature is not proof of an empty cache. Walk
                 // every node before distinguishing wireframes from decode errors.
-                var scene = Cfv3MeshReader.ReadCompactCgr(graph, name, source, hash, out warning);
-                scene.instanceId = instance;
-                return scene;
+                return ReadStyledScene(out warning);
             }
             if(ts.Count==0)throw new NotSupportedException(skippedFaces==0?
                 "该零件的 CATIA 可视化缓存没有有效面，网格为空或只包含零面积三角面":

@@ -11,13 +11,21 @@ import argparse
 import hashlib
 import json
 import math
+import multiprocessing as mp
+import os
+import threading
+from concurrent.futures import ProcessPoolExecutor, as_completed
 from pathlib import Path
 import struct
 import sys
 import tempfile
 import time
 
-import ezdxf
+# Spawned workers load NumPy before their pool initializer. Keep the tiny
+# least-squares solves single-threaded in the converter process tree.
+if __name__ in ('__main__', '__mp_main__'):
+    for key in ('OPENBLAS_NUM_THREADS', 'MKL_NUM_THREADS', 'OMP_NUM_THREADS'):
+        os.environ[key] = '1'
 import numpy as np
 
 JT_READER = Path(__file__).resolve().parent
@@ -456,6 +464,41 @@ def arc_from_points(points, start, end, tolerance, density, min_angle_deg):
                 max_deviation_mm=float(deviation.max()))
 
 
+def arc_seed_limits(points, tolerance, density):
+    """First impossible end index for a monotone arc from each vertex.
+
+    Radially projecting onto an accepted circle moves each vertex by at
+    most tolerance. A chord of length L can therefore rotate by at most
+    asin(2*tolerance/L). On the circle all chord turns have the same
+    sign and each turn is half the sum of the two adjacent central angles.
+    The existing chord-density test bounds those angles from above.
+    Ambiguous turns are left to the original least-squares fit.
+    """
+    count = len(points)
+    edges = np.diff(points, axis=0)
+    lengths = np.hypot(edges[:, 0], edges[:, 1])
+    # Include roundoff when subtracting world coordinates, even at large offsets.
+    slack = 2 * tolerance + 64 * np.finfo(float).eps * max(1., float(np.max(np.abs(points))))
+    reliable = lengths > slack
+    error = np.arcsin(slack / np.maximum(lengths, slack))
+    chord_ratio = 1.25 * math.sin(math.pi / max(4, density))
+    half_angle = np.arcsin(np.minimum(1., chord_ratio * (1 + slack / np.maximum(lengths, slack))))
+    a, b = edges[:-1], edges[1:]
+    turns = np.arctan2(a[:, 0] * b[:, 1] - a[:, 1] * b[:, 0],
+                       a[:, 0] * b[:, 0] + a[:, 1] * b[:, 1])
+    uncertainty = error[:-1] + error[1:] + 1e-10
+    reliable_turn = reliable[:-1] & reliable[1:]
+    impossible = reliable_turn & (np.abs(turns) > half_angle[:-1] + half_angle[1:] + uncertainty)
+    definite = reliable_turn & (np.abs(turns) > uncertainty) & (np.abs(turns) + uncertainty < math.pi)
+    # A candidate must stop before its first impossible turn or before it
+    # contains two definite turns of opposite sign.
+    ends = np.arange(2, count)
+    def next_end(mask):
+        return np.minimum.accumulate(np.where(mask, ends, count)[::-1])[::-1]
+    opposite = np.maximum(next_end(definite & (turns > 0)), next_end(definite & (turns < 0)))
+    return np.minimum(next_end(impossible), opposite)
+
+
 def segment_chain(points, tolerance, min_points, min_angle_deg):
     """Split one polyline into straight and circular-arc parts, or return None."""
     if len(points) < 3:
@@ -479,6 +522,7 @@ def segment_chain(points, tolerance, min_points, min_angle_deg):
                      source=[[float(p[0]), float(p[1])] for p in points])]
     reduced = np.asarray([points[i] for i in keep], dtype=float)
     part_tolerance = tolerance * 0.5
+    seed_limits = arc_seed_limits(reduced, part_tolerance, min_points)
     parts = []
     index = 0
     total = len(keep) - 1
@@ -494,14 +538,14 @@ def segment_chain(points, tolerance, min_points, min_angle_deg):
         if index + 3 <= total:
             seeded = None
             span = index + 3
-            limit = min(total, index + 64)
+            limit = min(total, index + 64, int(seed_limits[index]) - 1)
             while span <= limit:
                 seeded = arc_from_points(reduced, index, span, part_tolerance, min_points, min_angle_deg)
                 if seeded is not None:
                     break
                 span += 1
             if seeded is not None:
-                while span + 1 <= total:
+                while span + 1 <= total and span + 1 < seed_limits[index]:
                     trial = arc_from_points(reduced, index, span + 1, part_tolerance, min_points, min_angle_deg)
                     if trial is None:
                         break
@@ -581,39 +625,94 @@ def simplified_loop(xy, tolerance):
     return [[float(p[0]), float(p[1])] for p in reduced]
 
 
-def parameterize_lines(lines, tolerance, min_points, min_angle_deg, progress=None):
+def fit_polyline(xy, closed, tolerance, min_points, min_angle_deg):
+    points = np.asarray(xy, dtype=float)
+    if closed:
+        # A closed contour stays one polyline. Prefer keeping fillets as
+        # bulge arcs; fall back to plain vertex reduction when the loop does
+        # not resolve into line/arc parts.
+        ring = np.vstack((points, points[:1]))
+        parts = segment_chain(ring, tolerance, min_points, min_angle_deg)
+        if parts:
+            vertices = bulged_ring(parts)
+            if vertices and len(vertices) < len(points):
+                return [dict(kind='ring', vertices=vertices, segments=parts, closed=True, source=xy)]
+        reduced = simplified_loop(xy, tolerance)
+        if reduced:
+            return [dict(kind='poly', xy=reduced, closed=True, source=xy)]
+        return None
+    return segment_chain(points, tolerance, min_points, min_angle_deg)
+
+
+def fit_batch(batch):
+    jobs, options = batch
+    return [(index, fit_polyline(xy, closed, *options)) for index, xy, closed in jobs]
+
+
+def fit_batches(jobs, options):
+    # Heavy contours go first. Small ones share a dispatch to amortize IPC.
+    batch = []
+    vertices = 0
+    for job in sorted(jobs, key=lambda item: len(item[1]), reverse=True):
+        size = len(job[1])
+        if batch and (vertices + size > 96 or len(batch) >= 12):
+            yield batch, options
+            batch, vertices = [], 0
+        batch.append(job)
+        vertices += size
+    if batch:
+        yield batch, options
+
+
+def exit_with_parent():
+    # PS cancels by terminating the converter. Workers must release their
+    # inherited pipes even if a long contour is still being fitted.
+    parent = mp.parent_process()
+    if parent is not None:
+        parent.join()
+        os._exit(1)
+
+
+def start_fit_worker():
+    threading.Thread(target=exit_with_parent, daemon=True).start()
+
+
+def parameterize_lines(lines, tolerance, min_points, min_angle_deg, progress=None, workers=None):
     """Simplify closed rings and split open polylines into line/arc parts."""
     require(math.isfinite(tolerance) and tolerance > 0, 'Shape tolerance must be positive and finite')
     require(math.isfinite(min_angle_deg) and min_angle_deg > 0, 'Minimum arc angle must be positive')
     require(isinstance(min_points, int) and min_points >= 4, 'Arc minimum point count must be at least 4')
-    count = 0
-    for line in track_items(lines, len(lines), progress, 'fit', 33, 86):
-        if line.get('circle') is not None:
-            continue
-        points = np.asarray(line['xy'], dtype=float)
-        if line['closed']:
-            # A closed contour stays one polyline. Prefer keeping fillets as
-            # bulge arcs; fall back to plain vertex reduction when the loop does
-            # not resolve into line/arc parts.
-            ring = np.vstack((points, points[:1]))
-            parts = segment_chain(ring, tolerance, min_points, min_angle_deg)
+    jobs = [(i, line['xy'], line['closed']) for i, line in enumerate(lines)
+            if line.get('circle') is None]
+    if not jobs:
+        if progress:
+            progress(86, 'fit|0|0')
+        return 0
+    if workers is None:
+        available = getattr(os, 'process_cpu_count', os.cpu_count)() or 1
+        workers = min(12, max(1, available - 1))
+        if sum(len(xy) for _, xy, _ in jobs) < 1500:
+            workers = 1
+    require(isinstance(workers, int) and workers > 0, 'Worker count must be positive')
+    options = (tolerance, min_points, min_angle_deg)
+    batches = list(fit_batches(jobs, options))
+    workers = min(workers, len(batches))
+
+    def collect(results):
+        completed = (item for batch in results for item in batch)
+        count = 0
+        for index, parts in track_items(completed, len(jobs), progress, 'fit', 33, 86):
             if parts:
-                vertices = bulged_ring(parts)
-                if vertices and len(vertices) < len(points):
-                    line['parts'] = [dict(kind='ring', vertices=vertices, segments=parts,
-                                          closed=True, source=line['xy'])]
-                    count += 1
-                    continue
-            reduced = simplified_loop(line['xy'], tolerance)
-            if reduced:
-                line['parts'] = [dict(kind='poly', xy=reduced, closed=True, source=line['xy'])]
-                count += 1
-            continue
-        parts = segment_chain(points, tolerance, min_points, min_angle_deg)
-        if parts:
-            line['parts'] = parts
-            count += len(parts)
-    return count
+                lines[index]['parts'] = parts
+                count += len(parts)
+        return count
+
+    if workers == 1:
+        return collect(map(fit_batch, batches))
+    with ProcessPoolExecutor(max_workers=workers, mp_context=mp.get_context('spawn'),
+                             initializer=start_fit_worker) as pool:
+        futures = [pool.submit(fit_batch, batch) for batch in batches]
+        return collect(future.result() for future in as_completed(futures))
 
 
 def verify_source_bounds(lines, root):
@@ -723,6 +822,7 @@ def ring_distance(source, xy, closed):
 def write_and_verify(lines, plane, output, circle_tolerance=0.1, shape_tolerance=0.1, progress=None):
     if progress:
         progress(86, 'prepare')
+    import ezdxf
     doc = ezdxf.new('R2010', setup=True)
     doc.units = 4
     doc.header['$MEASUREMENT'] = 1
@@ -781,9 +881,11 @@ def write_and_verify(lines, plane, output, circle_tolerance=0.1, shape_tolerance
                 require(abs(entity.dxf.radius - part['r']) <= 1e-9, 'Circle radius round-trip failed')
                 max_xy = max(max_xy, math.hypot(entity.dxf.center.x - part['cx'],
                                                 entity.dxf.center.y - part['cy']))
-                centre = origin + part['cx'] * u + part['cy'] * v
-                points = np.asarray(source['points'][:-1] if source['closed'] else source['points'])
-                deviation = float(np.max(abs(np.linalg.norm(points - centre, axis=1) - part['r'])))
+                # The fit stores in-plane radial error. Out-of-plane JT noise
+                # has already been checked separately against the plane bound.
+                xy = np.asarray(source['xy'])
+                radial = np.hypot(xy[:, 0] - entity.dxf.center.x, xy[:, 1] - entity.dxf.center.y)
+                deviation = float(np.max(abs(radial - entity.dxf.radius)))
                 require(deviation <= part.get('deviation_limit_mm', circle_tolerance) + 1e-9,
                         'Circle deviates from its source vertices beyond the snapped tolerance')
                 max_circle = max(max_circle, deviation)
@@ -882,7 +984,7 @@ def write_and_verify(lines, plane, output, circle_tolerance=0.1, shape_tolerance
 def convert(source, output, tolerance=0.001, progress=None, circles=True,
             circle_tolerance=0.1, circle_min_points=16, shapes=True,
             shape_tolerance=0.1, arc_min_angle=15.0,
-            snap_tolerance=0.2, snap_relative=0.0002, circle_relative=0.01):
+            snap_tolerance=0.2, snap_relative=0.0002, circle_relative=0.01, workers=None):
     progress = progress or (lambda percent, stage: None)
     progress(2, 'read')
     source, output = Path(source), Path(output)
@@ -903,7 +1005,7 @@ def convert(source, output, tolerance=0.001, progress=None, circles=True,
                               snap_relative, circle_relative, progress)
                if circle_enabled else 0)
     shape_enabled = bool(shapes)
-    parts = (parameterize_lines(lines2, shape_tolerance, circle_min_points, arc_min_angle, progress)
+    parts = (parameterize_lines(lines2, shape_tolerance, circle_min_points, arc_min_angle, progress, workers)
              if shape_enabled else 0)
     verification = write_and_verify(lines2, plane, output, circle_tolerance,
                                     shape_tolerance if shape_enabled else circle_tolerance, progress)
@@ -979,6 +1081,7 @@ def main():
     parser.add_argument('--no-snap', dest='snap', action='store_false',
                         help='Keep the fitted diameter of every circle')
     parser.add_argument('--progress', action='store_true', help='Write machine-readable progress lines to stdout')
+    parser.add_argument('--workers', type=int, help='Parallel contour workers (default: automatic, 1 for serial)')
     args = parser.parse_args()
     try:
         if hasattr(sys.stdout, 'reconfigure'):
@@ -991,7 +1094,7 @@ def main():
                          shape_tolerance=args.shape_tolerance, arc_min_angle=args.arc_min_angle,
                          snap_tolerance=args.snap_tolerance if args.snap else 0.0,
                          snap_relative=args.snap_relative if args.snap else 0.0,
-                         circle_relative=args.circle_relative)
+                         circle_relative=args.circle_relative, workers=args.workers)
     except (ValueError, OSError, struct.error, IndexError) as error:
         parser.exit(1, f'Conversion failed: {error}\n')
     print(json.dumps({k: report[k] for k in ('output', 'shape_segments', 'instance_polylines', 'closed_polylines',
@@ -999,4 +1102,5 @@ def main():
 
 
 if __name__ == '__main__':
+    mp.freeze_support()
     main()

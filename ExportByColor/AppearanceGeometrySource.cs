@@ -29,6 +29,7 @@ namespace TxTools.ExportByColor
             internal readonly string InstanceKey;
             private readonly string geometryKey;
             private readonly ITxLocatableObject appearance;
+            internal ITxObject Appearance => appearance;
             private readonly ITxLocatableObject source;
 
             internal GeometryInstance(ITxGeometry geometry, string instanceKey,
@@ -98,6 +99,7 @@ namespace TxTools.ExportByColor
 
             private readonly List<VisibilityChange> changes = new List<VisibilityChange>();
             private readonly HashSet<string> captured = new HashSet<string>();
+            private readonly HashSet<string> hiddenBeforeLoad = new HashSet<string>();
             private readonly HashSet<TxLibraryStorage> loaded = new HashSet<TxLibraryStorage>();
             private readonly List<LevelChange> levelChanges = new List<LevelChange>();
             private readonly Action<string> log;
@@ -116,6 +118,26 @@ namespace TxTools.ExportByColor
             }
 
             internal bool HasLevelChanges => levelChanges.Count != 0;
+            // Export follows scene visibility. Other consumers may explicitly
+            // request complete resource geometry, including hidden templates.
+            internal bool VisibleOnly { get; set; }
+            internal int HiddenCount { get; private set; }
+
+            internal bool SkipHidden(ITxObject node)
+            {
+                if (!VisibleOnly || node == null) return false;
+                bool wasHidden = hiddenBeforeLoad.Count != 0 && hiddenBeforeLoad.Contains(Key(node));
+                if (!wasHidden && (!(node is ITxDisplayableObject display) ||
+                    display.Visibility != TxDisplayableObjectVisibility.None)) return false;
+                HiddenCount++;
+                return true;
+            }
+
+            // A link proxy combines all its descendants into one mesh. A
+            // partial link cannot be filtered once that mesh is requested.
+            internal bool CanUseAggregate(ITxObject node)
+                => !VisibleOnly || !(node is ITxDisplayableObject display) ||
+                    display.Visibility != TxDisplayableObjectVisibility.Partial;
 
             internal ITxObject Resolve(ITxObject node, string key)
             {
@@ -132,6 +154,11 @@ namespace TxTools.ExportByColor
                 GeometryEntityLoader.Load(node, loaded, log, owner =>
                 {
                     ensureDocument?.Invoke();
+                    // Detailed reload can replace the wrappers and reset a
+                    // partially displayed assembly to All. Save IDs first.
+                    if (VisibleOnly && !captured.Contains(key) && owner is ITxDisplayableObject display &&
+                        display.Visibility == TxDisplayableObjectVisibility.Partial)
+                        CaptureSource(owner, () => Resolve(owner, key));
                     // A failed Reload can still have changed the representation.
                     levelChanges.Add(new LevelChange { Owner = owner, Key = key });
                 }, strictLevels);
@@ -143,6 +170,7 @@ namespace TxTools.ExportByColor
                 if (disposed) throw new ObjectDisposedException("ReadScope");
                 ensureDocument?.Invoke();
                 if (!IsAppearance(appearanceObject)) throw new ArgumentException("对象不是零件或滑橇外观");
+                if (SkipHidden(appearanceObject)) return new List<GeometryInstance>();
                 var partAppearance = appearanceObject as ITxPartAppearance;
                 var origin = partAppearance != null ? partAppearance.OriginPart : ((ITxSkidAppearance)appearanceObject).OriginSkid;
                 if (origin == null) throw new InvalidOperationException("外观没有关联零件：" + appearanceObject.Name);
@@ -156,11 +184,12 @@ namespace TxTools.ExportByColor
                 var sourceKey = Key(sourceObject);
                 CaptureSource(sourceObject, () => origin.EngineeringRepresentation);
                 var geometry = new List<GeometryInstance>();
-                CollectNode(sourceObject, geometry, new HashSet<string>());
+                int skipped = HiddenCount;
+                CollectNode(sourceObject, geometry, new HashSet<string>(), sourceRoot: true);
                 sourceObject = Resolve(sourceObject, sourceKey);
                 var source = (ITxLocatableObject)sourceObject;
                 if (!appearanceObject.IsValid()) throw new InvalidOperationException("重载后外观已失效");
-                if (geometry.Count == 0)
+                if (geometry.Count == 0 && HiddenCount == skipped)
                     throw new InvalidOperationException("关联零件显示并加载实体级后仍未提供三角面几何：" + appearanceObject.Name);
                 var result = new List<GeometryInstance>();
                 string prefix = "appearance:" + Key(appearanceObject) + "/";
@@ -185,11 +214,12 @@ namespace TxTools.ExportByColor
             private void CollectResourceNode(ITxObject node, List<GeometryInstance> result, HashSet<string> seen)
             {
                 RuntimeHelpers.EnsureSufficientExecutionStack();
-                if (node == null || !seen.Add(Key(node))) return;
+                if (node == null || !seen.Add(Key(node)) || SkipHidden(node)) return;
                 if (IsAppearance(node)) { result.AddRange(Collect(node)); return; }
-                EnsureVisible(node);
+                if (!VisibleOnly) EnsureVisible(node);
                 node = Load(node);
-                EnsureVisible(node);
+                if (SkipHidden(node)) return;
+                if (!VisibleOnly) EnsureVisible(node);
                 var geometry = node as ITxGeometry;
                 if (geometry != null && !(node is TxKinematicLink))
                 {
@@ -198,7 +228,7 @@ namespace TxTools.ExportByColor
                 }
                 var children = Children(node);
                 foreach (ITxObject child in children) CollectResourceNode(child, result, seen);
-                if (geometry != null && children.Count == 0) result.Add(new GeometryInstance(geometry, Key(node)));
+                if (geometry != null && children.Count == 0 && CanUseAggregate(node)) result.Add(new GeometryInstance(geometry, Key(node)));
             }
 
             private void CaptureSource(ITxObject node, Func<ITxObject> resolveRoot)
@@ -212,6 +242,9 @@ namespace TxTools.ExportByColor
                     // Display() affects descendants: preserve the mixed state before changing it.
                     change.Descendants = new List<VisibilityState>();
                     SnapshotChildren(node, change.Descendants, new HashSet<string>());
+                    if (VisibleOnly)
+                        foreach (var item in change.Descendants)
+                            if (item.State == TxDisplayableObjectVisibility.None) hiddenBeforeLoad.Add(item.Key);
                     if (change.Descendants.Count == 0)
                         throw new InvalidOperationException("无法保存关联零件的部分显示状态：" + node.Name);
                 }
@@ -226,6 +259,7 @@ namespace TxTools.ExportByColor
                 if (displayable == null) return;
                 var state = displayable.Visibility;
                 if (state == TxDisplayableObjectVisibility.All || state == TxDisplayableObjectVisibility.CannotBeDisplayed) return;
+                if (VisibleOnly && state == TxDisplayableObjectVisibility.Partial) return;
                 displayable.Display();
                 if (log != null) log("[临时显示关联零件] " + node.Name + "；原状态=" + state);
             }
@@ -238,20 +272,31 @@ namespace TxTools.ExportByColor
                 {
                     if (child == null || seen.Contains(Key(child))) continue;
                     var displayable = child as ITxDisplayableObject;
-                    if (displayable != null) result.Add(new VisibilityState { Key = Key(child), State = displayable.Visibility });
+                    if (displayable != null)
+                    {
+                        var state = displayable.Visibility;
+                        result.Add(new VisibilityState { Key = Key(child), State = state });
+                        if (VisibleOnly && state == TxDisplayableObjectVisibility.None) continue;
+                    }
                     SnapshotChildren(child, result, seen);
                 }
             }
 
-            private void CollectNode(ITxObject node, List<GeometryInstance> result, HashSet<string> seen)
+            private void CollectNode(ITxObject node, List<GeometryInstance> result, HashSet<string> seen, bool sourceRoot = false)
             {
                 RuntimeHelpers.EnsureSufficientExecutionStack();
                 if (node == null || !seen.Add(Key(node))) return;
-                EnsureVisible(node);
-                node = Load(node);
-                // Reload can reset visibility and replace children. Recheck visibility
-                // and enumerate fresh entity objects only after loading has completed.
-                EnsureVisible(node);
+                // A visible occurrence may use a fully blanked master part.
+                // Only the master itself may need to be shown for that occurrence.
+                if (!sourceRoot && SkipHidden(node)) return;
+                if (!VisibleOnly || sourceRoot) EnsureVisible(node);
+                if (node is ITxStorable)
+                {
+                    node = Load(node);
+                    // Reload can reset visibility and replace children.
+                    if (!sourceRoot && SkipHidden(node)) return;
+                    if (!VisibleOnly || sourceRoot) EnsureVisible(node);
+                }
                 var geometry = node as ITxGeometry;
                 if (geometry != null && !(node is TxKinematicLink))
                 {
@@ -260,7 +305,7 @@ namespace TxTools.ExportByColor
                 }
                 var children = Children(node);
                 foreach (ITxObject child in children) CollectNode(child, result, seen);
-                if (geometry != null && children.Count == 0) result.Add(new GeometryInstance(geometry, Key(node)));
+                if (geometry != null && children.Count == 0 && CanUseAggregate(node)) result.Add(new GeometryInstance(geometry, Key(node)));
             }
 
             private TxObjectList Children(ITxObject node)
@@ -293,6 +338,7 @@ namespace TxTools.ExportByColor
                     if (child == null) continue;
                     var displayable = child as ITxDisplayableObject;
                     if (displayable != null) result[Key(child)] = displayable;
+                    if (VisibleOnly && hiddenBeforeLoad.Contains(Key(child))) continue;
                     IndexDisplayableChildren(child, result, seen);
                 }
             }
@@ -331,7 +377,9 @@ namespace TxTools.ExportByColor
                         {
                             var current = new Dictionary<string, ITxDisplayableObject>();
                             restore(() => IndexDisplayableChildren(node, current, new HashSet<string>()));
-                            restore(() => root.Blank());
+                            // A visible-only read never expands a partial tree with
+                            // Display(). Restore only changed items after a reload.
+                            if (!VisibleOnly) restore(() => root.Blank());
                             foreach (var item in change.Descendants)
                             {
                                 ITxDisplayableObject target;
@@ -341,8 +389,10 @@ namespace TxTools.ExportByColor
                                         failures.Add(new InvalidOperationException("重载后未找到原可见子对象：" + item.Key));
                                     continue;
                                 }
-                                if (item.State == TxDisplayableObjectVisibility.All) restore(() => target.Display());
-                                else if (item.State == TxDisplayableObjectVisibility.None) restore(() => target.Blank());
+                                if (item.State == TxDisplayableObjectVisibility.All)
+                                    restore(() => { if (!VisibleOnly || target.Visibility != item.State) target.Display(); });
+                                else if (item.State == TxDisplayableObjectVisibility.None)
+                                    restore(() => { if (!VisibleOnly || target.Visibility != item.State) target.Blank(); });
                             }
                         }
                     });
