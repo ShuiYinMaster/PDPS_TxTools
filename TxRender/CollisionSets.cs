@@ -15,6 +15,7 @@ namespace TxTools.TxRender
         {
             public int parent;
             public string name, id, kind;
+            internal bool IsPart;
         }
 
         internal readonly List<Branch> Tree = new List<Branch>();
@@ -63,7 +64,10 @@ namespace TxTools.TxRender
         {
             int Add(ITxObject item, int parent)
             {
-                Tree.Add(new Branch { id = item.Id, name = item.Name, parent = parent, kind = Kind(item) });
+                bool part = item is ITxPartAppearance || item is TxKinematicLink || item.GetType().Name == "TxPart" ||
+                    (item is ITxComponent component && !(item is ITxDevice || item is ITxTool ||
+                        item is TxCompoundPart || item is TxCompoundResource) && !component.IsEquipment);
+                Tree.Add(new Branch { id = item.Id, name = item.Name, parent = parent, kind = Kind(item), IsPart = part });
                 return Tree.Count-1;
             }
             int rootNode = Add(root,-1);

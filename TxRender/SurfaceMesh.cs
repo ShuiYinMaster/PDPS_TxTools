@@ -166,7 +166,7 @@ namespace TxTools.TxRender
             internal int First, Second;
             internal long Intersections;
             internal readonly HashSet<int> Faces = new HashSet<int>();
-            internal List<(int A,int B)> Triangles;
+            internal (int A,int B) Witness; // One local triangle pair for the report marker.
         }
 
         // A scope is immutable once published to the contact and clearance workers.
@@ -260,7 +260,7 @@ namespace TxTools.TxRender
 
         internal static HashSet<int> Contacts(SurfaceMesh[] meshes, Matrix3D[] poses, CancellationToken token,
             List<ContactPair> pairs = null, Clearance clearance = null, ContactScope scope = null,
-            Matrix3D[] previous = null, ContactPair[] previousPairs = null, bool trace = false)
+            Matrix3D[] previous = null, ContactPair[] previousPairs = null)
         {
             scope = scope ?? ContactScope.Default;
             if (!scope.CanCompare(meshes)) return new HashSet<int>();
@@ -276,7 +276,7 @@ namespace TxTools.TxRender
             Array.Sort(sorted,0,included,Comparer<Instance>.Create((a,b) => a.Bounds.X.CompareTo(b.Bounds.X)));
             var hits = new HashSet<int>();
             // The caller supplies the preceding snapshot only within the same immutable scope.
-            bool reuse = previous != null && previousPairs != null && clearance == null && !trace;
+            bool reuse = previous != null && previousPairs != null && clearance == null;
             var moving = reuse ? MovingIndices(included,i=>previous[sorted[i].Index] != sorted[i].Pose) : null;
             if (reuse)
                 foreach (var old in previousPairs)
@@ -285,8 +285,7 @@ namespace TxTools.TxRender
                         pairs?.Add(old);
                         hits.UnionWith(old.Faces);
                     }
-            ContactPair Empty() => new ContactPair { Triangles=trace ? new List<(int,int)>() : null };
-            var pair = Empty();
+            var pair = new ContactPair();
             for (int i = 0; i < included; i++)
             {
                 token.ThrowIfCancellationRequested();
@@ -302,15 +301,10 @@ namespace TxTools.TxRender
                     if (pair.Faces.Count == 0) continue;
                     pair.First = aFirst ? a.Index : b.Index;
                     pair.Second = aFirst ? b.Index : a.Index;
-                    if (!aFirst && trace)
-                        for (int k=0;k<pair.Triangles.Count;k++)
-                        {
-                            var t=pair.Triangles[k];
-                            pair.Triangles[k]=(t.B,t.A);
-                        }
+                    if (!aFirst) pair.Witness = (pair.Witness.B, pair.Witness.A);
                     hits.UnionWith(pair.Faces);
                     pairs?.Add(pair);
-                    pair = Empty();
+                    pair = new ContactPair();
                 }
             }
             return hits;
@@ -349,8 +343,8 @@ namespace TxTools.TxRender
                         continue;
                     }
                     if (!Intersects(p, q, r, b.Vertex(g,0), b.Vertex(g,1), b.Vertex(g,2))) continue;
+                    if (pair.Intersections == 0) pair.Witness = (f,g);
                     pair.Intersections++;
-                    pair.Triangles?.Add((f,g));
                     pair.Faces.Add(a.Mesh.FirstFace + f);
                     pair.Faces.Add(b.Mesh.FirstFace + g);
                 }

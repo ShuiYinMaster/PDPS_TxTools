@@ -2,8 +2,8 @@ using System;
 using System.Drawing;
 using System.Globalization;
 using System.IO;
-using System.Text;
 using Newtonsoft.Json.Linq;
+using TxTools.Common;
 
 namespace TxTools.WeldAnnotator
 {
@@ -24,7 +24,7 @@ namespace TxTools.WeldAnnotator
             if (!File.Exists(path)) return new AnnotationStyle();
             try
             {
-                var json = JObject.Parse(File.ReadAllText(path, Encoding.UTF8));
+                var json = JsonSettingsFile.Read(path, "Version");
                 if ((int?)json["Version"] != 1) throw new FormatException("不支持的配置版本");
                 var style = new AnnotationStyle
                 {
@@ -85,17 +85,8 @@ namespace TxTools.WeldAnnotator
                 ["CategoryShapes"] = JObject.FromObject(style.CategoryShapes),
                 ["CategoryFilled"] = JObject.FromObject(style.CategoryFilled)
             };
-            Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(path)));
-            // Publish a complete file atomically so an interrupted write preserves the saved settings.
-            string temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
-            try
-            {
-                // JObject.ToString() 默认缩进，兼容宿主中缺少 ToString(Formatting) 的 Json.NET。
-                File.WriteAllText(temporary, json.ToString(), new UTF8Encoding(false));
-                if (File.Exists(path)) File.Replace(temporary, path, null);
-                else File.Move(temporary, path);
-            }
-            finally { if (File.Exists(temporary)) File.Delete(temporary); }
+            JsonSettingsFile.Update(path, data => JsonSettingsFile.Patch(data, json, "TextFont"),
+                Newtonsoft.Json.Formatting.Indented, versionKey: "Version");
         }
 
         private static string ColorText(Color color) { return "#" + color.ToArgb().ToString("X8"); }

@@ -69,7 +69,7 @@ function addSamples(data){
     while(samples.length && samples[0].id<data.first){samples.shift();historyTrimmed=true;}
     const range=seconds(samples[0]?.time)+' — '+seconds(samples.at(-1)?.time);
     $('clipRange').textContent=(historyTrimmed?'前段已移出缓存 · ':'')+range+' · 按回放倍速输出';
-    $('series').title='输出保留的历史区间 '+range+(historyTrimmed?'，前段已移出缓存':'');
+    $('series').title='按零部件对汇总，每对只列一次 · 历史区间 '+range+(historyTrimmed?'，前段已移出缓存':'');
     trimCameraKeys();
     $('series').disabled=!samples.some(s=>s.pairs>0);
     while(list.options.length>1 && Number(list.options[1].value)<data.first)list.remove(1);

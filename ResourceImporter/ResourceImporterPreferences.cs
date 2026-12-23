@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using Newtonsoft.Json;
+using TxTools.Common;
 
 namespace TxTools.ResourceImporter
 {
@@ -20,39 +21,26 @@ namespace TxTools.ResourceImporter
             {
                 string path = SettingsPath;
                 if (!File.Exists(path)) return new ResourceImporterPreferences();
-                return JsonConvert.DeserializeObject<ResourceImporterPreferences>(File.ReadAllText(path))
+                return JsonSettingsFile.Read(path).ToObject<ResourceImporterPreferences>()
                     ?? new ResourceImporterPreferences();
             }
             catch (IOException) { return new ResourceImporterPreferences(); }
             catch (UnauthorizedAccessException) { return new ResourceImporterPreferences(); }
             catch (JsonException) { return new ResourceImporterPreferences(); }
+            catch (System.Text.DecoderFallbackException) { return new ResourceImporterPreferences(); }
         }
 
         internal void Save()
         {
             try
             {
-                string path = SettingsPath;
-                string directory = Path.GetDirectoryName(path);
-                Directory.CreateDirectory(directory);
-                string temporary = Path.Combine(directory, Guid.NewGuid().ToString("N") + ".tmp");
-                try
-                {
-                    File.WriteAllText(temporary, JsonConvert.SerializeObject(this));
-                    if (File.Exists(path)) File.Replace(temporary, path, null);
-                    else
-                    {
-                        try { File.Move(temporary, path); }
-                        catch (IOException) when (File.Exists(path)) { File.Replace(temporary, path, null); }
-                    }
-                }
-                finally
-                {
-                    if (File.Exists(temporary)) File.Delete(temporary);
-                }
+                JsonSettingsFile.Update(SettingsPath, data => data[nameof(FlattenAssemblyRoot)] = FlattenAssemblyRoot);
             }
             catch (IOException) { }
             catch (UnauthorizedAccessException) { }
+            catch (JsonException) { }
+            catch (TimeoutException) { }
+            catch (System.Text.DecoderFallbackException) { }
         }
     }
 }

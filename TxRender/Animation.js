@@ -81,7 +81,7 @@ function renderAt(f,t){
     if(!a)return;
     const k=!b || b.cut?0:Math.max(0,(t-a.at)/(b.at-a.at));
     frame.transforms=k?a.pose.map((p,i)=>mixPose(p,b.pose[i],k)):a.pose;
-    applyKeys(f.keys,t);
+    if(!preview?.manual)applyKeys(f.keys,t);
     simClock=t;
     while(f.event<f.events.length && f.events[f.event].at<=t){
         const row=f.events[f.event++];
@@ -101,7 +101,9 @@ function lockView(movie){
     frame={...frame,hits:[],pairs:[]};
     capturing=!movie;
     uploadContacts();
-    for(const el of document.querySelectorAll('body > header, body > main, body > footer, #review,#movieBar,#effects,#timeline'))el.inert=true;
+    drag=null;
+    for(const el of document.querySelectorAll('body > header, body > footer, #browser,#lighting,#review,#movieBar,#effects,#timeline'))el.inert=true;
+    canvas.inert=producing;
     if(!producing){
         $('timeline').inert=false;
         for(const el of $('timeline').querySelectorAll('button,select,input'))el.inert=el.id!=='playTrack';
@@ -120,6 +122,7 @@ function unlockView(saved){
 function endPreview(){
     cancelAnimationFrame(playback);
     if(!preview)return;
+    if(preview.manual)preview.saved.camera=cameraState();
     unlockView(preview.saved);preview=null;
 }
 function startPreview(now){
@@ -127,7 +130,7 @@ function startPreview(now){
     const f=makeFilm();
     if(f.frames.length<2){stopReplay();return;}
     const start=samples[cursor].at;
-    preview={saved:lockView(true)};
+    preview={saved:lockView(true),manual:false};
     function paint(stamp){
         if(!playing || !preview)return;
         const time=Math.min(f.duration,start+Math.max(0,stamp-now)*.001*f.rate);
@@ -177,6 +180,8 @@ function labeledImage(points,firstNumber){
 function atlasShot(job){
     canvas.width=1920;canvas.height=1200;
     if(job.kind==='overview'){
+        frame.pairs=[{members:new Set(job.indices),faces:[]}];
+        focusIndex=0;
         fit();
         for(const p of job.points)radius=Math.max(radius,Math.hypot(...sub(p,center))*1.1);
         draw();
@@ -184,11 +189,13 @@ function atlasShot(job){
     }
     const s=job.site;
     frame.transforms=renderState.frame.transforms.slice();
-    frame.transforms[s.a]=s.ma;frame.transforms[s.b]=s.mb;
-    frame.pairs=[s];frame.hits=s.faces;
+    s.indices.forEach((id,i)=>frame.transforms[id]=s.poses[i]);
+    frame.pairs=[{members:new Set(s.indices),faces:s.faces}];
+    frame.hits=s.faces;
     focusIndex=0;isolated=false;uploadContacts();
-    center=s.point;zoom=1;radius=Math.max(15,s.span*1.18);psBasis=null;
-    if(!bestView()){isolated=true;bestView();}
+    // Fit only the same two geometries that supplied the contact marker.
+    fit();
+    bestView();
     return labeledImage([s.point],job.index);
 }
 function output(kind){
@@ -207,7 +214,7 @@ function beginOutput(){
     film=makeFilm();
     renderState=lockView(kind==='video');
     $('job').hidden=false;$('jobProgress').removeAttribute('value');
-    $('jobText').textContent=kind==='video'?'正在初始化视频编码器…':'正在复核历史接触区域…';
+    $('jobText').textContent=kind==='video'?'正在初始化视频编码器…':'正在按零部件对汇总历史干涉…';
     const fps=Number($('fps').value),width=Number($('movieSize').value);
     if(kind==='video'){
         canvas.width=width;canvas.height=width*9/16;
@@ -234,7 +241,7 @@ function productionMessage(data){
     try{
         if(!producing || !frame)throw Error('视窗已关闭。');
         $('jobProgress').max=job.total;$('jobProgress').value=job.index||0;
-        $('jobText').textContent=(job.kind==='video'?'编码视频':'生成报告')+' · '+(job.index||0)+' / '+job.total;
+        $('jobText').textContent=(job.kind==='video'?'编码视频':'生成零部件报告')+' · '+(job.index||0)+' / '+job.total;
         if(job.kind==='video'){
             renderAt(film,film.duration*job.index/Math.max(1,job.total-1));
             result=canvas.toDataURL('image/png').split(',')[1];

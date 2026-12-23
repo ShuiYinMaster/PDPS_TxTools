@@ -325,7 +325,7 @@ function castShadows(unit,selectedIndex,automatic,sun,intensity) {
     gl.uniform3f(gl.getUniformLocation(p,'projection'),2/span,2/span,-1/(8*radius));
     scene.meshes.forEach((mesh,i)=>{
         if(mesh.hidden)return;
-        if(pair && pair.a!==i && pair.b!==i)return;
+        if(!includesMesh(pair,i))return;
         const m=frame.transforms[i];
         const simplify=!!(automatic && mesh.lod && selectedIndex!==i && !mesh.hit && mesh.span*unit*.5<56);
         submitMesh(mesh,i,m,simplify,true);
@@ -355,7 +355,7 @@ function compose(w,h,density,selectedIndex,unit) {
     gl.uniform2f(gl.getUniformLocation(p,'px'),1/r.w,1/r.h);
     gl.uniform1f(gl.getUniformLocation(p,'density'),density);
     gl.uniform1f(gl.getUniformLocation(p,'depthPixels'),8*radius*unit);
-    gl.uniform1i(gl.getUniformLocation(p,'ground'),$('ground').checked && !isolated);
+    gl.uniform1i(gl.getUniformLocation(p,'ground'),$('ground').checked && !isolated && !capturing);
     gl.uniformMatrix3fv(gl.getUniformLocation(p,'eyeToWorld'),false,basis().flat());
     gl.uniform3fv(gl.getUniformLocation(p,'target'),center);
     gl.uniform1f(gl.getUniformLocation(p,'mmPerPixel'),2/unit);

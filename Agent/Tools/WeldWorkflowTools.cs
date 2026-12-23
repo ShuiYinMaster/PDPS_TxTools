@@ -165,7 +165,7 @@ namespace TxTools.Agent.Tools
                     started = true;
                     var result = work.Write();
                     work.Check();
-                    return _lastResult = result.ToString(Formatting.None);
+                    return _lastResult = JsonConvert.SerializeObject(result, Formatting.None);
                 }
                 if (work.Write != null)
                 {

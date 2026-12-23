@@ -9,9 +9,9 @@ using System.Windows.Forms;
 using Newtonsoft.Json;
 using Tecnomatix.Engineering;
 using Tecnomatix.Engineering.Ui;
-using TxTools.Common;
 using TxTools.CrossEnvIO;
 using TxTools.OpenResourceFolder;
+using TxTools.Common;
 
 namespace TxTools.ResourceLibrary
 {
@@ -233,8 +233,7 @@ namespace TxTools.ResourceLibrary
                 station.Members.Add(new Station.Member { Package = CojtTransfer.RelativeToRoot(file, _root),
                     Pose = TxMath.WorldValues(origin.Inverse * loc.AbsoluteLocation) });
             }
-            Directory.CreateDirectory(_folder);
-            File.WriteAllText(Path.Combine(_folder, Guid.NewGuid().ToString("N") + ".json"), JsonConvert.SerializeObject(station));
+            JsonSettingsFile.Write(Path.Combine(_folder, Guid.NewGuid().ToString("N") + ".json"), station);
             Saved = true;
         }
 

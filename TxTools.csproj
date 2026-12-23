@@ -651,6 +651,7 @@
     <Compile Include="ExportByColor\FbxExport.cs" />
     <Compile Include="SRC\FormUiKit.cs" />
     <Compile Include="SRC\PluginUiPolicy.cs" />
+    <Compile Include="SRC\JsonSettingsFile.cs" />
     <Compile Include="SRC\PluginLog.cs" />
     <Compile Include="SRC\PickFocus.cs" />
     <Compile Include="SRC\SceneUndoScope.cs" />

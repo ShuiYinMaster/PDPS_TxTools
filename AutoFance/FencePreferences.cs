@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using Newtonsoft.Json;
+using TxTools.Common;
 
 namespace TxTools.FenceBuilder
 {
@@ -25,7 +26,7 @@ namespace TxTools.FenceBuilder
         internal static FencePreferences Load(string path)
         {
             if (!File.Exists(path)) return new FencePreferences();
-            var settings = JsonConvert.DeserializeObject<FencePreferences>(File.ReadAllText(path));
+            var settings = JsonSettingsFile.Read(path).ToObject<FencePreferences>();
             if (settings?.Parameters == null) throw new InvalidDataException("围栏参数文件缺少有效的参数。");
             if (!FenceDesign.IsFinite(settings.DrawingGroundZ)) settings.DrawingGroundZ = 0;
             return settings;
@@ -33,23 +34,8 @@ namespace TxTools.FenceBuilder
 
         internal void Save(string path)
         {
-            string directory = Path.GetDirectoryName(path);
-            Directory.CreateDirectory(directory);
-            string temporary = Path.Combine(directory, Guid.NewGuid().ToString("N") + ".tmp");
-            try
-            {
-                File.WriteAllText(temporary, JsonConvert.SerializeObject(this, Formatting.Indented));
-                if (File.Exists(path)) File.Replace(temporary, path, null);
-                else
-                {
-                    try { File.Move(temporary, path); }
-                    catch (IOException) when (File.Exists(path)) { File.Replace(temporary, path, null); }
-                }
-            }
-            finally
-            {
-                if (File.Exists(temporary)) File.Delete(temporary);
-            }
+            var changes = Newtonsoft.Json.Linq.JObject.FromObject(this);
+            JsonSettingsFile.Update(path, data => JsonSettingsFile.Patch(data, changes, "Parameters"), Formatting.Indented);
         }
     }
 }

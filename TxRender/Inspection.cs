@@ -21,7 +21,7 @@ namespace TxTools.TxRender
     {
         public override string Name => "export_txrender_report";
         public override bool IsReadOnly => false;
-        public override string Description => "冻结 TxRender 显示帧并异步导出含全景、局部和隔离图的本地 HTML 干涉报告。pair 从 1 起，默认首对。可指定 txrender_contacts 返回的 frame 防止误用新帧。通过 txrender_contacts 查看完成状态，不暂停 PS。";
+        public override string Description => "冻结 TxRender 显示帧并异步导出含选中几何体对、局部和隔离图的本地 HTML 干涉报告。pair 从 1 起，默认首对。可指定 txrender_contacts 返回的 frame 防止误用新帧。通过 txrender_contacts 查看完成状态，不暂停 PS。";
         public override JObject InputSchema => JObject.Parse(@"{'type':'object','properties':{'pair':{'type':'integer','minimum':1},'frame':{'type':'integer','minimum':1}}}");
         public override string Execute(JObject input) => RenderPanel.AgentRequest(input, true);
     }
@@ -244,7 +244,7 @@ tr{break-inside:avoid}th{background:#eaf1f6}small{display:block;color:#475d6f}b{
                 .Append(" · 本地采集时间 ").Append(sampled.ToString("yyyy-MM-dd HH:mm:ss.fff")).Append(" · 帧 ").Append(frame)
                 .Append(" · ").Append(pairs.Length).Append(" 对几何体 · ").Append(count).Append(" 个去重命中面 · 跳过 ")
                 .Append(skipped).Append(" 个无面对象</p><p>红色表示当前网格相交或接触，含共面。结果仅对应本帧，未计算穿透深度或安全间隙。插值帧按相邻采样位姿推算。</p>");
-            var labels = new[] { "全景 · 所有接触面", "局部 · 第 " + (focus+1) + " 对", "隔离 · 第 " + (focus+1) + " 对命中面" };
+            var labels = new[] { "几何体 · 第 " + (focus+1) + " 对", "局部 · 第 " + (focus+1) + " 对", "隔离 · 第 " + (focus+1) + " 对命中面" };
             for (int i=0;i<images.Length;i++)
             {
                 string image = images[i];

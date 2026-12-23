@@ -212,7 +212,7 @@ namespace TxTools.Agent.Tools
                     max_mm = Enumerable.Range(0, 3).Select(i => points.Max(p => p.Axis(i))),
                     sample = points.Take(5).Select(p => new { name = p.Name, xyz_mm = new[] { p.X, p.Y, p.Z } })
                 });
-                if (mode == "validate") return report.ToString(Formatting.None);
+                if (mode == "validate") return JsonConvert.SerializeObject(report, Formatting.None);
                 var plan = new WeldImportPlan {
                     Document = TxApplication.ActiveDocument, Generation = SceneUndoScope.DocumentGeneration,
                     Conversation = AgentContext.CurrentConvId(), Operation = operation, Mode = mode, Points = points,
@@ -238,7 +238,7 @@ namespace TxTools.Agent.Tools
                     report["expires_utc"] = plan.Expires;
                     Pending = plan;
                 }
-                return report.ToString(Formatting.None);
+                return JsonConvert.SerializeObject(report, Formatting.None);
             }
             catch (Exception ex) { return "Error: " + ex.Message; }
         }

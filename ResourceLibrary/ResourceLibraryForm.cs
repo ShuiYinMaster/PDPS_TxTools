@@ -60,8 +60,8 @@ namespace TxTools.ResourceLibrary
                 Directory.CreateDirectory(Home);
                 if (File.Exists(Config))
                 {
-                    try { _roots = JsonConvert.DeserializeObject<Dictionary<string, string>>(File.ReadAllText(Config)) ?? _roots; }
-                    catch (JsonException) { _configWarning = "库配置无法解析，请在库管理中重新选择目录。"; }
+                    try { _roots = JsonSettingsFile.Read(Config).ToObject<Dictionary<string, string>>() ?? _roots; }
+                    catch (Exception ex) when (ex is JsonException || ex is DecoderFallbackException) { _configWarning = "库配置无法解析，请检查文件并重新打开资源库。" + Config; }
                 }
                 LoadSuppliers();
                 var env = await CoreWebView2Environment.CreateAsync(null, Path.Combine(Home, "WebView2"));
@@ -253,8 +253,12 @@ namespace TxTools.ResourceLibrary
                         {
                             if (_roots.TryGetValue(kind, out var current)) dialog.SelectedPath = current;
                             if (dialog.ShowDialog(this) != DialogResult.OK) return;
-                            _roots[kind] = dialog.SelectedPath;
-                            File.WriteAllText(Config, JsonConvert.SerializeObject(_roots));
+                            var updated = JsonSettingsFile.Update(Config, data =>
+                            {
+                                data.ToObject<Dictionary<string, string>>(); // Validate before publishing.
+                                data[kind] = dialog.SelectedPath;
+                            });
+                            _roots = updated.ToObject<Dictionary<string, string>>();
                         }
                         await Scan(kind);
                         break;

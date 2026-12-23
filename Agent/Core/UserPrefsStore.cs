@@ -13,8 +13,8 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Reflection;
-using System.Text;
 using Newtonsoft.Json;
+using TxTools.Common;
 
 namespace TxTools.Agent.Core
 {
@@ -56,8 +56,7 @@ namespace TxTools.Agent.Core
                 try
                 {
                     if (!File.Exists(path)) continue;
-                    var json = File.ReadAllText(path, Encoding.UTF8);
-                    var p = JsonConvert.DeserializeObject<UserPrefs>(json);
+                    var p = JsonSettingsFile.Read(path).ToObject<UserPrefs>();
                     if (p != null)
                     {
                         if (p.Models == null)
@@ -73,14 +72,12 @@ namespace TxTools.Agent.Core
         public static void Save(UserPrefs prefs)
         {
             if (prefs == null) return;
-            var json = JsonConvert.SerializeObject(prefs, Formatting.Indented);
+            var changes = Newtonsoft.Json.Linq.JObject.FromObject(prefs);
             foreach (var path in CandidatePaths())
             {
                 try
                 {
-                    var dir = Path.GetDirectoryName(path);
-                    if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
-                    File.WriteAllText(path, json, Encoding.UTF8);
+                    JsonSettingsFile.Update(path, data => JsonSettingsFile.Patch(data, changes), Formatting.Indented, bom: true);
                     return;
                 }
                 catch { /* 换下一个候选路径 */ }

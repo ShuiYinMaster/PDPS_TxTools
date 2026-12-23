@@ -3,6 +3,7 @@ using System.Drawing;
 using System.IO;
 using Newtonsoft.Json;
 using Tecnomatix.Engineering;
+using TxTools.Common;
 
 namespace TxTools.LineToSolid
 {
@@ -87,7 +88,7 @@ namespace TxTools.LineToSolid
         internal static RouteOptions Load()
         {
             if (!File.Exists(PathName)) return new RouteOptions();
-            var options = JsonConvert.DeserializeObject<RouteOptions>(File.ReadAllText(PathName))
+            var options = JsonSettingsFile.Read(PathName).ToObject<RouteOptions>()
                 ?? throw new InvalidDataException("线槽、水管设置文件为空。");
             options.Validate();
             return options;
@@ -95,21 +96,8 @@ namespace TxTools.LineToSolid
 
         internal static void Save(RouteOptions options)
         {
-            string path = PathName;
-            string directory = Path.GetDirectoryName(path);
-            Directory.CreateDirectory(directory);
-            string temporary = Path.Combine(directory, Guid.NewGuid().ToString("N") + ".tmp");
-            try
-            {
-                File.WriteAllText(temporary, JsonConvert.SerializeObject(options, Formatting.Indented));
-                if (File.Exists(path)) File.Replace(temporary, path, null);
-                else
-                {
-                    try { File.Move(temporary, path); }
-                    catch (IOException) when (File.Exists(path)) { File.Replace(temporary, path, null); }
-                }
-            }
-            finally { if (File.Exists(temporary)) File.Delete(temporary); }
+            var changes = Newtonsoft.Json.Linq.JObject.FromObject(options);
+            JsonSettingsFile.Update(PathName, data => JsonSettingsFile.Patch(data, changes, "Tray", "Pipes"), Formatting.Indented);
         }
     }
 

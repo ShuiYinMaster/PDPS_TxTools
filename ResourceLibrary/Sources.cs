@@ -7,17 +7,20 @@ using System.Windows.Forms;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using TxTools.ResourceImporter;
+using TxTools.Common;
 
 namespace TxTools.ResourceLibrary
 {
     internal sealed class ModelVersion
     {
         public string Id, Root, ModelKey, Name, Path;
+        [JsonExtensionData] private IDictionary<string, JToken> Extra { get; set; }
     }
 
     internal sealed class SupplierLibrary
     {
         public string Id, Name, Category, Path;
+        [JsonExtensionData] private IDictionary<string, JToken> Extra { get; set; }
         public bool Fst, Csv;
         public List<ModelVersion> Versions = new List<ModelVersion>();
     }
@@ -141,14 +144,7 @@ namespace TxTools.ResourceLibrary
                     profile.Versions.Add(new ModelVersion { Id = focus, Root = profile.Path, Name = name, Path = path, ModelKey = original.ModelKey });
                 }
             }
-            var temp = SuppliersFile + "." + Guid.NewGuid().ToString("N") + ".tmp";
-            try
-            {
-                File.WriteAllText(temp, JsonConvert.SerializeObject(next, Formatting.Indented));
-                if (File.Exists(SuppliersFile)) File.Replace(temp, SuppliersFile, null);
-                else File.Move(temp, SuppliersFile);
-            }
-            finally { if (File.Exists(temp)) File.Delete(temp); }
+            JsonSettingsFile.Write(SuppliersFile, next, Formatting.Indented);
             _suppliers = next;
             await Scan(id);
             if (focus != null && _kind == id && _catalog != null)

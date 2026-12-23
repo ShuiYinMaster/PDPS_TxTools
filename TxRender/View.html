@@ -379,12 +379,16 @@ function basis() {
     const c = Math.cos(yaw), s = Math.sin(yaw), v = Math.cos(pitch), h = Math.sin(pitch);
     return [[c,s,0],[-s*h,c*h,v],[s*v,-c*v,h]];
 }
+function includesMesh(pair,i) {
+    return !pair || (pair.members ? pair.members.has(i) : pair.a===i || pair.b===i);
+}
 function fit() {
     if (!frame || (isolated && !frame.hits.length)) return;
+    const pair=frame.pairs?.[focusIndex];
     const bootstrap=!scene.anchor && scene.meshes.every(m=>m.hidden);
     const min = [Infinity,Infinity,Infinity], max = min.map(x=>-x);
     scene.meshes.forEach((mesh,i) => {
-        if(mesh.hidden && !bootstrap)return;
+        if((mesh.hidden && !bootstrap) || !includesMesh(pair,i))return;
         const m = frame.transforms[i];
         for (let j=mesh.first*9; j<(mesh.first+mesh.count)*9; j+=3) {
             if (isolated && contact[Math.floor(j/9)]!==255) continue;
@@ -412,6 +416,8 @@ function markMotion(){
     },220);
 }
 function moveCamera(){
+    // User input takes over only this preview, without editing the recorded keyframes.
+    if(preview)preview.manual=true;
     markMotion();
     if(!cameraPaint)cameraPaint=requestAnimationFrame(()=>{cameraPaint=0;if(frame)draw();});
 }
@@ -464,7 +470,7 @@ function draw(ids=false, w=canvas.width, h=canvas.height) {
     sendLights(ids);
     scene.meshes.forEach((mesh,i)=>{
         if (mesh.hidden) return;
-        if (pair && pair.a!==i && pair.b!==i) return;
+        if (!includesMesh(pair,i)) return;
         const m = frame.transforms[i];
         const mid=mesh.mid;
         const x=m[9]-center[0]+mid[0]*m[0]+mid[1]*m[3]+mid[2]*m[6];
@@ -661,7 +667,10 @@ function uploadContacts() {
     }
     paintedFaces=faces;
     for(const m of scene.meshes)m.hit=false;
-    for(const p of frame.pairs)scene.meshes[p.a].hit=scene.meshes[p.b].hit=true;
+    for(const p of frame.pairs){
+        if(p.members)for(const i of p.members)scene.meshes[i].hit=true;
+        else scene.meshes[p.a].hit=scene.meshes[p.b].hit=true;
+    }
     if(full || dirty.size>64){
         gl.texSubImage3D(gl.TEXTURE_2D_ARRAY,0,0,0,0,contactWidth,contactHeight,contactLayers,gl.RED,gl.UNSIGNED_BYTE,contact);
     }else for(const row of dirty){
@@ -782,10 +791,9 @@ function captureReport(data) {
             images.push(output.toDataURL('image/png').split(',')[1]);
         };
         canvas.width=1440; canvas.height=900;
-        focusIndex=selected=-1; isolated=false;
+        focusIndex=data.index; selected=-1; isolated=false;
         uploadContacts(); fit(); shot();
-        focusIndex=data.index;
-        uploadContacts(); framePair();
+        framePair();
         if (!bestView()) {
             // An internal contact can be invisible behind both outer surfaces.
             isolated=true;
@@ -845,26 +853,36 @@ $('zoomPair').onclick=()=>send('zoom:'+frame.number+':'+focusIndex);
 $('align').onclick=()=>send('orientation');
 $('finish').onchange=$('exposure').oninput=()=>{ if (frame) draw(); };
 $('report').onclick=()=>{
-    $('notice').textContent='正在生成全景、局部和隔离图…';
+    $('notice').textContent='正在生成几何体对、局部和隔离图…';
     send('export:'+frame.number+':'+Math.max(0,focusIndex));
 };
 
 let drag;
 canvas.oncontextmenu = e=>e.preventDefault();
 canvas.onpointerdown = e=>{
-    if (!frame) return;
+    if (!frame || producing || capturing) return;
     canvas.setPointerCapture(e.pointerId);
     drag = {x:e.clientX,y:e.clientY,yaw,pitch,center,pan:e.button!==0,moved:false};
 };
 canvas.onpointermove = e=>{
-    if (!drag || !frame) return;
+    if (!drag || !frame || producing || capturing) return;
     const dx = e.clientX-drag.x, dy = e.clientY-drag.y;
     if (!drag.moved && Math.hypot(dx,dy)<3) return;
-    drag.moved = true;
+    if (!drag.moved) {
+        // Keyframed and PS cameras may have roll. Begin on the current basis, not stale yaw/pitch.
+        Object.assign(drag,{moved:true,center,yaw,pitch,psBasis});
+    }
     if (drag.pan) {
         const [right,up] = basis();
         center = add(drag.center,scale(sub(scale(up,dy),scale(right,dx)),
             2*radius/(zoom*Math.min(canvas.clientWidth,canvas.clientHeight))));
+    } else if (drag.psBasis) {
+        const [right,up,out]=drag.psBasis;
+        const x=dx*.007,y=dy*.007;
+        const r=add(scale(right,Math.cos(x)),scale(out,Math.sin(x)));
+        const z=sub(scale(out,Math.cos(x)),scale(right,Math.sin(x)));
+        psBasis=[r,sub(scale(up,Math.cos(y)),scale(z,Math.sin(y))),
+            add(scale(z,Math.cos(y)),scale(up,Math.sin(y)))];
     } else {
         psBasis = null;
         yaw = drag.yaw-dx*.007;
@@ -873,12 +891,12 @@ canvas.onpointermove = e=>{
     moveCamera();
 };
 canvas.onpointerup = e=>{
-    if (drag && !drag.pan && !drag.moved) pick(e.clientX,e.clientY);
+    if (drag && !drag.pan && !drag.moved && !playing && !producing && !capturing) pick(e.clientX,e.clientY);
     drag = null;
 };
 canvas.onpointercancel = ()=>drag=null;
 canvas.onwheel = e=>{
-    if (!frame) return;
+    if (!frame || producing || capturing) return;
     e.preventDefault();
     zoom = Math.max(.03, Math.min(10000,zoom*Math.exp(-e.deltaY*.0015)));
     moveCamera();

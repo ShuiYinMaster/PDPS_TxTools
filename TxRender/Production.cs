@@ -108,16 +108,17 @@ namespace TxTools.TxRender
                     }
                     else
                     {
-                        var sites=FindSites(marks,basis,meshes,filter,token);
-                        if(sites.Count==0) throw new InvalidOperationException("缓存区间没有可输出的干涉位置。");
+                        var contacts=FindPartContacts(marks,basis,meshes,filter,bodies,tree,token);
+                        if(contacts.Count==0) throw new InvalidOperationException("缓存区间没有可输出的干涉零部件对。");
                         using var output=new StreamWriter(tmp,false,new UTF8Encoding(false));
-                        var overview=RequestImage(new {kind="overview",total=sites.Count,
-                            points=sites.Select(s=>new[]{s.Point.X,s.Point.Y,s.Point.Z}).ToArray()},token);
-                        WriteOverview(output,sites,marks,overview,filter,bodies,toolErrors);
-                        for(int i=0;i<sites.Count;i++)
+                        var overview=RequestImage(new {kind="overview",total=contacts.Count,
+                            indices=contacts.SelectMany(c=>c.Bodies).Distinct().ToArray(),
+                            points=contacts.Select(s=>new[]{s.Point.X,s.Point.Y,s.Point.Z}).ToArray()},token);
+                        WriteOverview(output,contacts,marks,overview,filter,bodies,toolErrors);
+                        for(int i=0;i<contacts.Count;i++)
                         {
-                            string png=RequestImage(new {kind="detail",index=i+1,total=sites.Count,site=sites[i].Shot()},token);
-                            WriteDetail(output,sites[i],i+1,png,bodies,tree);
+                            string png=RequestImage(new {kind="detail",index=i+1,total=contacts.Count,site=contacts[i].Shot(basis)},token);
+                            WriteDetail(output,contacts[i],i+1,png,bodies);
                         }
                         output.Write("</body></html>");
                     }
