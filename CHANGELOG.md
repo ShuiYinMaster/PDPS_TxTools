@@ -2,6 +2,15 @@
 
 本文件记录 TxTools 主分支的主要功能、兼容性和文档变化。日期以中国标准时间为准。
 
+## 未发行 — 2026-12-24
+
+### Ribbon 图标区分
+
+- “关于与更新”（AboutCmd）启用独立图标：信息“i”徽章加刷新环，不再与“主题调整”共用 ThemeTuner 图标。
+- “三维干涉视窗”（TxRenderCommand）启用独立图标：预览窗口中两个相交立方体与橙色干涉点，不再与“仿真录像”共用 AutoRecorder 图标。
+- “产线游览”（MechArenaTourCommand）启用独立图标：路径节点与旗帜，不再与“机器人竞技场”共用 MechArena 图标。
+- 新增 `Image/About.png`、`Image/TxRender.png`、`Image/MechArenaTour.png` 及对应的 16×16 Small BMP/PNG、SVG 源文件，登记到 `Image/plugin-icons.json`、`tools/generate-plugin-icons.cjs` 与嵌入资源；README 与 Agent 提示中的 TxRender 说明统一为“渲染器 / 多资源三维检视与渲染”。
+
 ## 未发行 — 2026-12-23
 
 ### TxRender 干涉报告与回放

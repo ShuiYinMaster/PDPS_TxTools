@@ -132,10 +132,28 @@
     "large": "image.ThemeTuner.png"
   },
   {
+    "file": "ThemeTuner/AboutForm.cs",
+    "command": "AboutCmd",
+    "small": "image.Small.About.bmp",
+    "large": "image.About.png"
+  },
+  {
     "file": "MechArena/MechArenaCommand.cs",
     "command": "MechArenaStartCommand",
     "small": "image.Small.MechArena.bmp",
     "large": "image.MechArena.png"
+  },
+  {
+    "file": "MechArena/MechArenaCommand.cs",
+    "command": "MechArenaTourCommand",
+    "small": "image.Small.MechArenaTour.bmp",
+    "large": "image.MechArenaTour.png"
+  },
+  {
+    "file": "TxRender/TxRenderCommand.cs",
+    "command": "TxRenderCommand",
+    "small": "image.Small.TxRender.bmp",
+    "large": "image.TxRender.png"
   },
   {
     "file": "SnakeGame/SnakeGameCommand.cs",

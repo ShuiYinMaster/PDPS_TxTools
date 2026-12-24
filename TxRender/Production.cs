@@ -68,7 +68,7 @@ namespace TxTools.TxRender
             string message=null,tmp=null;
             try
             {
-                if (current==null || current.Scope!=scope || Pending || seeking!=null || requested!=null)
+                if (current==null || current.Scope!=scope || Pending || seeking!=null || requested!=null || reread)
                     throw new InvalidOperationException("请等待当前视图更新或报告导出完成。");
                 var options=JObject.Parse(json);
                 bool video=(string)options["kind"]=="video";

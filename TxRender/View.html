@@ -248,19 +248,21 @@ function init() {
         layout(location=0) in vec3 position;
         uniform mat3 camera;
         uniform vec3 projection;
-        out vec3 eye, bary;
+        out vec3 eye, bary, world;
         flat out int face;
         void main() {
             loadBody();
             bary=vec3(gl_VertexID%3==0,gl_VertexID%3==1,gl_VertexID%3==2);
             face = gl_VertexID / 3;
-            eye = camera * (rotation * position + offset);
+            vec3 local = rotation * position + offset;
+            world = local;
+            eye = camera * local;
             gl_Position = vec4(eye * projection, 1.);
         }`);
     shader(gl.FRAGMENT_SHADER, `#version 300 es
         precision highp float;
         precision highp int;
-        in vec3 eye, bary;
+        in vec3 eye, bary, world;
         flat in int face;
         ${renderer.multi?'flat in highp uvec4 meta;':'uniform vec3 albedo; uniform int materialStart, firstFace, body;'}
         uniform int finish;
@@ -269,6 +271,8 @@ function init() {
         uniform bool ids, isolated;
         uniform highp sampler2DArray contacts, materials;
         uniform bool coarse;
+        uniform bool clipGround;
+        uniform vec3 worldCenter;
         uniform vec4 lights[6];
         uniform vec3 worldUp, fixedLight, pointLight;
         uniform vec3 power;
@@ -279,6 +283,8 @@ function init() {
             ${renderer.multi?`
             int body=int(meta.x),firstFace=int(meta.y),materialStart=int(meta.z);
             vec3 albedo=vec3(meta.w&255u,(meta.w>>8)&255u,(meta.w>>16)&255u)/255.;`:''}
+            // The ground plane is an overlay: geometry below Z=0 is hidden while the ground is visible.
+            if (clipGround && world.z + worldCenter.z < 0.) discard;
             ivec2 size = textureSize(contacts,0).xy;
             int row = face / size.x;
             ivec3 cell = ivec3(face % size.x, row % size.y, row / size.y);
@@ -348,7 +354,7 @@ function init() {
     gl.linkProgram(program);
     if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw Error(gl.getProgramInfoLog(program));
     gl.useProgram(program);
-    for (const name of ['camera','projection','rotation','offset','picked','edgeIndex','ids','albedo','isolated','finish','exposure','body','coarse','lights','materialStart','firstFace','worldUp','fixedLight','pointLight','power','lightRadius'])
+    for (const name of ['camera','projection','rotation','offset','picked','edgeIndex','ids','albedo','isolated','finish','exposure','body','coarse','lights','materialStart','firstFace','worldUp','fixedLight','pointLight','power','lightRadius','clipGround','worldCenter'])
         uniforms[name] = gl.getUniformLocation(program,name);
     gl.enable(gl.DEPTH_TEST);
     // ID passes must never average IDs from different triangles at MSAA edges.
@@ -449,6 +455,8 @@ function draw(ids=false, w=canvas.width, h=canvas.height) {
     gl.uniform3f(uniforms.projection,unit/w,unit/h,-1/(8*radius));
     gl.uniform1i(uniforms.ids,ids?1:0);
     gl.uniform1i(uniforms.isolated,isolated?1:0);
+    gl.uniform1i(uniforms.clipGround,$('ground').checked && !isolated && !capturing && out[2]>.02?1:0);
+    gl.uniform3fv(uniforms.worldCenter,center);
     gl.uniform1i(uniforms.picked,selected);
     gl.uniform1i(uniforms.edgeIndex,$('level').value==='edge'?pickedEdge:-1);
     const pair = frame.pairs?.[focusIndex];

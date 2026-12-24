@@ -74,7 +74,8 @@ namespace TxTools.TxRender
             var branches = new Dictionary<string,int>();
             for (; indexed < objects.Count; indexed++)
             {
-                var item = objects[indexed];
+                var pose = objects[indexed];
+                var instance = pose.Instance;
                 var body = Metadata[indexed];
                 var seen = new HashSet<string>();
                 void Include(string id)
@@ -89,7 +90,7 @@ namespace TxTools.TxRender
                 var visited = new HashSet<string>();
                 bool belowRoot = body.id != root.Id;
                 ITxObject resource = null, component = null;
-                ITxObject current = item.Appearance ?? item.Geometry;
+                ITxObject current = pose.Anchor ?? instance?.Appearance ?? instance?.Geometry;
                 while (current != null && current.IsValid() && visited.Add(current.Id))
                 {
                     Include(current.Id);

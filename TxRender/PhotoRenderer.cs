@@ -141,7 +141,12 @@ namespace TxTools.TxRender
             s = default;
             double distance = primary ? 16*settings.Radius : double.PositiveInfinity;
             double floor = settings.Ground && direction.Z < -1e-6 && from.Z > 0 ? -from.Z/direction.Z : double.PositiveInfinity;
-            if (tree.Trace(from,direction,primary ? distance : floor,out var hit))
+            // From above, the ground is a cover layer: rays stop at Z=0 and below-ground geometry is hidden.
+            bool cover = settings.Ground && view.Z > .02;
+            double limit = primary ? (cover ? Math.Min(distance, floor) : distance) : floor;
+            bool hitSurface = tree.Trace(from,direction,limit,out var hit);
+            if (hitSurface && cover && from.Z + hit.Distance*direction.Z < -bias) hitSurface = false;
+            if (hitSurface)
             {
                 uint color = hit.Color;
                 s.Material = color;

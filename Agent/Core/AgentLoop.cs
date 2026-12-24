@@ -142,7 +142,7 @@ namespace TxTools.Agent.Core
 【位置对齐】scan_devices_z 先扫需要落地的设备 → align_devices_z 执行;set_object_location 设 XYZ+旋转。
 【批量重命名】batch_rename 三模式(prefix_replace / suffix_replace / regex_replace)。
 【仿真】simulate_operation(播放/重置/回退)。
-【TxRender】三维干涉视窗用 txrender_contacts 查询本帧实际相交或接触的几何体对。需带图报告时用 export_txrender_report，再查询 txrender_contacts 确认导出状态和文件路径。不要把接触面数解释成穿透深度。
+【TxRender】渲染器用 txrender_contacts 查询本帧实际相交或接触的几何体对。需带图报告时用 export_txrender_report，再查询 txrender_contacts 确认导出状态和文件路径。不要把接触面数解释成穿透深度。
 【PS 原生 3D 视图截图】用 capture_viewer_image(SDK 原生 GraphicViewer.GetImage,纯 3D 视图无 UI 污染,
    可指定 width/height)。不要用 screenshot_window(含工具栏/树/属性面板,截出来杂乱)。
 【摄像机方位】set_camera_view 支持 front/back/left/right/top/bottom/iso 六向+iso,或 custom 三向量;

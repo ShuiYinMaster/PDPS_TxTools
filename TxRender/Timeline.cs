@@ -113,7 +113,7 @@ namespace TxTools.TxRender
         {
             if (!message.StartsWith("timeline:",StringComparison.Ordinal)) return false;
             string action = message.Substring(9);
-            if (current == null || current.Scope != scope || Pending || requested != null)
+            if (current == null || current.Scope != scope || Pending || requested != null || reread)
             {
                 Send(new { type="trackError", text="请等待场景更新或报告导出完成。" });
                 return true;

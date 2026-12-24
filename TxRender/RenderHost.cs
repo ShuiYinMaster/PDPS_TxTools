@@ -20,7 +20,7 @@ namespace TxTools.TxRender
         };
         private bool scaled;
 
-        internal ResourcePicker(Action<PsScene> read)
+        internal ResourcePicker(Action<List<ITxObject>> read)
         {
             SemiModal = false;
             FormUiKit.InitStandardForm(this, "TxRender · 资源输入", design, new Size(410, 350), sizable: true);
@@ -29,7 +29,7 @@ namespace TxTools.TxRender
             layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             var hint = new Label { AutoSize = true, Font = FormUiKit.BaseFont,
-                Text = "在当前 PS 工程中选取资源或复合资源，再点「读取模型」。\n复合资源自动识别机器人、工具和设备，按子资源检查。" };
+                Text = "在当前 PS 工程中选取资源或复合资源，再点「读取模型」。\n场景已有资源时新选取的资源追加到当前输入，已包含的资源不重复加载。\n复合资源自动识别机器人、工具和设备，按子资源检查。" };
             layout.Controls.Add(hint, 0, 0);
             layout.Controls.Add(grid, 0, 1);
             var actions = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true };
@@ -50,8 +50,7 @@ namespace TxTools.TxRender
                     var selected = new List<ITxObject>();
                     for (int i = 0; i < grid.Count; i++)
                         if (grid.GetObject(i) is ITxObject item) selected.Add(item);
-                    var next = new PsScene(selected);
-                    read(next);
+                    read(selected);
                     Close();
                 }
                 catch (Exception ex) { MessageBox.Show(ex.Message, "TxRender"); }
@@ -87,7 +86,7 @@ namespace TxTools.TxRender
 
         internal RenderForm()
         {
-            FormUiKit.InitStandardForm(this, "TxRender  ·  三维干涉视窗", design, new Size(720, 500));
+            FormUiKit.InitStandardForm(this, "TxRender  ·  渲染器", design, new Size(720, 500));
             SemiModal = false;
             Controls.Add(new RenderPanel());
         }
@@ -108,7 +107,7 @@ namespace TxTools.TxRender
         internal const string Id = "TxRenderDockViewer";
         private RenderPanel content;
         public string ViewerName => Id;
-        public string Description => "TxRender 三维干涉视窗";
+        public string Description => "TxRender 渲染器：" + TxRenderCommand.Summary;
         public ITxViewerMenusCollection Menus => null;
         public bool CanAutoHide => true;
         public event TxViewerControl_MenuDisplayRequestedEventHandler MenuDisplayRequested { add { } remove { } }

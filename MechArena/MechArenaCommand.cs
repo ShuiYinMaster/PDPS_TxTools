@@ -35,8 +35,8 @@ namespace TxTools.MechArena
 
     public class MechArenaTourCommand : TxButtonCommand
     {
-        public override string Bitmap => "image.Small.MechArena.bmp";
-        public override string LargeBitmap => "image.MechArena.png";
+        public override string Bitmap => "image.Small.MechArenaTour.bmp";
+        public override string LargeBitmap => "image.MechArenaTour.png";
         public override string Name => "产线游览";
         public override string Category => "TxTools";
 

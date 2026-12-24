@@ -62,7 +62,7 @@ namespace TxTools.TxRender
                 {
                     var panel = Current;
                     if (panel == null || panel.IsDisposed || panel.current == null)
-                        return "Error: 请先打开三维干涉视窗，读取资源并等待首帧。";
+                        return "Error: 请先打开 TxRender 渲染器，读取资源并等待首帧。";
                     panel.scene.CheckDocument();
                     if (panel.current.Scope != panel.scope) return "Error: 正在切换干涉集，请等待重新计算。";
                     int pair = input?["pair"]?.Value<int>() ?? (export ? 1 : 0);

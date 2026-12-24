@@ -500,6 +500,7 @@
     <Compile Include="MechArena\MechArenaCommand.cs" />
     <Compile Include="TxRender\TxRenderCommand.cs" />
     <Compile Include="TxRender\PsScene.cs" />
+    <Compile Include="TxRender\PsScene.JtRead.cs" />
     <Compile Include="TxRender\CollisionSets.cs" />
     <Compile Include="TxRender\SurfaceMesh.cs" />
     <Compile Include="TxRender\ContinuousContacts.cs" />
@@ -1808,7 +1809,10 @@
     <EmbeddedResource Include="image\ResourceLibrary.png" />
     <EmbeddedResource Include="image\ToolsHub.png" />
     <EmbeddedResource Include="image\ThemeTuner.png" />
+    <EmbeddedResource Include="image\About.png" />
+    <EmbeddedResource Include="image\TxRender.png" />
     <EmbeddedResource Include="image\MechArena.png" />
+    <EmbeddedResource Include="image\MechArenaTour.png" />
     <EmbeddedResource Include="image\SnakeGame.png" />
     <EmbeddedResource Include="image\WeldPointMatrix.png" />
     <EmbeddedResource Include="image\WeldPointImporter.png" />

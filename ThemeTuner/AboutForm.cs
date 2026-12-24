@@ -11,8 +11,8 @@ namespace TxTools.ThemeTuner
 {
     public sealed class AboutCmd : Tecnomatix.Engineering.TxButtonCommand
     {
-        public override string Bitmap => "image.Small.ThemeTuner.bmp";
-        public override string LargeBitmap => "image.ThemeTuner.png";
+        public override string Bitmap => "image.Small.About.bmp";
+        public override string LargeBitmap => "image.About.png";
         public override string Name => "关于与更新";
         public override string Category => "TxTools";
         public override string Tooltip => "查看帮助文档、检查更新与清理缓存";

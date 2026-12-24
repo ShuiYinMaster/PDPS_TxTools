@@ -16,14 +16,15 @@ using TxTools.Common;
 
 namespace TxTools.TxRender
 {
-    /// <summary>Opens the live mesh inspection view for the active PS study.</summary>
+    /// <summary>Opens the live mesh inspection and rendering view for the active PS study.</summary>
     public sealed class TxRenderCommand : TxButtonCommand
     {
-        public override string Name => "三维干涉视窗";
+        internal const string Summary = "多资源三维检视与渲染：载入 PS 资源与复合资源，按机器人、工具和设备分组实时检查三角面干涉、接触与间隙；同步 PS 关节运动与仿真时间轴，支持连续检查、首次干涉定位、逐对复核和接触报告；提供结构树显隐、原生与自定义干涉集、三角面与边线拾取反选、免检实体过滤；支持逐面材质、布光、地面遮挡、阴影、环境遮蔽、抗锯齿和光线追踪照片；可录制镜头动画并导出 MP4，提供试焊特效、焊点联动和 TCP 可达点云。";
+        public override string Name => "渲染器";
         public override string Category => "TxTools";
-        public override string Bitmap => "image.Small.AutoRecorder.bmp";
-        public override string LargeBitmap => "image.AutoRecorder.png";
-        public override string Tooltip => "浏览资源或复合资源，实时查看各输入项之间的干涉";
+        public override string Bitmap => "image.Small.TxRender.bmp";
+        public override string LargeBitmap => "image.TxRender.png";
+        public override string Tooltip => Summary;
         private static RenderForm window;
 
         public override void Execute(object cmdParams)
@@ -71,6 +72,7 @@ namespace TxTools.TxRender
             }
         }
         private PsScene scene, requested;
+        private bool reread;
         private ResourcePicker picker;
         private CancellationTokenSource lifetime;
         private Matrix3D[] displayed;
@@ -159,7 +161,7 @@ namespace TxTools.TxRender
                             Send(new { type = "reset", revision, text = "请使用「资源输入」选取模型，或从「干涉集」载入 PS 原生干涉集。" });
                             ReadNativeSets();
                         }
-                        picker = new ResourcePicker(RequestScene);
+                        picker = new ResourcePicker(RequestResourceInput);
                         picker.Show();
                     }
                 }
@@ -188,6 +190,24 @@ namespace TxTools.TxRender
             if (Pending || production!=null) throw new InvalidOperationException("请等待当前输出完成后再读取模型。");
             if (SceneUndoScope.HasActiveTransaction) throw new InvalidOperationException("请等待当前场景事务结束后再读取模型。");
             requested = next;
+            reread = false;
+            if (busy) lifetime?.Cancel();
+            else BeginInvoke(new Action(RefreshScene));
+        }
+
+        // Resource input appends to an existing scene; only the new resources are decoded.
+        private void RequestResourceInput(List<ITxObject> selected)
+        {
+            if (IsDisposed || Disposing) return;
+            if (selected == null || selected.Count == 0)
+                throw new InvalidOperationException("请在当前 PS 工程中选取至少一个资源或复合资源。");
+            if (scene == null) { RequestScene(new PsScene(selected)); return; }
+            if (Pending || production != null) throw new InvalidOperationException("请等待当前输出完成后再读取模型。");
+            if (SceneUndoScope.HasActiveTransaction) throw new InvalidOperationException("请等待当前场景事务结束后再读取模型。");
+            if (requested != null) throw new InvalidOperationException("请等待当前模型读取完成。");
+            scene.CheckDocument();
+            scene.AppendInputs(selected);
+            reread = true;
             if (busy) lifetime?.Cancel();
             else BeginInvoke(new Action(RefreshScene));
         }
@@ -202,56 +222,33 @@ namespace TxTools.TxRender
                 {
                     var nextScene = requested;
                     requested = null;
+                    reread = false;
                     Stop();
                     lifetime = new CancellationTokenSource();
                     paused = false;
                     Send(new { type = "reset", text = "正在展开资源并读取详细几何与材质…" });
                     scene = nextScene;
-                    var buildToken = lifetime.Token;
-                    scene.ReadSelection(buildToken);
-                    var meshes = scene.Meshes.ToArray();
-                    var saved=scene.NativeId==null ? ModelSettings() : null;
-                    if (saved?["hidden"] is Newtonsoft.Json.Linq.JArray hidden)
-                        scope=new SurfaceMesh.ContactScope(scope,hidden.ToObject<int[]>(),meshes.Length);
-                    Send(new { type = "scene", revision, generation = SceneUndoScope.DocumentGeneration,
-                        names = scene.Names, meshes = scene.Metadata, tree = scene.Tree,
-                        robots=scene.Robots.Select(r=>new { id=r.Id,name=r.Name }), toolErrors=scene.ToolReadErrors,
-                        saved,
-                        count = scene.FaceCount, skipped = scene.Skipped, materialCount = scene.MaterialCount });
-                    ReadNativeSets(scene.NativeId);
-                    await Task.Run(() =>
-                    {
-                        Parallel.ForEach(meshes,new ParallelOptions {
-                            CancellationToken = buildToken, MaxDegreeOfParallelism = Math.Max(1,Math.Min(4,Environment.ProcessorCount-1))
-                        },mesh => mesh.Build(buildToken));
-                    }, buildToken);
-                    buildToken.ThrowIfCancellationRequested();
-                    long materialOffset = 0;
-                    foreach (var colors in scene.Materials)
-                    {
-                        for (int start = 0; start < colors.Length; start += 65536)
-                        {
-                            var bytes = new byte[Math.Min(65536, colors.Length - start) * sizeof(uint)];
-                            Buffer.BlockCopy(colors, start * sizeof(uint), bytes, 0, bytes.Length);
-                            Send(new { type = "materials", offset = materialOffset, bytes = Convert.ToBase64String(bytes) });
-                            materialOffset += bytes.Length;
-                            await Task.Yield();
-                            buildToken.ThrowIfCancellationRequested();
-                            scene.CheckDocument();
-                        }
-                    }
-                    scene.Materials.Clear();
-                    long offset = 0;
-                    foreach (var chunk in Chunks(meshes))
-                    {
-                        scene.CheckDocument();
-                        Send(new { type = "vertices", offset, bytes = Convert.ToBase64String(chunk) });
-                        offset += chunk.Length;
-                        await Task.Yield();
-                        buildToken.ThrowIfCancellationRequested();
-                    }
-                    AttachWeldEvents();
-                    timer.Start();
+                    await LoadSceneAsync(false, null);
+                }
+                else if (reread && scene != null)
+                {
+                    reread = false;
+                    timer.Stop();
+                    StopEffects();
+                    ClearInspection();
+                    ResetTrack();
+                    var hidden = scope.Key == "all" ? scope.HiddenIndices() : null;
+                    scope = SurfaceMesh.ContactScope.Default;
+                    revision++;
+                    paused = false;
+                    displayed = null;
+                    ClearWeldCycles();
+                    breakPath = true;
+                    lifetime?.Cancel();
+                    lifetime?.Dispose();
+                    lifetime = new CancellationTokenSource();
+                    Send(new { type = "reset", revision, text = "正在追加读取详细几何与材质…" });
+                    await LoadSceneAsync(true, hidden);
                 }
                 if (scene == null) return;
                 scene.CheckDocument();
@@ -322,9 +319,78 @@ namespace TxTools.TxRender
             {
                 busy = false;
                 contactJob = null;
-                if ((requested != null || (seeking != null && Visible)) && !IsDisposed && !Disposing)
+                if ((requested != null || reread || (seeking != null && Visible)) && !IsDisposed && !Disposing)
                     BeginInvoke(new Action(RefreshScene));
             }
+        }
+
+        private async System.Threading.Tasks.Task LoadSceneAsync(bool append, int[] preservedHidden)
+        {
+            var buildToken = lifetime.Token;
+            int added = scene.ReadSelection(buildToken);
+            var meshes = scene.Meshes.ToArray();
+            Newtonsoft.Json.Linq.JToken saved;
+            if (append)
+            {
+                if (preservedHidden != null && preservedHidden.Length != 0)
+                {
+                    scope = new SurfaceMesh.ContactScope(scope, preservedHidden, meshes.Length);
+                    var node = new Newtonsoft.Json.Linq.JObject();
+                    node["hidden"] = new Newtonsoft.Json.Linq.JArray(preservedHidden);
+                    saved = node;
+                }
+                else saved = null;
+                if (added == 0) Send(new { type = "notice", text = "所选资源已在当前场景中或未提供三角面。" });
+            }
+            else
+            {
+                saved = scene.NativeId == null ? ModelSettings() : null;
+                if (saved?["hidden"] is Newtonsoft.Json.Linq.JArray hidden)
+                    scope = new SurfaceMesh.ContactScope(scope, hidden.ToObject<int[]>(), meshes.Length);
+            }
+            Send(new
+            {
+                type = "scene", revision, generation = SceneUndoScope.DocumentGeneration,
+                names = scene.Names, meshes = scene.Metadata, tree = scene.Tree,
+                robots = scene.Robots.Select(r => new { id = r.Id, name = r.Name }), toolErrors = scene.ToolReadErrors,
+                saved,
+                count = scene.FaceCount, skipped = scene.Skipped, materialCount = scene.MaterialCount
+            });
+            ReadNativeSets(scene.NativeId);
+            await Task.Run(() =>
+            {
+                Parallel.ForEach(meshes, new ParallelOptions
+                {
+                    CancellationToken = buildToken, MaxDegreeOfParallelism = Math.Max(1, Math.Min(4, Environment.ProcessorCount - 1))
+                }, mesh => mesh.Build(buildToken));
+            }, buildToken);
+            buildToken.ThrowIfCancellationRequested();
+            // Keep the whole material palette across appended reads; the JS scene buffer is rebuilt.
+            long materialOffset = 0;
+            foreach (var colors in scene.Materials)
+            {
+                for (int start = 0; start < colors.Length; start += 65536)
+                {
+                    var bytes = new byte[Math.Min(65536, colors.Length - start) * sizeof(uint)];
+                    Buffer.BlockCopy(colors, start * sizeof(uint), bytes, 0, bytes.Length);
+                    Send(new { type = "materials", offset = materialOffset, bytes = Convert.ToBase64String(bytes) });
+                    materialOffset += bytes.Length;
+                    await Task.Yield();
+                    buildToken.ThrowIfCancellationRequested();
+                    scene.CheckDocument();
+                }
+            }
+            long offset = 0;
+            foreach (var chunk in Chunks(meshes))
+            {
+                scene.CheckDocument();
+                Send(new { type = "vertices", offset, bytes = Convert.ToBase64String(chunk) });
+                offset += chunk.Length;
+                await Task.Yield();
+                buildToken.ThrowIfCancellationRequested();
+            }
+            AttachWeldEvents();
+            timer.Start();
         }
 
         private static IEnumerable<byte[]> Chunks(SurfaceMesh[] meshes)
@@ -382,6 +448,7 @@ namespace TxTools.TxRender
             var previous = scene;
             scene = null;
             displayed = null;
+            reread = false;
             revision++;
             previous?.Dispose();
         }
