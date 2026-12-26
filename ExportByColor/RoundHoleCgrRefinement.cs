@@ -255,6 +255,7 @@ namespace TxTools.ExportByColor
             var remaining=holes.Where(h=>h.PairedRims&&h.WallTriangles!=null&&h.RimPointsA!=null&&h.RimPointsB!=null&&h.Depth>.02&&!accepted.Contains(h.Center)).ToList();
             if(remaining.Count==0)return;
             var origins=new Dictionary<int[],int>();for(int fi=0;fi<faces.Count;fi++)if(!origins.ContainsKey(faces[fi].Idx))origins.Add(faces[fi].Idx,fi);int recovered=0;
+            var shapeFailures=new Dictionary<int,string>();
             foreach(var h in remaining)
             {
                 if(h.WallTriangles.All(fi=>(faces[fi].Opacity??255)==0))continue;
@@ -267,14 +268,31 @@ namespace TxTools.ExportByColor
                 // All proven wall facets must still be present; a subset is
                 // insufficient evidence to claim a reconstructed cylinder.
                 if(seen.Count!=walls.Count)continue;
+                // A shape-wide failure (broken source-region topology, budget) is
+                // identical for every remaining hole of that Shape; rebuilding the
+                // whole region per hole repeated the same rejected work.
+                string cachedFailure;
+                if(shapeFailures.TryGetValue(h.Surface,out cachedFailure))
+                {
+                    result.Diagnostics.Add("shape="+h.Surface+" radius="+h.Radius+" source-wall-fallback=retained reason="+cachedFailure);
+                    continue;
+                }
                 int surface=checked(result.Faces.Max(f=>f.Surface)+1);var old=new Dictionary<int,int>();
                 foreach(int fi in current){var f=result.Faces[fi];old.Add(fi,f.Surface);int original;if(!result.SourceFaceIndices.ContainsKey(f.Idx)&&origins.TryGetValue(f.Idx,out original))result.SourceFaceIndices[f.Idx]=original;f.Surface=surface;result.Faces[fi]=f;}
                 var cylinder=new Cylinder{Surface=surface,SourceSurface=h.Surface,Center=h.Center,Axis=h.Axis,RimA=h.RimA,RimB=h.RimB,Radius=h.Radius,Depth=h.Depth,ExternalCylinder=h.ExternalCylinder,TrimmedRimA=h.TrimmedRimA,TrimmedRimB=h.TrimmedRimB,PreservedWallTessellation=true};
                 result.Cylinders.Add(surface,cylinder);string failure;
-                if(RefineSourceShape(result,vertices,faces,h.Surface,new List<Cylinder>{cylinder},out failure)){recovered++;if(log!=null)log("[CGR source wall recovered] shape="+h.Surface+" radius="+h.Radius+"; source topology and per-face RGBA retained");}
-                else{result.Cylinders.Remove(surface);foreach(var pair in old){var f=result.Faces[pair.Key];f.Surface=pair.Value;result.Faces[pair.Key]=f;}result.Diagnostics.Add("shape="+h.Surface+" radius="+h.Radius+" source-wall-fallback=retained reason="+failure);}
+                bool refined = RefineSourceShape(result,vertices,faces,h.Surface,new List<Cylinder>{cylinder},out failure);
+                if(refined){recovered++;if(log!=null)log("[CGR source wall recovered] shape="+h.Surface+" radius="+h.Radius+"; source topology and per-face RGBA retained");}
+                else{result.Cylinders.Remove(surface);foreach(var pair in old){var f=result.Faces[pair.Key];f.Surface=pair.Value;result.Faces[pair.Key]=f;}result.Diagnostics.Add("shape="+h.Surface+" radius="+h.Radius+" source-wall-fallback=retained reason="+failure);if(ShapeWideRefinementFailure(failure))shapeFailures[h.Surface]=failure;}
             }
             if(log!=null)log("[CGR source wall fallback] recovered="+recovered+"; failed candidates keep original geometry; no partial native group");
+        }
+        // Failures decided from the source Shape region before any candidate cylinder
+        // constraint is consulted: repeating them for other holes of the Shape cannot
+        // produce a different result.
+        static bool ShapeWideRefinementFailure(string failure)
+        {
+            return failure=="source-region"||failure=="source-region-budget"||failure=="source-degenerate"||failure=="source-nonmanifold pass=0";
         }
     }
 }

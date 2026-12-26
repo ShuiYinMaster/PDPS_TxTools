@@ -32,7 +32,7 @@ namespace TxTools.ExportByColor
         private CheckBox _reconstructCylinders;
         private CheckBox _omitPsParents;
         private CheckBox _mergeMeshes;
-        private CheckBox _stpFacetedFallback;
+        private ExportMode _stpCaps;
         private RichTextBox _rtbLog;
         private Button _btnRun;
         private Button _btnEndModeling;
@@ -286,27 +286,22 @@ namespace TxTools.ExportByColor
             meshOptions.Controls.Add(_mergeMeshes);
             var stpTab = new TabPage("STP 实体");
             var stpOptions = BuildOptionPanel(stpTab);
+            AddExclusiveOptions(stpOptions, "KeepInferredCaps", new[]
+            {
+                new ExportMode("1", "自动补面，检查孔底偏差（推荐）", "STP"),
+                new ExportMode("force", "实体优先，允许推断无依据的孔底", "STP"),
+                new ExportMode("0", "保留开口，关闭推断补面", "STP")
+            }, mode => _stpCaps = mode);
             stpOptions.Controls.Add(new Label
             {
-                Text = "将当前资源或全部可见资源的 PS 三角网格重建为封闭实体，写出一个装配 STP（毫米，AP214）。\n" +
-                       "平面和可识别圆柱优先重建为解析或混合实体；每个分件都通过实体、体积和采样偏差回读后才写出最终文件。",
+                Text = "将所选资源或全部可见资源写入一个 STP 文件（毫米，AP214）。\n" +
+                       "优先重建封闭实体，支持平面、圆柱和倒角圆锥。",
                 AutoSize = true, MaximumSize = new Size(285, 0), Font = FormUiKit.BaseFont,
                 Margin = new Padding(3, 4, 3, 8)
             });
-            _stpFacetedFallback = new CheckBox
-            {
-                Text = "解析重建失败时回退为折面实体",
-                AutoSize = true,
-                Checked = ReadPreference("StpFacetedFallback") != "0",
-                AccessibleDescription = "TrueForm 重建或验证失败后，用 Verbatim 折面实体重试；输入无效、开放壳或非流形时不回退",
-                Margin = new Padding(3, 4, 3, 2)
-            };
-            _stpFacetedFallback.CheckedChanged += (s, e) =>
-                WritePreference("StpFacetedFallback", _stpFacetedFallback.Checked ? "1" : "0");
-            stpOptions.Controls.Add(_stpFacetedFallback);
             stpOptions.Controls.Add(new Label
             {
-                Text = "采样偏差门槛 0.02 mm；任一资源或分件未通过检查时，不生成最终 STP，详细报告保留在本次导出目录。",
+                Text = "自动模式在孔底缺少网格支撑时保留开放壳，不计入实体体积。实体优先模式可能改变孔深，请核对原图。",
                 AutoSize = true, MaximumSize = new Size(285, 0), Font = FormUiKit.BaseFont,
                 Margin = new Padding(3, 8, 3, 4)
             });
@@ -669,7 +664,7 @@ namespace TxTools.ExportByColor
             if (reconstructCylinders && route.Backend != cgrBackend)
                 Log("[CGR] 内外圆柱重建已启用，使用支持圆柱面和圆边的线面编码。");
             if (stp)
-                Log("[STP] 毫米、AP214；" + (_stpFacetedFallback.Checked ? "允许解析失败后回退折面实体。" : "仅尝试解析重建。"));
+                Log("[STP] 毫米、AP214；线面几何直出（平面/圆柱/倒角圆锥），本地拓扑自检通过后写出。");
             Action<bool, string> complete = (ok, msg) =>
             {
                 try
@@ -693,8 +688,8 @@ namespace TxTools.ExportByColor
             {
                 if (stp)
                 {
-                    _svc.RunMeshToStepAsync(picked, output, allVisible, _stpFacetedFallback.Checked, originLocation,
-                        Log, SetProgress, complete, cancellation.Token);
+                    _svc.RunStpExportAsync(picked, output, allVisible, originLocation,
+                        Log, SetProgress, complete, cancellation.Token, _stpCaps.Id != "0", _stpCaps.Id == "force");
                 }
                 else if (staticNonRobots)
                 {

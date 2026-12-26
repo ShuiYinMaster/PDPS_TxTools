@@ -23,6 +23,97 @@ namespace TxTools.ExportByColor
             public int Candidates, Cylinders, InnerCylinders, OuterCylinders;
         }
 
+        // Preprocessed line-face geometry without CGR/CFV3 encoding. The native STEP
+        // encoder consumes this state directly so the STP route shares the same weld,
+        // cylinder reconstruction and winding as the line-face 3DXML route.
+        internal sealed class PreparedLineFace
+        {
+            internal List<float[]> Vertices;
+            internal List<CgrWriter.Face> Faces;
+            internal Dictionary<int, RoundHoleCgrMesh.Cylinder> Cylinders;
+            internal Result Stats;
+            internal List<string> Diagnostics;
+        }
+
+        internal static PreparedLineFace PrepareLineFace(List<ColorGroup> groups, bool reconstructCylinders,
+            Action<string> log, CancellationToken cancellation, int maxParallelism = 0)
+        {
+            cancellation.ThrowIfCancellationRequested();
+            if (groups == null) throw new ArgumentNullException("groups");
+            var vertices = new List<float[]>();
+            var faces = new List<CgrWriter.Face>();
+            var surfaces = new Dictionary<int, int>();
+            var maps = new Dictionary<int, Dictionary<Tuple<float, float, float>, int>>();
+            int nextSurface = 0;
+            foreach (var group in groups)
+            {
+                if (group == null) throw new ArgumentException("Null triangle group", "groups");
+                int surface;
+                bool joinSurface = group.Surface > 0;
+                if (!joinSurface || !surfaces.TryGetValue(group.Surface, out surface))
+                {
+                    surface = checked(++nextSurface);
+                    if (joinSurface) surfaces.Add(group.Surface, surface);
+                }
+                Dictionary<Tuple<float, float, float>, int> map;
+                if (!maps.TryGetValue(surface, out map)) maps.Add(surface, map = new Dictionary<Tuple<float, float, float>, int>());
+                foreach (var triangle in group.Tris)
+                {
+                    if ((faces.Count & 1023) == 0) cancellation.ThrowIfCancellationRequested();
+                    if (triangle == null || triangle.Length != 9) throw new ArgumentException("三角形数据必须为 9 个坐标值");
+                    var ids = new int[3];
+                    for (int k = 0; k < 3; k++)
+                    {
+                        var key = Tuple.Create(triangle[3 * k], triangle[3 * k + 1], triangle[3 * k + 2]);
+                        int id;
+                        if (!map.TryGetValue(key, out id))
+                        {
+                            id = vertices.Count; map.Add(key, id);
+                            vertices.Add(new[] { key.Item1, key.Item2, key.Item3 });
+                        }
+                        ids[k] = id;
+                    }
+                    faces.Add(new CgrWriter.Face { Idx = ids, R = group.R, G = group.G, B = group.B, Opacity = group.Opacity, Surface = surface });
+                }
+            }
+            if (faces.Count == 0) throw new InvalidOperationException("设备无有效三角面");
+            maps.Clear(); surfaces.Clear();
+            var result = new Result();
+            var cylinders = new Dictionary<int, RoundHoleCgrMesh.Cylinder>();
+            List<string> diagnostics = new List<string>();
+            if (reconstructCylinders)
+            {
+                CgrWriter.PreparePsReconstructionMesh(ref vertices, ref faces, log, true, cancellation);
+                var candidates = RoundHoleReconstruction.Find(vertices, faces, new RoundHoleReconstruction.Options
+                {
+                    IncludeExternalCylinders = true, IncludeTransitionRims = true,
+                    IncludeOpenCylinderEnds = true, IncludeTrimmedCylinderEnds = true,
+                    MaxDegreeOfParallelism = maxParallelism
+                }, log, cancellation);
+                result.Candidates = candidates.Count;
+                var replacement = candidates.Count == 0
+                    ? new RoundHoleCgrMesh.Result { Vertices = vertices, Faces = faces }
+                    : RoundHoleCgrMesh.Replace(vertices, faces, candidates, log, cancellation: cancellation);
+                cylinders = replacement.Cylinders;
+                vertices = replacement.Vertices;
+                faces = replacement.Faces;
+                diagnostics = replacement.Diagnostics;
+                result.Cylinders = cylinders.Count;
+                foreach (var cylinder in cylinders.Values)
+                    if (cylinder.ExternalCylinder) result.OuterCylinders++; else result.InnerCylinders++;
+                CgrWriter.PreparePsCgrOutput(ref vertices, ref faces, log, cancellation,
+                    orientOpenShells: true, cylinders: cylinders);
+            }
+            else
+            {
+                CgrWriter.PreparePsCgrOutput(ref vertices, ref faces, log, cancellation, orientOpenShells: true);
+            }
+            return new PreparedLineFace
+            {
+                Vertices = vertices, Faces = faces, Cylinders = cylinders, Stats = result, Diagnostics = diagnostics
+            };
+        }
+
         public static Result BuildFile(List<ColorGroup> groups, string output, CgrBackend backend,
             bool reconstructCylinders, Action<string> log = null, CancellationToken cancellation = default)
         {

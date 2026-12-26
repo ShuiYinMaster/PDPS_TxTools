@@ -613,7 +613,11 @@
       <SubType>Form</SubType>
     </Compile>
     <Compile Include="ExportByColor\ExportByColorService.cs" />
-    <Compile Include="ExportByColor\MeshStepExport.cs" />
+    <Compile Include="ExportByColor\StpExport.cs" />
+    <Compile Include="ExportByColor\StepLineFaceEncoder.cs" />
+    <Compile Include="ExportByColor\StepShellRecovery.cs" />
+    <Compile Include="ExportByColor\StepArcSurfaces.cs" />
+    <Compile Include="ExportByColor\StepLineFaceExport.cs" />
     <Compile Include="ExportByColor\SceneJtExport.cs" />
     <Compile Include="ExportByColor\SceneCgrPipeline.cs" />
     <Compile Include="ExportByColor\AppearanceGeometrySource.cs" />
@@ -1880,5 +1884,5 @@
   </ItemGroup>
   <Import Project="FootingPlanExport\FootingPlanExport.Build.targets" />
   <Import Project="CatiaPartTree\CatiaPartTree.Build.targets" />
-  <Import Project="ExportByColor\MeshToStep.Build.targets" />
+  <!-- MeshToStep runtime was removed: STP export now uses the native line-face encoder. -->
 </Project>
