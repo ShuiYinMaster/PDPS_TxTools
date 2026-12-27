@@ -2,6 +2,52 @@
 
 本文件记录 TxTools 主分支的主要功能、兼容性和文档变化。日期以中国标准时间为准。
 
+## 未发行 — 2026-12-27
+
+### Process Designer 直接导入
+
+- 新增 Agent 工具 `preview_pd_import`、`apply_pd_import`、`pd_import_result`：预检当前 eMServer 工程和目标库，来源校验后返回 10 分钟有效的一次性 `plan_id`；授权后直接提交零件、资源或焊点并自动核对，无需打开窗口。仅 `complete=true` 视为已核实，结果不明时用同一 `plan_id` 重新查询，不重复提交。
+- `pd_part` 接受一个 CATProduct、3DXML 或 STEP 装配；`pd_resource` 接受批量 JT、STEP、3DXML、CGR、CATPart 或 CATProduct 模型；`pd_weld` 接受 `points` 或当前对话点表 `file_id`，每批 1–2000 个世界坐标毫米焊点且批内名称唯一。支持 `name` 与 `skip_hidden`（默认跳过隐藏几何）；几何转换失败或实例缺少几何时在提交前停止。
+- 导入核对抽成 `DesignerImportSession`，供导入窗口和 Agent 共用：按外部 ID 检查库直属对象、工程根节点的复合对象、结构节点及实例原型关联，并记录是否已尝试提交。`open_txtools_plugin` 的 `pd_resource` 支持 `files` 直接带模型打开。
+
+### TxAgent 工具与宿主区分
+
+- 系统提示与插件目录区分 Process Simulate / Process Designer 宿主：`list_txtools_plugins` 返回 `host`，并登记 `pd_part`、`pd_resource`、`pd_weld`；焊点导入工具注明仅用于 PS，CATIA 零件树工具注明只建空层级，不导入几何或提交 PD 零件库。
+- `import_component` 改用资源导入的库路径插入与引用校验：已有 COJT 直接插入当前离线工程物理根树，库内模型原位引用、库外模型先复制到系统库且不覆盖同名目标；不再复制到 ASCII 临时目录再迁回库，也不再要求 `prototype_from`，新增 `library_dir`、`probe` 参数并拒绝未知参数。
+- 工具组开关 `set_tool_groups` 校验组名及 enable/disable 冲突并持久化，Harness 每轮重建工具列表；`list_tool_groups` 列出各组实际工具名。
+- PD 导入工具接入工具适配器：几何准备在后台线程，提交与核对切回 UI 线程；`apply_pd_import` 未完成时按部分完成计入适配器结果。
+
+### 围栏交互绘制与门型
+
+- 绘制路径时鼠标旁显示当前段长度与相对世界 X 轴角度，指定方向后输入毫米并按 `Enter` 落点；`Alt` 临时沿世界 X/Y 正交绘制，锁定正交后可用 `Tab` 切换轴，`Shift` 暂停吸附，`Backspace` 先退格再撤销上一步，`Esc` 先取消长度输入再断开路径；三个节点起靠近起点提示闭合。
+- 绘制支持撤销/重做与 `Ctrl+Z`/`Ctrl+Y`，最近 100 步保存在当前草稿，闭合后首次撤销仅打开路径；鼠标静止时也刷新预览。`PickFocus` 原生宿主窗口快捷键回调用于绘制期间的 `Tab`、`Enter`、`Backspace` 等按键。
+- 编辑部件新增类别过滤（全部/网片/立柱/门）、框选（默认忽略同框立柱并按所属网片或门去重，`Shift` 追加、`Ctrl` 切换）、视口与列表互相定位及右键菜单；移动时距同资源立柱或围栏延长线不足 15 mm 自动吸附（`Shift` 暂停，精确输入位移不吸附）。
+- 支持按住 `Ctrl` 拖动复制、`Ctrl+D` 重复复制；多选网片或门后可在「高度与外观」中统一设置高度、离地间隙与颜色。
+- 门型扩展为单开门、双开门（两端平开）、双向移门、单向移门（左开/右开）、三开门与四扇折叠门；可更换门型、设置开门角度（平开 1°–180°，三开/折叠 1°–90°）、拖动门扇设置移门行程，视口显示开门轨迹与方向箭头。
+- 门边只有端柱时沿围栏移动门会自动补柱补片，移回最小距离内收回；横移接缝、门端补片与补网片按标称网片宽度、立柱宽度和两侧间隙等分净宽。
+- 新增门扇干涉检测（默认开启）：按估算行程每 25 mm 以内取样查询 PS 碰撞，标出障碍物包围盒并估算本次可达开度，随后尝试恢复原位；不检查门内部各零件之间的干涉。
+- 新增离线反射测试 `tools/Test-FenceGeometry.ps1`、`tools/Test-FenceSelection.ps1`，覆盖门型/补片规划与框选过滤逻辑。
+
+### 插枪 3DXML 导出
+
+- 导出插枪页新增「导出3DXML」按钮：要求勾选“各操作使用自身坐标”，为每个勾选操作单独输出 3DXML（`操作名_yyyyMMdd_HHmmss_序号.3dxml`），不覆盖已有文件；忽略自定义模型与单独 TCP 坐标轴，未绑定参考坐标的操作使用世界坐标系，单个操作失败不中断其余操作并汇总报告。
+- 同一 PS 工具跨操作只生成一次 CGR（按工具自身坐标逆矩阵）；`ExportByColorService.GenerateCgrForObject` 增加可传入 `toolInverse` 的内部重载，`ThreeDXmlWriter.Complete(bool overwrite)` 支持不覆盖写出；`PsReader.ReadGun` 增加返回工具对象的重载，`CatiaBridge.ComputePlaced`、`ApplyTcpOverride` 供 3DXML 导出复用。
+
+### 文档与工程
+
+- 新增 CATIA CGM / B-Rep 逆向记录 `docs/catia-cgm-recon-M0.md`、`docs/catia-cgm-recon.md`；同步更新 `AutoFance/README.md`、`ProcessDesigner/README.md` 及 `docs/undo-safety.md`（F09 改为从正式库路径插入）。
+- `TxTools.csproj` 登记新增的 `DesignerImportTools.cs`、`DesignerImportSession.cs`、围栏分部文件与 `CacheCleanupDialog.cs`。
+
+### 缓存清理
+
+- 点击「清理缓存」不再按 24 小时或固定白名单预先过滤，而是先扫描并弹窗列出全部项目（类别、项目、大小、修改时间、使用状态），由用户勾选后执行清理：覆盖 `%TEMP%\TxTools-*` 转换暂存、`%TEMP%\TxToolsCache`、`%TEMP%\TxTools`（`TxToolsTemp`）下各插件目录子项（按 PID 分目录的配置逐进程列出）、`TxAgentDesktopPet`、各插件 WebView2 配置，以及 `RestorePoints`、`Logs`、`CodeBackups` 与 CGR 输出目录（名称注明可能被 CATIA 引用）。设置文件不列入。
+- 选择框支持列排序、全选/全不选与已选统计，确认后逐项删除；删除前递归校验重解析点，被占用或无权限的项目跳过并列出原因，不中断其余项目。
+
+### 关于与更新赞助二维码
+
+- 「关于与更新」右上角空白处新增赞助区：内嵌微信收款码（截取二维码卡片并缩放为 313×340 的 128 色 PNG，Base64 写入 `AboutForm.cs`），牌面左侧配“微信扫码赞助 / 感谢支持 TxTools”文案。
+- 移除窗口底部禁用状态的“赞助（待开放）”按钮；标题、链接与检查更新仍位于左侧，开源鸣谢表格与底部按钮位置不变。
+
 ## 未发行 — 2026-12-26
 
 ### STP 实体导出

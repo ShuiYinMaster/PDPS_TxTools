@@ -2,7 +2,7 @@
 // 组合工具:
 //   1) 从当前打开的 CATIA V5 活动 Product 文档读整棵 Product 树
 //   2) 递归在 PS Parts 树 (默认 PhysicalRoot 下) 创建对应的 CompoundPart 空集合层级
-//      TypeName = CATIA PartNumber, 便于后续按 PartNumber 匹配零件
+//      保留标准 CompoundPart 类型，仅用 PartNumber 作为备用名称和日志标识
 //
 // 变更工具, 需审批。审批时前端 modal 显示 CATIA 侧总节点数, 用户可以基于规模判断。
 
@@ -25,7 +25,7 @@ namespace TxTools.Agent.Core
                        "\u9012\u5f52\u5728 PS Parts \u4e0b\u521b\u5efa\u5bf9\u5e94 CompoundPart \u7a7a\u96c6\u5408\u5c42\u7ea7\u3002" +
                        "\u53c2\u6570 parent_name (\u9ed8\u8ba4 PhysicalRoot), max_depth (\u9ed8\u8ba4 20), " +
                        "include_root (\u9ed8\u8ba4 true, false = \u53ea\u5efa\u6839\u4e0b\u5b50\u9879)\u3002" +
-                       "保留标准 CompoundPart 规划类型，实例名称来自 CATIA 节点。";
+                       "仅建空层级，不导入几何或提交 PD 零件库。PD 请用 preview_pd_import 和 pd_part。";
             }
         }
         public bool IsReadOnly { get { return false; } }
@@ -134,7 +134,7 @@ namespace TxTools.Agent.Core
         private static TxCompoundPart TryCreate(ITxObject psParent, CatiaProductNode node,
             System.Text.StringBuilder log, ref int created, ref int failed)
         {
-            // TypeName 优先用 PartNumber (业务标识),兜底用 Name
+            // 日志标识优先使用 PartNumber
             var typeName = !string.IsNullOrWhiteSpace(node.PartNumber) ? node.PartNumber : node.Name;
             var desiredName = !string.IsNullOrWhiteSpace(node.Name) ? node.Name : node.PartNumber;
 

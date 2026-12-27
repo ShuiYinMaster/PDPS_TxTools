@@ -145,7 +145,7 @@ namespace TxTools.ProcessDesigner
 
         internal static async Task<DesignerImportPackage> BuildParts(CatiaImportSource source, StructureNode draft, string name,
             string systemRoot, string outputFolder, CancellationToken cancel, IProgress<string> progress,
-            IReadOnlyDictionary<string, string> folders = null, bool skipHidden = false, bool reduceMesh = false)
+            IReadOnlyDictionary<string, string> folders = null, bool skipHidden = false, bool reduceMesh = false, bool requireGeometry = false)
         {
             string staging = null;
             using (var batch = new DesignerCadPackage(DesignerTree.Part, systemRoot, outputFolder, name, folders))
@@ -169,7 +169,7 @@ namespace TxTools.ProcessDesigner
                     return await Task.Run(() =>
                     {
                         batch.AddPart(draft, batch._root, batch._rootLayout, source, conversion, placements, skipHidden, cancel);
-                        return batch.Save(cancel);
+                        return batch.Save(cancel, requireGeometry);
                     }, cancel);
                 }
                 finally { ResourceConversion.DeleteWorkDirectory(staging); }
@@ -179,7 +179,7 @@ namespace TxTools.ProcessDesigner
         internal static async Task<DesignerImportPackage> BuildResources(IReadOnlyList<(string File, string Name)> models, string name,
             string systemRoot, string outputFolder, CancellationToken cancel, IProgress<string> progress,
             IReadOnlyDictionary<string, string> folders = null, IReadOnlyDictionary<string, ResourcePrototype> types = null,
-            bool skipHidden = false, bool flattenRoot = false, bool useModelName = true)
+            bool skipHidden = false, bool flattenRoot = false, bool useModelName = true, bool requireGeometry = false)
         {
             if (models.Count == 0) throw new InvalidOperationException("请添加资源模型。");
             var converted = new (string Staging, string Jt, string[] Warnings, bool Hidden, string ModelName)[models.Count];
@@ -236,7 +236,7 @@ namespace TxTools.ProcessDesigner
                             ? StructureEngine.Clean(result.ModelName) : label;
                         batch.AddInstance(instance, prototype, (Zero, Zero), batch._root, batch._rootLayout);
                     }
-                    return batch.Save(cancel);
+                    return batch.Save(cancel, requireGeometry);
                 }
             }
             finally { foreach (var result in converted) ResourceConversion.DeleteWorkDirectory(result.Staging); }
@@ -346,8 +346,11 @@ namespace TxTools.ProcessDesigner
             child.Add(DesignerXml.List("parents", new[] { parent }));
         }
 
-        private DesignerImportPackage Save(CancellationToken cancel)
+        private DesignerImportPackage Save(CancellationToken cancel, bool requireGeometry)
         {
+            if (requireGeometry && _missingGeometry > 0)
+                throw new InvalidDataException("有 " + _missingGeometry + " 个实例缺少几何，未提交。"
+                    + string.Join("；", _warnings.Take(3)));
             cancel.ThrowIfCancellationRequested();
             if (!_root.Element("children").HasElements) throw new InvalidOperationException("没有可导入的结构节点。");
             string folder = TxToolsTemp.SessionDirectory("ProcessDesigner", "import");

@@ -312,6 +312,8 @@
     <Compile Include="Agent\Tools\SnippetTools.cs" />
     <Compile Include="Agent\Tools\Vision\VisionTools.cs" />
     <Compile Include="Agent\Tools\PluginTools.cs" />
+    <Compile Include="Agent\Tools\DesignerImportTools.cs" />
+    <Compile Include="ProcessDesigner\DesignerImportSession.cs" />
     <Compile Include="Agent\Tools\WeldScheduling.cs" />
     <Compile Include="Agent\Tools\WeldWorkflow.cs" />
     <Compile Include="Agent\Tools\WeldWorkflowTools.cs" />
@@ -406,6 +408,13 @@
       <DependentUpon>FenceBuilderForm.cs</DependentUpon>
       <SubType>Form</SubType>
     </Compile>
+    <Compile Include="AutoFance\FenceBuilderForm.Draft.cs">
+      <SubType>Form</SubType>
+    </Compile>
+    <Compile Include="AutoFance\FenceEditWorkspace.Interaction.cs">
+      <SubType>UserControl</SubType>
+    </Compile>
+    <Compile Include="AutoFance\FencePlacement.Tools.cs" />
     <Compile Include="AutoFance\FenceDesign.cs" />
     <Compile Include="AutoFance\FenceDoubleGate.cs" />
     <Compile Include="AutoFance\FenceDxfReader.cs" />
@@ -881,6 +890,7 @@
       <SubType>Form</SubType>
     </Compile>
     <Compile Include="ThemeTuner\ConversionCache.cs" />
+    <Compile Include="ThemeTuner\CacheCleanupDialog.cs" />
     <Compile Include="ThemeTuner\ReleaseChecker.cs" />
     <EmbeddedResource Include="LICENSE">
       <LogicalName>TxTools.Licenses.TxTools</LogicalName>

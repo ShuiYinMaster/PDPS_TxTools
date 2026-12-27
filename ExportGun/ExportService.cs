@@ -4,6 +4,10 @@
 using System;
 using System.Collections.Generic;
 using System.Threading;
+using System.IO;
+using Tecnomatix.Engineering;
+using TxTools.Agent.Core;
+using TxTools.ExportByColor;
 
 namespace TxTools.ExportGun
 {
@@ -97,6 +101,113 @@ namespace TxTools.ExportGun
             }
             catch { }
             return total;
+        }
+
+        internal void ExportGunXmlAsync(GunExportParams p, Action<string> onLog,
+            Action<ExportProgress> onProgress, Action<bool, string> onComplete)
+        {
+            RunCatiaExport(() =>
+            {
+                string work = null;
+                string stage = "准备插枪 3DXML";
+                Action<string> log = m => SafeLog(onLog, m);
+                try
+                {
+                    int total = 0, current = 0;
+                    foreach (var op in p.Operations)
+                    {
+                        if (!op.UseOwnReference || op.ReferenceMatrix == null)
+                            throw new InvalidOperationException("缺少操作自身坐标：" + op.Name);
+                        total += op.Points.Count;
+                    }
+                    if (total == 0) throw new InvalidOperationException("请勾选要导出的点。");
+                    work = TxToolsTemp.SessionDirectory("ExportGun", "3DXML");
+                    var models = new ExportByColorService(_psCtx);
+                    var geometry = new Dictionary<string, string>(StringComparer.Ordinal);
+                    var batchTime = DateTime.Now;
+                    int sequence = 0, saved = 0, instances = 0;
+                    var failures = new List<string>();
+                    foreach (var op in p.Operations)
+                    {
+                        if (op.Points.Count == 0) continue;
+                        try
+                        {
+                            string output = GunExportNaming.NextXmlPath(p.OutputPath, op.Name, batchTime, ref sequence);
+                            string id = null;
+                            ITxObject source = null;
+                            TxTransformation inverse = null;
+                            OnPs(() =>
+                            {
+                                var gun = op.Gun = PsReader.ReadGun(op, null, log, out source, resolveModelPath: false);
+                                var tool = source as ITxLocatableObject;
+                                id = source?.Id;
+                                if (gun == null || tool == null || string.IsNullOrEmpty(id))
+                                    throw new InvalidOperationException("未找到可定位的 PS 工具。");
+                                inverse = tool.AbsoluteLocation.Inverse;
+                                CatiaBridge.ApplyTcpOverride(p, op, gun, log);
+                            });
+                            // Only the local CGR can be shared. Each file owns its representation and instance IDs.
+                            if (!geometry.TryGetValue(id, out string cgr))
+                            {
+                                cgr = Path.Combine(work, "Gun_" + sequence + ".cgr");
+                                models.GenerateCgrForObject(source, cgr, log, inverse);
+                                geometry.Add(id, cgr);
+                            }
+                            WriteGunXml(p, op, cgr, output, (name, count) => SafeProgress(onProgress,
+                                new ExportProgress { Total = total, Current = current + count, CurrentItem = name }));
+                            saved++;
+                            instances += op.Points.Count;
+                            log($"[3DXML] {op.Name}，{op.Points.Count} 个点 → {output}");
+                        }
+                        catch (Exception ex)
+                        {
+                            failures.Add(op.Name + "：" + ex.Message);
+                            log("[3DXML] 导出失败：" + failures[failures.Count - 1]);
+                        }
+                        current += op.Points.Count;
+                    }
+                    string result = $"已导出 {saved} 个 3DXML 文件、{instances} 个插枪实例。\n{p.OutputPath}";
+                    if (failures.Count > 0)
+                        result += $"\n失败 {failures.Count} 个操作，详见日志。\n" + failures[0];
+                    SafeComplete(onComplete, failures.Count == 0, result);
+                }
+                catch (Exception ex)
+                { ReportFailure(new InvalidOperationException(stage + "：" + ex.Message, ex), onLog, onComplete); }
+                finally
+                {
+                    if (work != null)
+                        try { Directory.Delete(work, true); }
+                        catch (Exception ex) { log("[临时目录] " + ex.Message); }
+                }
+            });
+        }
+
+        internal static void WriteGunXml(GunExportParams p, OperationInfo op, string cgr, string output,
+            Action<string, int> progress)
+        {
+            using (var package = new ThreeDXmlWriter(output, op.Name))
+            {
+                var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                int definition = -1, count = 0;
+                foreach (var point in op.Points)
+                {
+                    string name = GunExportNaming.NextGeometryName(point.Name, "插枪", names);
+                    var m = CatiaBridge.ComputePlaced(p, op, op.Gun, point);
+                    var placement = new[] { m[0], m[4], m[8], m[1], m[5], m[9],
+                        m[2], m[6], m[10], m[3], m[7], m[11] };
+                    if (definition < 0)
+                    {
+                        definition = package.AppendResourceTree(new[] { (-1, name) }, name, null, null, false, placement);
+                        var ticket = package.PrepareProductPart(definition);
+                        string rep = Path.Combine(Path.GetDirectoryName(cgr), ticket.MemberName);
+                        Cfv3Encoder.ConvertFile(cgr, rep, ticket.Identity);
+                        package.AddEncodedPart(ticket, rep);
+                    }
+                    else package.AppendResourceInstance(definition, name, null, null, placement);
+                    progress(name, ++count);
+                }
+                package.Complete(overwrite: false);
+            }
         }
 
         // ── 异步导出插枪 ─────────────────────────────────────────────

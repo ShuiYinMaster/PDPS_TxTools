@@ -33,7 +33,7 @@ namespace TxTools.FenceBuilder
         private readonly Font _baseFont = FormUiKit.BaseFont;
         private readonly Font _boldFont = FormUiKit.BoldFont;
         private static readonly Size DesignSize = new Size(624, 548);
-        private const int DrawingHeight = 290, BaselineHeight = 386;
+        private const int DrawingHeight = 338, BaselineHeight = 386;
         private bool _dpiApplied;
 
         public FenceBuilderForm()
@@ -66,7 +66,7 @@ namespace TxTools.FenceBuilder
             base.OnShown(e);
             RefreshWorkspaceInput();
             WatchActiveSelection();
-            _drawingEscape = PickFocus.ListenForHostEscape(this, () => HandleDrawingKey(Keys.Escape));
+            _drawingEscape = PickFocus.ListenForHostEscape(this, () => HandleDrawingKey(Keys.Escape), NativeDraftKey);
             _drawingTimer.Start();
             FollowActiveFenceSelection(initial: true);
         }

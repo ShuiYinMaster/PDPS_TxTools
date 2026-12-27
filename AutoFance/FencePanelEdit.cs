@@ -18,9 +18,12 @@ namespace TxTools.FenceBuilder
         public double Height;
         public bool IsGate;
         public bool IsOpen;
+        public double OpenAngle = 90;
+        public double SlidePosition = 90;
         /// <summary>单开门的铰链位于网片终点（Latch）端时为 true，此时把手在起点端。</summary>
         public bool HingeRight;
         public double JambWidth;
+        public GateKind Kind;
         public bool MarkRed;
         public int FrameArgb;
         public int MeshArgb;
@@ -28,6 +31,16 @@ namespace TxTools.FenceBuilder
         public string EndSupportId;
         [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
         public Guid? CornerNeighbourId;
+        [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+        public string GateFillPostId;
+        [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+        public Guid? FillRun;
+        public int FillIndex;
+        public int FillCount;
+        [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+        public FencePathNode StartOrigin;
+        [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+        public FencePathNode EndOrigin;
         public string OwnerId;
         public string GroupId;
         public string[] MemberIds;
@@ -50,6 +63,9 @@ namespace TxTools.FenceBuilder
         internal TxVector Latch => OwnerPose(Owner).Transform(Data.Latch.Point());
         internal TxVector Center => new TxVector((Hinge.X + Latch.X) / 2, (Hinge.Y + Latch.Y) / 2, Hinge.Z);
         internal bool IsDoubleGate => Data.JambWidth > 0;
+        internal bool Slides => FenceDoubleGate.Slides(Data.Kind);
+        internal double MaxAngle => Data.Kind == GateKind.Triple || Data.Kind == GateKind.Folding ? 90 : 180;
+        internal double CurrentAngle => Data.IsOpen ? (Slides ? Data.SlidePosition : Data.OpenAngle) : 0;
         internal double GateWidth => Length(Hinge, Latch) - 2 * Data.JambWidth;
         /// <summary>单开门转轴所在端：默认起点（左开），HingeRight 时为终点（右开）。</summary>
         internal TxVector GateHinge => Data.HingeRight ? Latch : Hinge;
@@ -210,7 +226,7 @@ namespace TxTools.FenceBuilder
             var pickedSolid = item as TxSolid;
             if (group == null && pickedSolid == null) throw new InvalidOperationException("请拾取单片围栏或其组。");
             if (data?.JambWidth > 0 || HasRole(item, "DoubleGate") || HasRole(item, FenceDoubleGate.Frame) ||
-                HasRole(item, FenceDoubleGate.LeftLeaf) || HasRole(item, FenceDoubleGate.RightLeaf))
+                HasRole(item, "FenceGateLeaf"))
                 return ResolveDoubleGate(item, owner, data);
             if (group != null && data != null && data.OwnerId == owner.Id && data.MemberIds?.Length > 0)
             {
@@ -294,7 +310,7 @@ namespace TxTools.FenceBuilder
             // ID 列表和物理分组可以独立恢复门的关联。部分实体无属性时仍能使用其几何。
             List<TxSolid> ReadGateSolids(FencePanelData record)
             {
-                if (!FromOwner(record) || record.MemberIds == null || record.MemberIds.Distinct().Count() != FenceDoubleGate.PartCount)
+                if (!FromOwner(record) || record.MemberIds == null || record.MemberIds.Distinct().Count() != FenceDoubleGate.PartCount(record.Kind))
                     return null;
                 var parts = record.MemberIds.Select(id => item.Id == id ? item as TxSolid : FindById(id) as TxSolid).ToList();
                 return parts.All(part => part != null && part.IsValid() &&
@@ -343,13 +359,18 @@ namespace TxTools.FenceBuilder
                 }
             }
             if (solids == null)
-                throw new InvalidOperationException("双开门部件记录不完整。请选择资源树中的 DoubleGate 组，或拾取门框。");
+                throw new InvalidOperationException("组合门部件记录不完整。请选择资源树中的 DoubleGate 组，或拾取门框。");
             if (group != null && (!HasRole(group, "DoubleGate") ||
                 ReadOptional(() => ComponentOf(group)) is TxComponent groupOwner && !Same(groupOwner, owner)))
                 group = null;
             var result = new FencePanelEdit { Owner = owner, Group = group, Solids = solids,
                 Data = data ?? new FencePanelData { Id = Guid.NewGuid() } };
-            var (start, end, height, jamb, isOpen) = result.ReadDoubleGateGeometry();
+            var detected = FenceDoubleGate.DetectKind(solids);
+            if (data != null && data.Kind != detected) throw new InvalidOperationException("门型记录与门扇不匹配，请检查门组。");
+            result.Data.Kind = detected;
+            var (start, end, height, jamb, isOpen, angle) = result.ReadDoubleGateGeometry();
+            if (isOpen && !result.Slides) result.Data.OpenAngle = angle;
+            if (isOpen && result.Slides) result.Data.SlidePosition = angle;
             result.SetLocalEndpoints(start, end);
             result.Data.IsGate = true;
             result.Data.IsOpen = isOpen;
@@ -374,7 +395,7 @@ namespace TxTools.FenceBuilder
 
         private static bool Complete(List<TxSolid> solids, FencePanelData data)
         {
-            if (data?.JambWidth > 0) return solids?.Count == FenceDoubleGate.PartCount;
+            if (data?.JambWidth > 0) return solids?.Count == FenceDoubleGate.PartCount(data.Kind);
             int hardware = data?.IsGate == true ? 3 : 0;
             return solids != null && solids.Count >= 4 + hardware && solids.Count <= 5 + hardware;
         }
@@ -485,44 +506,49 @@ namespace TxTools.FenceBuilder
             return (new TxVector(bottom.X, bottom.Y, z), end, top.Z - bottom.Z + frame);
         }
 
-        private (TxVector Start, TxVector End, double Height, double Jamb, bool IsOpen) ReadDoubleGateGeometry()
+        private (TxVector Start, TxVector End, double Height, double Jamb, bool IsOpen, double Angle) ReadDoubleGateGeometry()
         {
             TxVector header = ReadRail(Solids, FenceDoubleGate.Header);
             TxVector left = ReadRail(Solids, FenceDoubleGate.LeftJamb);
             TxVector right = ReadRail(Solids, FenceDoubleGate.RightJamb);
             double span = Length(left, right);
-            if (span < 1) throw new InvalidOperationException("无法从双开门门框恢复门洞宽度。");
+            if (span < 1) throw new InvalidOperationException("无法从组合门门框恢复门洞宽度。");
             var axis = new TxVector((right.X - left.X) / span, (right.Y - left.Y) / span, 0);
             double jamb = 2 * ((left.X - header.X) * axis.X + (left.Y - header.Y) * axis.Y);
             var leafA = ReadPanelRails(Solids, FenceDoubleGate.LeftLeaf);
-            var leafB = ReadPanelRails(Solids, FenceDoubleGate.RightLeaf);
+            var leafB = FenceDoubleGate.SingleSlide(Data.Kind) ? leafA : ReadPanelRails(Solids, FenceDoubleGate.RightLeaf);
             double z = leafA.Start.Z, height = header.Z - z + jamb / 2;
             if (!FenceDesign.IsFinite(jamb) || jamb <= 0 || jamb >= span || !FenceDesign.IsFinite(height) ||
                 height <= jamb || Math.Abs(z - leafB.Start.Z) > 0.01)
-                throw new InvalidOperationException("双开门门框与门扇的尺寸记录不一致。");
+                throw new InvalidOperationException("组合门门框与门扇的尺寸记录不一致。");
 
-            double Direction((TxVector Start, TxVector End, double Height) leaf) =>
-                ((leaf.End.X - leaf.Start.X) * axis.X + (leaf.End.Y - leaf.Start.Y) * axis.Y) / Length(leaf.Start, leaf.End);
-            double a = Direction(leafA), b = Direction(leafB);
-            bool isOpen = Math.Abs(a) < 0.01 && Math.Abs(b) < 0.01;
-            if (!isOpen && !(a > 0.99 && b < -0.99)) isOpen = Data.IsOpen;
+            double projection = (leafA.Start.X - left.X) * axis.X + (leafA.Start.Y - left.Y) * axis.Y;
+            double cosine = ((leafA.End.X - leafA.Start.X) * axis.X + (leafA.End.Y - leafA.Start.Y) * axis.Y)
+                / Length(leafA.Start, leafA.End);
+            double angle = Math.Round(Math.Acos(Math.Max(-1, Math.Min(1, cosine))) * 180 / Math.PI, 4);
+            if (Slides)
+            {
+                double travel = (Data.Kind == GateKind.SlideRight ? projection - span : -projection) + jamb / 2 + FenceDoubleGate.HingeGap;
+                angle = Math.Max(0, Math.Min(90, 90 * travel / (Length(leafA.Start, leafA.End) + jamb + FenceDoubleGate.HingeGap)));
+            }
+            bool isOpen = angle > 0.01;
             return (new TxVector(left.X - axis.X * jamb / 2, left.Y - axis.Y * jamb / 2, z),
-                new TxVector(right.X + axis.X * jamb / 2, right.Y + axis.Y * jamb / 2, z), height, jamb, isOpen);
+                new TxVector(right.X + axis.X * jamb / 2, right.Y + axis.Y * jamb / 2, z), height, jamb, isOpen, angle);
         }
 
         internal (TxVector Start, TxVector End, double Height) ReadSceneBaseline()
         {
             if (IsDoubleGate)
             {
-                var (a, b, meshHeight, _, _) = ReadDoubleGateGeometry();
+                var (a, b, meshHeight, _, _, _) = ReadDoubleGateGeometry();
                 return (a, b, meshHeight);
             }
             var (start, end, height) = ReadPanelRails(Solids);
             if (Data.IsGate && Data.IsOpen)
             {
                 // 开门后按铰链端反向旋转回关门位置：左开门端点固定，右开门终点固定。
-                if (Data.HingeRight) start = QuarterTurn(end, 1).Transform(start);
-                else end = QuarterTurn(start, -1).Transform(end);
+                if (Data.HingeRight) start = Rotation(end, CurrentAngle).Transform(start);
+                else end = Rotation(start, -CurrentAngle).Transform(end);
             }
             return (start, end, height);
         }
@@ -535,7 +561,8 @@ namespace TxTools.FenceBuilder
             {
                 var gate = ReadDoubleGateGeometry();
                 return Offset(gate.Start, Hinge) || Offset(gate.End, Latch) || Math.Abs(gate.Height - Data.Height) > tolerance ||
-                    Math.Abs(gate.Jamb - Data.JambWidth) > tolerance || gate.IsOpen != Data.IsOpen;
+                    Math.Abs(gate.Jamb - Data.JambWidth) > tolerance || gate.IsOpen != Data.IsOpen ||
+                    (gate.IsOpen && Math.Abs(gate.Angle - CurrentAngle) > tolerance);
             }
             var (start, end, height) = ReadSceneBaseline();
             return Offset(start, Hinge) || Offset(end, Latch) || Math.Abs(height - Data.Height) > tolerance;
@@ -626,7 +653,7 @@ namespace TxTools.FenceBuilder
             GateMembers<TxGroup>(owner, item => HasRole(item, "DoubleGate"));
 
         private static bool IsDoubleGatePart(TxSolid part) => HasRole(part, FenceDoubleGate.Frame) ||
-            HasRole(part, FenceDoubleGate.LeftLeaf) || HasRole(part, FenceDoubleGate.RightLeaf);
+            HasRole(part, "FenceGateLeaf");
 
         internal static List<FencePanelEdit> InResource(TxComponent owner, Action<string> log, FencePanelEdit selected = null)
             => ReadResourcePanels(owner, log, selected == null ? Enumerable.Empty<FencePanelEdit>() : new[] { selected });
@@ -658,8 +685,19 @@ namespace TxTools.FenceBuilder
             return solids.Where(part => !known.Contains(part.Id) && IsPanelCandidate(part)).ToList();
         }
 
-        internal void StoreEndpoints(TxVector hinge, TxVector latch)
+        internal TxVector MoveOrigin(bool first)
         {
+            var node = first ? Data.StartOrigin : Data.EndOrigin;
+            return node == null ? null : OwnerPose(Owner).Transform(node.Point());
+        }
+
+        internal FencePathNode LocalOrigin(TxVector point) =>
+            new FencePathNode(Guid.Empty, OwnerPose(Owner).Inverse.Transform(point));
+
+        internal void StoreEndpoints(TxVector hinge, TxVector latch, FencePathNode startOrigin = null, FencePathNode endOrigin = null)
+        {
+            Data.StartOrigin = startOrigin;
+            Data.EndOrigin = endOrigin;
             SetLocalEndpoints(hinge, latch);
             Write();
         }
@@ -671,60 +709,159 @@ namespace TxTools.FenceBuilder
             Data.Latch = new FencePathNode(Guid.Empty, inverse.Transform(latch));
         }
 
-        internal void StoreEndpoints(TxVector hinge, TxVector latch, string startSupport, string endSupport)
+        internal void StoreEndpoints(TxVector hinge, TxVector latch, string startSupport, string endSupport,
+            FencePathNode startOrigin = null, FencePathNode endOrigin = null)
         {
             Data.StartSupportId = startSupport;
             Data.EndSupportId = endSupport;
-            StoreEndpoints(hinge, latch);
+            StoreEndpoints(hinge, latch, startOrigin, endOrigin);
         }
 
-        internal void ToggleGate(Action<string> log)
+        internal static TxTransformation Rotation(TxVector pivot, double degrees)
         {
-            if (!Data.IsGate) throw new InvalidOperationException("请先将网片转为安全门。");
+            double radians = degrees * Math.PI / 180;
+            double c = Math.Cos(radians), s = Math.Sin(radians);
+            return new TxTransformation(c, -s, 0, pivot.X * (1 - c) + pivot.Y * s,
+                s, c, 0, pivot.Y * (1 - c) - pivot.X * s, 0, 0, 1, 0);
+        }
+
+        private Func<TxSolid, TxTransformation> GateMotion(double target)
+        {
             if (IsDoubleGate)
             {
                 var span = new FenceDoubleGate.Span(Hinge, Latch, Data.JambWidth);
-                int turn = Data.IsOpen ? -1 : 1;
-                var left = QuarterTurn(span.LeftHinge, turn);
-                var right = QuarterTurn(span.RightHinge, -turn);
-                ApplyPose(part => HasRole(part, FenceDoubleGate.LeftLeaf) ? left : HasRole(part, FenceDoubleGate.RightLeaf) ? right : null,
-                    () => Data.IsOpen = !Data.IsOpen, log);
-                return;
+                var moves = new Dictionary<string, TxTransformation>();
+                for (int i = 0; i < FenceDoubleGate.LeafCount(Data.Kind); i++)
+                {
+                    var from = span.Pose(Data.Kind, i, CurrentAngle);
+                    var to = span.Pose(Data.Kind, i, target);
+                    double cos = from.Axis.X * to.Axis.X + from.Axis.Y * to.Axis.Y;
+                    double sin = from.Axis.X * to.Axis.Y - from.Axis.Y * to.Axis.X;
+                    moves.Add(FenceDoubleGate.Prefix(i), new TxTransformation(
+                        cos, -sin, 0, to.Start.X - cos * from.Start.X + sin * from.Start.Y,
+                        sin, cos, 0, to.Start.Y - sin * from.Start.X - cos * from.Start.Y,
+                        0, 0, 1, 0));
+                }
+                return part => moves.FirstOrDefault(pair => HasRole(part, pair.Key)).Value;
             }
-            TxVector pivot = GateHinge;
-            int swing = Data.IsOpen ? -1 : 1;
-            // 右开门绕另一端点开启，转向与左开门相反才能开向围栏同一侧。
-            if (Data.HingeRight) swing = -swing;
-            var rotation = QuarterTurn(pivot, swing);
-            ApplyPose(_ => rotation, () => Data.IsOpen = !Data.IsOpen, log);
+            var rotation = Rotation(GateHinge, (target - CurrentAngle) * (Data.HingeRight ? -1 : 1));
+            return part => rotation;
         }
 
-        private static TxTransformation QuarterTurn(TxVector pivot, int sign) =>
-            new TxTransformation(0, -sign, 0, pivot.X + sign * pivot.Y, sign, 0, 0, pivot.Y - sign * pivot.X, 0, 0, 1, 0);
-
-        private void ApplyPose(Func<TxSolid, TxTransformation> change, Action update, Action<string> log)
+        // 同一建模资源内按实体排除本门，外部按组件查询，不修改工程碰撞对。
+        internal sealed class GateContact : InvalidOperationException
         {
+            internal ITxObject Obstacle;
+            internal GateContact(string message, ITxObject obstacle) : base(message) { Obstacle = obstacle; }
+        }
+
+        private Action<double> GateCollisionCheck()
+        {
+            var document = TxApplication.ActiveDocument;
+            var moving = new TxObjectList();
+            foreach (var part in Solids.Where(p => !IsDoubleGate || HasRole(p, "FenceGateLeaf"))) moving.Add(part);
+            var obstacles = new TxObjectList();
+            var ids = new HashSet<string>(Solids.Select(part => part.Id));
+            foreach (var solid in Owned<TxSolid>(Owner))
+                if (!ids.Contains(solid.Id)) obstacles.Add(solid);
+            var parents = new HashSet<string>();
+            for (ITxObject item = Owner; item != null && parents.Add(item.Id); item = item.Collection as ITxObject) { }
+            var components = document.PhysicalRoot.GetAllDescendants(new TxTypeFilter(typeof(ITxComponent)));
+            foreach (ITxObject component in components)
+                if (!parents.Contains(component.Id)) obstacles.Add(component);
+            return position =>
+            {
+                if (obstacles.Count == 0) return;
+                using (var query = new TxCollisionQueryParams {
+                    Mode = TxCollisionQueryParams.TxCollisionQueryMode.All, UseNearMiss = false,
+                    UseAllowedPenetration = false, UsePredefinedAllowedPairs = false, StopQueryAfterFirstCollision = true })
+                using (var result = document.CollisionRoot.GetCollidingObjectsFromLists(moving, obstacles, query))
+                {
+                    if (result?.States == null) throw new InvalidOperationException("PS 未返回门扇干涉检测结果。");
+                    foreach (TxCollisionState state in result.States)
+                    {
+                        if (state.Type == TxCollisionState.TxCollisionStateType.Unchecked)
+                            throw new InvalidOperationException("部分对象未完成干涉检测。");
+                        if (state.Type != TxCollisionState.TxCollisionStateType.Collision &&
+                            state.Type != TxCollisionState.TxCollisionStateType.Contact) continue;
+                        string where = Slides ? $"行程 {position / 90:P0}" : $"开度 {position:F1}°";
+                        throw new GateContact($"{where} 干涉：{state.FirstObject?.Name} 与 {state.SecondObject?.Name}。",
+                            ids.Contains(state.SecondObject?.Id) ? state.FirstObject : state.SecondObject);
+                    }
+                }
+            };
+        }
+
+        internal void SetOpening(bool open, double degrees, bool check, Action<string> log, double slidePosition = 90)
+        {
+            if (!Data.IsGate) throw new InvalidOperationException("请先选择门。");
+            if (!Slides && (!FenceDesign.IsFinite(degrees) || degrees < 1 || degrees > MaxAngle))
+                throw new InvalidOperationException($"开门角度范围为 1–{MaxAngle}°。");
+            double start = CurrentAngle, target = open ? (Slides ? slidePosition : degrees) : 0;
+            var inspect = check ? GateCollisionCheck() : null;
+            double travel = Math.Abs(target - start) * GateWidth * (Slides ? 1.0 / 90 : Math.PI / 180);
+            int steps = check ? Math.Max(1, (int)Math.Ceiling(travel / 25)) : 1;
             var before = Solids.Select(solid => new TxTransformation(solid.AbsoluteLocation)).ToList();
+            var changed = new HashSet<int>();
             string saved = JsonConvert.SerializeObject(Data);
+            bool writing = false;
             try
             {
-                for (int i = 0; i < Solids.Count; i++)
+                void Place(double position)
                 {
-                    TxTransformation rotation = change(Solids[i]);
-                    if (rotation != null) Solids[i].AbsoluteLocation = TxTransformation.Multiply(rotation, before[i]);
+                    SceneUndoScope.EnsureActiveDocument();
+                    var move = GateMotion(position);
+                    for (int i = 0; i < Solids.Count; i++)
+                    {
+                        var transform = move(Solids[i]);
+                        if (transform == null) continue;
+                        changed.Add(i);
+                        Solids[i].AbsoluteLocation = TxTransformation.Multiply(transform, before[i]);
+                    }
                 }
-                update();
+                double previous = start;
+                for (int step = 1; step <= steps; step++)
+                {
+                    double position = start + (target - start) * step / steps;
+                    Place(position);
+                    try { inspect?.Invoke(position); }
+                    catch (GateContact hit)
+                    {
+                        double limit = position;
+                        for (int i = 0; i < 8 && Math.Abs(limit - previous) > 0.05; i++)
+                        {
+                            double mid = (limit + previous) / 2;
+                            Place(mid);
+                            try { inspect(mid); previous = mid; }
+                            catch (GateContact) { limit = mid; }
+                        }
+                        string label = Slides ? $"{previous / 90:P1}" : $"{previous:F1}°";
+                        string bound = target > start ? "最大可达开度约" : "关门可达开度约";
+                        throw new GateContact(hit.Message + $"\n{bound} {label}（采样估算），已退回原位。", hit.Obstacle);
+                    }
+                    previous = position;
+                }
+                Data.IsOpen = open;
+                if (Slides && open) Data.SlidePosition = target;
+                if (!Slides && open) Data.OpenAngle = degrees;
+                writing = true;
                 Write();
             }
             catch
             {
                 Data = JsonConvert.DeserializeObject<FencePanelData>(saved);
-                try
+                bool failed = false;
+                foreach (int i in changed)
                 {
-                    for (int i = 0; i < Solids.Count; i++) Solids[i].AbsoluteLocation = before[i];
-                    Write();
+                    try { Solids[i].AbsoluteLocation = before[i]; }
+                    catch (Exception ex) { failed = true; log?.Invoke("[围栏编辑] 恢复门扇失败：" + ex.Message); }
                 }
-                catch (Exception ex) { log?.Invoke("[围栏编辑] 恢复几何失败，可在 PS 中撤销。" + ex.Message); }
+                if (writing)
+                {
+                    try { Write(); }
+                    catch (Exception ex) { failed = true; log?.Invoke("[围栏编辑] 恢复开度记录失败：" + ex.Message); }
+                }
+                if (failed) throw new InvalidOperationException("门扇未能完全恢复，请在 PS 中撤销此次操作。");
                 throw;
             }
         }
@@ -783,7 +920,7 @@ namespace TxTools.FenceBuilder
         internal void SetHingeSide(bool hingeRight, Action<string> log)
         {
             if (!Data.IsGate) throw new InvalidOperationException("请先选择安全门。");
-            if (IsDoubleGate) throw new InvalidOperationException("双开门的两扇门方向固定，请用左右移动调整位置。");
+            if (IsDoubleGate) throw new InvalidOperationException("该门型的开合方向固定，请用左右移动调整位置。");
             if (Data.HingeRight == hingeRight) return;
             if (Data.IsOpen) throw new InvalidOperationException("请先把门关回围栏，再切换左开与右开。");
 
@@ -833,7 +970,7 @@ namespace TxTools.FenceBuilder
             {
                 foreach (var solid in Solids)
                 {
-                    bool mesh = HasRole(solid, FenceDoubleGate.LeftLeaf + "Mesh") || HasRole(solid, FenceDoubleGate.RightLeaf + "Mesh");
+                    bool mesh = Enumerable.Range(0, FenceDoubleGate.LeafCount(Data.Kind)).Any(i => HasRole(solid, FenceDoubleGate.Prefix(i) + "Mesh"));
                     var color = markRed ? GateRed : Color.FromArgb(mesh ? Data.MeshArgb : Data.FrameArgb);
                     painted++;
                     if (!AppearanceHelper.TrySetColor(solid, color, log))
@@ -996,14 +1133,50 @@ namespace TxTools.FenceBuilder
                 preview.Box(FenceDoubleGate.Along(new TxVector(end.X, end.Y, ground), span.Axis, -frame),
                     span.Axis, frame, frame, jambHeight);
                 preview.Box(new TxVector(start.X, start.Y, start.Z + height - frame), span.Axis, span.Width, frame, frame);
+                if (Slides)
+                    preview.Box(span.TrackStart(height, Data.Kind), span.Axis, span.Width * 2, frame, frame);
                 double leafHeight = height - frame - FenceDoubleGate.HingeGap;
-                preview.Face(span.LeftHinge, FenceDoubleGate.Along(span.LeftHinge, span.LeafAxis(false, Data.IsOpen), span.LeafWidth), leafHeight);
-                preview.Face(span.RightHinge, FenceDoubleGate.Along(span.RightHinge, span.LeafAxis(true, Data.IsOpen), span.LeafWidth), leafHeight);
+                for (int i = 0; i < FenceDoubleGate.LeafCount(Data.Kind); i++)
+                {
+                    var pose = span.Pose(Data.Kind, i, CurrentAngle);
+                    preview.Face(pose.Start, FenceDoubleGate.Along(pose.Start, pose.Axis, pose.Width), leafHeight);
+                }
                 return;
             }
-            if (Data.IsOpen && Data.HingeRight) start = QuarterTurn(end, -1).Transform(start);
-            else if (Data.IsOpen) end = QuarterTurn(start, 1).Transform(end);
+            if (Data.IsOpen && Data.HingeRight) start = Rotation(end, -CurrentAngle).Transform(start);
+            else if (Data.IsOpen) end = Rotation(start, CurrentAngle).Transform(end);
             preview.Face(start, end, height);
+        }
+
+        internal (TxVector A, TxVector B) LeafLine(int index, double position)
+        {
+            if (!IsDoubleGate)
+            {
+                var turn = Rotation(GateHinge, Data.HingeRight ? -position : position);
+                return (GateHinge, turn.Transform(Data.HingeRight ? Hinge : Latch));
+            }
+            var leaf = new FenceDoubleGate.Span(Hinge, Latch, Data.JambWidth).Pose(Data.Kind, index, position);
+            return (leaf.Start, FenceDoubleGate.Along(leaf.Start, leaf.Axis, leaf.Width));
+        }
+
+        internal void DrawOpening(FenceViewport.EditPreview preview, double target)
+        {
+            double height = IsDoubleGate ? Data.Height - Data.JambWidth - FenceDoubleGate.HingeGap : Data.Height;
+            int count = IsDoubleGate ? FenceDoubleGate.LeafCount(Data.Kind) : 1;
+            for (int i = 0; i < count; i++)
+            {
+                var line = LeafLine(i, target);
+                preview.Face(line.A, line.B, height);
+                var last = LeafLine(i, 0).B;
+                int steps = Math.Max(1, (int)Math.Ceiling(target / 5));
+                for (int step = 1; step <= steps; step++)
+                {
+                    var next = LeafLine(i, target * step / steps).B;
+                    preview.Line(last, next, FenceViewport.EditPreview.Fixed, step == steps);
+                    last = next;
+                }
+                if (Slides) preview.Line(LeafLine(i, 0).A, line.A, FenceViewport.EditPreview.Fixed, true);
+            }
         }
 
         internal TxManipulator Highlight(TxPhysicalRoot root, bool? hingeAtEnd = null, bool linked = false, bool anchor = false)
@@ -1029,17 +1202,19 @@ namespace TxTools.FenceBuilder
                         preview.AddElement(new TxManipulatorLineElementData(new TxTransformation(), corners[i - 1], corners[i])
                         { Color = color, Pickable = false, AlwaysOnTop = true });
                 }
-                if (Data.IsOpen && IsDoubleGate)
+                if (IsDoubleGate)
                 {
                     var span = new FenceDoubleGate.Span(a, b, Data.JambWidth);
-                    TxVector normal = span.LeafAxis(false, true);
-                    Outline(span.LeftHinge, FenceDoubleGate.Along(span.LeftHinge, normal, span.LeafWidth), Data.Height - Data.JambWidth - FenceDoubleGate.HingeGap);
-                    Outline(span.RightHinge, FenceDoubleGate.Along(span.RightHinge, normal, span.LeafWidth), Data.Height - Data.JambWidth - FenceDoubleGate.HingeGap);
+                    for (int i = 0; i < FenceDoubleGate.LeafCount(Data.Kind); i++)
+                    {
+                        var pose = span.Pose(Data.Kind, i, CurrentAngle);
+                        Outline(pose.Start, FenceDoubleGate.Along(pose.Start, pose.Axis, pose.Width), Data.Height - Data.JambWidth - FenceDoubleGate.HingeGap);
+                    }
                 }
                 else
                 {
-                    if (Data.IsOpen && Data.HingeRight) a = QuarterTurn(b, -1).Transform(a);
-                    else if (Data.IsOpen) b = QuarterTurn(a, 1).Transform(b);
+                    if (Data.IsOpen && Data.HingeRight) a = Rotation(b, -CurrentAngle).Transform(a);
+                    else if (Data.IsOpen) b = Rotation(a, CurrentAngle).Transform(b);
                     Outline(a, b, Data.Height);
                 }
                 preview.Display();

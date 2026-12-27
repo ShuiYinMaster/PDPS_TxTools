@@ -138,7 +138,7 @@ namespace TxTools.Agent.Tools
     {
         internal WeldImportPlan Pending;
         public override string Name => "preview_weld_import";
-        public override string Description => "只读预检世界坐标焊点。传当前对话的 CSV/TSV/XLSX file_id（首表）或 points 数组，二选一。validate 仅校验数据；new_only 跳过同名；refresh_all 刷新同名 MFG 和关联投影并新增其余点。预检不自动删近点。";
+        public override string Description => "只读预检世界坐标焊点（毫米，每批 1–2000 个，点名唯一）。增改模式仅用于 PS，必须提供 operation。传当前对话的 CSV/TSV/XLSX file_id（首表）或 points 数组，二选一。validate 仅校验数据；new_only 跳过同名；refresh_all 刷新同名 MFG 和关联投影并新增其余点。预检不自动删近点。";
         public override JObject InputSchema => JObject.Parse(@"{
             'type':'object','additionalProperties':false,'required':['mode'],
             'properties':{
@@ -158,7 +158,7 @@ namespace TxTools.Agent.Tools
             return (double)t;
         }
 
-        private static ImportPoint[] Read(JObject input)
+        internal static ImportPoint[] Read(JObject input)
         {
             if ((input["file_id"] == null) == (input["points"] == null))
                 throw new ArgumentException("必须且只能提供 file_id 或 points 之一。");
@@ -250,7 +250,7 @@ namespace TxTools.Agent.Tools
         internal ApplyWeldImportTool(PreviewWeldImportTool preview) { _preview = preview; }
         public override string Name => "apply_weld_import";
         public override bool IsReadOnly => false;
-        public override string Description => "提交已预检的世界坐标焊点，按原计划创建或刷新并读回验证。仅在用户授权相应范围后调用，近点不会自动排除。计划限用一次，10 分钟有效。部分失败勿自动重试。";
+        public override string Description => "仅 PS 场景，PD 入库请用 pd_weld。提交已预检的世界坐标焊点，按原计划创建或刷新并读回验证。仅在用户授权相应范围后调用，近点不会自动排除。计划限用一次，10 分钟有效。部分失败勿自动重试。";
         public override JObject InputSchema => JObject.Parse(@"{
             'type':'object','additionalProperties':false,'required':['plan_id','operation','mode','create','refresh','near_count','affected_projections'],
             'properties':{'plan_id':{'type':'string'},'operation':{'type':'string'},

@@ -876,7 +876,7 @@ namespace TxTools.ExportGun
         }
 
         // ---------- 辅助：TCP 覆盖（GunOriginAtTCP=true 且指定了 TCP 时应用） ----------
-        private static void ApplyTcpOverride(GunExportParams p, OperationInfo op, GunInfo gun, Action<string> onLog)
+        internal static void ApplyTcpOverride(GunExportParams p, OperationInfo op, GunInfo gun, Action<string> onLog)
         {
             if (!p.GunOriginAtTCP) return;
             if (p.TcpCustomMatrix == null && string.IsNullOrEmpty(p.TcpName)) return;
@@ -1160,7 +1160,7 @@ namespace TxTools.ExportGun
 
 
         // ---------- 辅助：位置矩阵计算 ----------
-        private double[] ComputePlaced(GunExportParams p, OperationInfo op, dynamic gun, PointInfo pt)
+        internal static double[] ComputePlaced(GunExportParams p, OperationInfo op, GunInfo gun, PointInfo pt)
         {
             double[] placed = p.GunOriginAtTCP
                 ? CalcGunPlacedMatrix(pt.TCPMatrix, gun.ToolMatrix, gun.TcpWorldMatrix, gun.TcpRelTool)

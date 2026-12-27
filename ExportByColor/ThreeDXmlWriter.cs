@@ -274,7 +274,9 @@ namespace TxTools.ExportByColor
             else node.Parts.Add(ticket);
         }
 
-        public void Complete()
+        public void Complete() => Complete(overwrite: true);
+
+        internal void Complete(bool overwrite)
         {
             _cancellation.ThrowIfCancellationRequested();
             ThrowIfClosed();
@@ -286,7 +288,7 @@ namespace TxTools.ExportByColor
             _file.Flush(true);
             _file.Dispose();
             _cancellation.ThrowIfCancellationRequested();
-            if (File.Exists(_outputPath)) File.Replace(_partialPath, _outputPath, null);
+            if (overwrite && File.Exists(_outputPath)) File.Replace(_partialPath, _outputPath, null);
             else File.Move(_partialPath, _outputPath);
             _completed = true;
         }

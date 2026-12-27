@@ -799,6 +799,12 @@ namespace TxTools.ExportByColor
         /// </summary>
         public string GenerateCgrForObject(ITxObject source, string outputPath, Action<string> onLog)
         {
+            return GenerateCgrForObject(source, outputPath, onLog, null);
+        }
+
+        internal string GenerateCgrForObject(ITxObject source, string outputPath, Action<string> onLog,
+            TxTransformation toolInverse)
+        {
             if (source == null) throw new ArgumentNullException("source");
             if (string.IsNullOrEmpty(outputPath)) throw new ArgumentNullException("outputPath");
 
@@ -806,9 +812,8 @@ namespace TxTools.ExportByColor
             if (string.IsNullOrEmpty(outputDir)) throw new ArgumentException("输出路径必须包含目录", "outputPath");
             Directory.CreateDirectory(outputDir);
 
-            TxTransformation toolInverse = null;
             var locatableSource = source as ITxLocatableObject;
-            if (locatableSource != null)
+            if (toolInverse == null && locatableSource != null)
             {
                 try { toolInverse = locatableSource.AbsoluteLocation.Inverse; }
                 catch (Exception ex) { SafeLog(onLog, "[CGR] 工具自身坐标读取失败，将使用世界坐标：" + ex.Message); }

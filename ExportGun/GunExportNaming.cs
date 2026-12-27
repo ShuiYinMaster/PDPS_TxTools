@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.IO;
 using System.Text.RegularExpressions;
 
 namespace TxTools.ExportGun
@@ -22,6 +23,20 @@ namespace TxTools.ExportGun
                 if (usedNames.Add(candidate)) return candidate;
             }
             throw new InvalidOperationException("几何名称序号已超出范围。");
+        }
+
+        internal static string NextXmlPath(string directory, string operation, DateTime batchTime, ref int sequence)
+        {
+            string stem = Regex.Replace(operation ?? "", @"[/\\:*?""<>|\x00-\x1f]", "_").Trim().TrimEnd('.');
+            if (stem.Length == 0) stem = "操作";
+            if (stem.Length > 80) stem = stem.Substring(0, char.IsHighSurrogate(stem[79]) ? 79 : 80);
+            string prefix = stem + "_" + batchTime.ToString("yyyyMMdd_HHmmss", CultureInfo.InvariantCulture) + "_";
+            string path;
+            do
+            {
+                path = Path.Combine(directory, prefix + (++sequence).ToString("D3", CultureInfo.InvariantCulture) + ".3dxml");
+            } while (File.Exists(path) || Directory.Exists(path));
+            return path;
         }
 
         internal static string NextOperationName(string operationName, DateTime exportedAt, ISet<string> usedNames)

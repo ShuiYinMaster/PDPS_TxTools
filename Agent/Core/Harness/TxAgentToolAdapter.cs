@@ -112,7 +112,9 @@ namespace TxTools.Agent.Harness
             {
                 string output;
 
-                if (_offUiThread)
+                if (_tool is TxTools.Agent.Tools.ApplyDesignerImportTool designer)
+                    output = designer.Execute(input, _cancellation, host);
+                else if (_offUiThread)
                 {
                     // 阻塞等待用户交互的工具:必须留在后台线程,
                     // 否则主线程被 Send 占住,用户的点击永远派发不到 —— UI 直接冻死。
@@ -333,7 +335,7 @@ namespace TxTools.Agent.Harness
                     var value = JObject.Parse(text);
                     if ((value["ok"] != null && value["ok"].Type == JTokenType.Boolean && !(bool)value["ok"]) ||
                         (value["success"] != null && value["success"].Type == JTokenType.Boolean && !(bool)value["success"])) return "tool";
-                    if ((toolName == "apply_weld_workflow" || toolName == "apply_linkage" || toolName == "apply_weld_import" || toolName == "check_reachability" || toolName == "export_weld_screenshots") && (bool?)value["complete"] == false) return "partial";
+                    if ((toolName == "apply_pd_import" || toolName == "apply_weld_workflow" || toolName == "apply_linkage" || toolName == "apply_weld_import" || toolName == "check_reachability" || toolName == "export_weld_screenshots") && (bool?)value["complete"] == false) return "partial";
                     if (toolName == "correct_robot_base" && value["failures"] is JArray && ((JArray)value["failures"]).Count > 0) return "partial";
                     if (toolName == "scan_devices_z" || toolName == "align_devices_z") {
                         var summary = value["summary"] as JObject;

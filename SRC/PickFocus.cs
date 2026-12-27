@@ -98,10 +98,10 @@ namespace TxTools.Common
             return false;
         }
 
-        internal static IDisposable ListenForHostEscape(Form host, Func<bool> onEscape)
+        internal static IDisposable ListenForHostEscape(Form host, Func<bool> onEscape, Func<IntPtr, Keys, bool> nativeShortcut = null)
         {
             var hook = _nativeEscapeHook ?? (_nativeEscapeHook = new NativeEscapeHook());
-            return hook.ListenForHost(host, onEscape);
+            return hook.ListenForHost(host, onEscape, nativeShortcut);
         }
 
         // Form.Focus() 可能把焦点交回原 ActiveControl，用不参与 Tab 顺序的落点退出拾取。
@@ -315,10 +315,10 @@ namespace TxTools.Common
                 EnsureInstalled();
             }
 
-            public IDisposable ListenForHost(Form host, Func<bool> onEscape)
+            public IDisposable ListenForHost(Form host, Func<bool> onEscape, Func<IntPtr, Keys, bool> nativeShortcut)
             {
                 Register();
-                _activeHost = new HostEscapeBinding(this, host, onEscape);
+                _activeHost = new HostEscapeBinding(this, host, onEscape, nativeShortcut);
                 EnsureInstalled();
                 return _activeHost;
             }
@@ -375,7 +375,8 @@ namespace TxTools.Common
                 if (message.WParam != (UIntPtr)(uint)Keys.Escape)
                 {
                     if (!keyUp) _swallowEscape = false;
-                    return false;
+                    return !keyUp && _activeHost != null && _activeHost.TryShortcut(message.Window,
+                        (Keys)message.WParam.ToUInt32() | Control.ModifierKeys);
                 }
                 var root = GetAncestor(message.Window, 3);
                 if (_swallowEscape)
@@ -423,11 +424,22 @@ namespace TxTools.Common
                 private readonly Func<bool> _onEscape;
                 private bool _disposed;
 
-                public HostEscapeBinding(NativeEscapeHook hook, Form host, Func<bool> onEscape)
+                private readonly Func<IntPtr, Keys, bool> _nativeShortcut;
+
+                public bool TryShortcut(IntPtr window, Keys keys)
+                {
+                    if (_nativeShortcut == null || _host.IsDisposed || !_host.Visible || !_host.Enabled ||
+                        !_host.IsHandleCreated || window == IntPtr.Zero || Control.FromChildHandle(window) != null ||
+                        !IsNativeHostWindow(_host, window)) return false;
+                    return _nativeShortcut(window, keys);
+                }
+
+                public HostEscapeBinding(NativeEscapeHook hook, Form host, Func<bool> onEscape, Func<IntPtr, Keys, bool> nativeShortcut)
                 {
                     _hook = hook;
                     _host = host;
                     _onEscape = onEscape;
+                    _nativeShortcut = nativeShortcut;
                 }
 
                 public bool TryHandle(IntPtr window)

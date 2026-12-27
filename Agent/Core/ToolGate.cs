@@ -11,10 +11,7 @@
 //   所以按任务类型只暴露相关的那一组。改源码的会话不需要 CEE 信号工具,
 //   看场景的会话不需要 8 个代码工具。
 //
-// ── 必须按会话粒度决定 ──
-//   工具集一旦在会话中途变化,prompt 前缀就变了,缓存整个作废,
-//   之后每轮都按全价重算。所以 EnabledGroups 只在建 registry 时读一次,
-//   会话内不再变动。要换工具集就开新对话。
+// Harness 在每轮构建工具列表时读取组开关。
 
 using System;
 using System.Collections.Generic;
@@ -65,7 +62,7 @@ namespace TxTools.Agent.Core
         /// 默认启用的组。core(未分组的工具)始终启用,不需要列在这里。
         ///
         /// code 默认关闭 —— 8 个工具且只在改源码时有用,是最值得省的一组。
-        /// cee 默认关闭 —— 10 个工具,做虚拟调试才用。
+        /// cee 默认关闭，做虚拟调试才用。
         /// </summary>
         private static readonly HashSet<string> _enabled =
             new HashSet<string>(StringComparer.OrdinalIgnoreCase)
@@ -98,15 +95,14 @@ namespace TxTools.Agent.Core
             lock (_sync) { return _enabled.OrderBy(k => k, StringComparer.OrdinalIgnoreCase).ToList(); }
         }
 
+        internal static string[] GroupTools(string group) => Groups[group].ToArray();
+
         public static bool IsEnabled(string group)
         {
             lock (_sync) { return _enabled.Contains(group ?? ""); }
         }
 
-        /// <summary>
-        /// 开关一个组。【下次新建对话才生效】—— 会话中途改会击穿前缀缓存,
-        /// 而且模型已经基于旧工具集做过规划,中途抽走工具只会让它困惑。
-        /// </summary>
+        /// <summary>修改组配置，已发送给模型的工具列表不变。</summary>
         public static bool SetEnabled(string group, bool on)
         {
             if (string.IsNullOrWhiteSpace(group) || !Groups.ContainsKey(group)) return false;
@@ -177,7 +173,7 @@ namespace TxTools.Agent.Core
 
             var parts = off.Select(k => names.ContainsKey(k) ? names[k] : k);
             return "【当前未启用的能力】" + string.Join("、", parts)
-                 + "。用户要求这类操作时，说明需要先在设置里启用对应工具组并新建对话，不要试图用别的工具绕。";
+                 + "。用户要求这类操作时，可通过设置或 set_tool_groups 启用对应组，下一轮核对工具列表，不要绕过开关。";
         }
     }
 }

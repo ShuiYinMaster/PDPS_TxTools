@@ -421,7 +421,12 @@ namespace TxTools.ExportGun
         //  3. 焊枪信息
         // ════════════════════════════════════════════════════════════
         public static GunInfo GetGunFromOperation(OperationInfo op, string modelPath, Action<string> log)
+            => ReadGun(op, modelPath, log, out _, true);
+
+        internal static GunInfo ReadGun(OperationInfo op, string modelPath, Action<string> log,
+            out ITxObject tool, bool resolveModelPath)
         {
+            tool = null;
             if (log == null) log = Nop;
             try
             {
@@ -454,7 +459,8 @@ namespace TxTools.ExportGun
                 string toolName = robot?.Name ?? "UnknownTool";
                 try { dynamic dt = toolObj; toolName = (dt.Name as string) ?? toolName; } catch { }
 
-                string resolvedPath = ResolveModelPath(toolObj, toolName, modelPath, log);
+                tool = toolObj as ITxObject;
+                string resolvedPath = resolveModelPath ? ResolveModelPath(toolObj, toolName, modelPath, log) : null;
 
                 TxTransformation toolTx = null;
                 if (toolObj != null)

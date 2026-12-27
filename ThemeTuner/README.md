@@ -5,7 +5,16 @@
 ## 关于与更新
 
 - [帮助文档](https://shuiyinmaster.github.io/) 在默认浏览器打开。
-- 清理缓存仅处理系统临时目录中超过 24 小时的 TxTools 模型转换残留，执行前显示目录数量和大小。
+- 右上角赞助区显示微信收款码，左侧为“微信扫码赞助 / 感谢支持 TxTools”文案；底部不再保留“赞助（待开放）”按钮。
+- 收款码取自原始收款图，截取白色二维码卡片及少量绿色边框后等比缩放并量化为 128 色调色板 PNG，Base64 直接写在 `AboutForm.cs` 的 `SponsorQrPngBase64` 常量里，不新增外部文件或嵌入资源项。解码失败时静默隐藏图片，不影响关于页其余内容。
+- 清理缓存不按时间或固定白名单预过滤：点击后先扫描并打开选择框，列出全部项目（类别、项目、大小、修改时间、状态），由用户勾选后点「清理所选」再确认；正在使用的 PID 目录标注「使用中」但仍可选择。项目来源：
+  - `%TEMP%\TxTools-STEP-|CGR-|COJT-|JT_CGR_|Jt3dxml-<Guid>` 转换暂存目录；
+  - `%TEMP%\TxToolsCache` 下的缓存目录（`FootingPlanExport` 按运行逐项列出）；
+  - `%TEMP%\TxTools`（`TxToolsTemp.RootPath`，可由 `TXTOOLS_TEMP_ROOT` 覆盖）下各插件目录的每个子项；按 PID 分目录的容器（如 `Agent\WebView\<PID>`、`Agent\DshPet\<PID>`、`ToolsHub\WebView\<PID>`）逐进程列出；
+  - `%TEMP%\TxAgentDesktopPet\<会话>` 桌宠会话目录；
+  - `%LOCALAPPDATA%\TxTools\WebView2\<插件>` 与 `ResourceLibrary\WebView2` 整个 WebView2 配置（含登录、收藏与站点数据，名称中注明）；`RestorePoints`、`Logs`、`CodeBackups`、`Cgr` 以及 `%TEMP%\TxCgr`、`~\.txcgr` 也作为独立项目列出，`Cgr` 类注明可能被 CATIA 引用。
+- 不列为项目：各插件设置文件（`settings.json`、`preferences.json`、`libraries.json`、`drop.log` 等）、Roaming 目录下的 API 笔记与索引，以及仓库/开发临时文件。
+- 删除前递归校验重解析点（含链接或无法访问则跳过并计入失败），删除失败（被占用、无权限）不会中断其余项目；结果对话框显示清理项数、释放大小与跳过原因。
 
 - 项目：<https://github.com/ShuiYinMaster/PDPS_TxTools>
 - 发行版：<https://github.com/ShuiYinMaster/PDPS_TxTools/releases>
@@ -44,4 +53,6 @@ WebView2、Process Simulate SDK、CATIA COM 和 C1 控件使用各自专有许�
 | `ThemeTunerCmd.cs` | 命令注册与窗体启动 |
 | `ThemeTunerForm.cs` | 主题设置（预设、自定义色、扁平样式、日志开关） |
 | `AboutForm.cs` | 关于页、第三方组件清单、诊断信息复制 |
+| `ConversionCache.cs` | 扫描各插件临时/缓存项目并按用户选择清理（含重解析点校验与计量） |
+| `CacheCleanupDialog.cs` | 清理缓存选择框：勾选列表、排序、已选统计与确认 |
 | `ReleaseChecker.cs` | GitHub `releases/latest` 查询与版本比较 |

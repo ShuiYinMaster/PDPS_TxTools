@@ -3,9 +3,7 @@
 // 工具组开关入口。对应 Core/ToolGate —— 工具按组暴露,避免 40+ 个工具
 // 的 schema 挤占模型注意力。默认 code/cee 两组关闭。
 //
-// 注意:改开关【下次新建对话才生效】。会话中途改会击穿 prompt 前缀缓存,
-// 而且模型已经基于旧工具集做过规划。所以这里只管持久化 + 提示,
-// 不实时改 harness registry。
+// 本工具保存配置，Harness 在下一轮重建工具列表。
 
 using System;
 using System.Linq;
@@ -34,40 +32,25 @@ namespace TxTools.Agent.Core
         public override string Execute(JObject input)
         {
             var enabled = ToolGate.EnabledGroups();
-            foreach (var key in new[] { "enable", "disable" }) {
-                var values = input == null ? null : input[key];
-                if (values == null) continue;
-                if (!(values is JArray) || ((JArray)values).Any(t => t.Type != JTokenType.String || !ToolGate.AllGroups().Contains((string)t, StringComparer.OrdinalIgnoreCase))) return "Error: 工具组无效。可用: " + string.Join(", ", ToolGate.AllGroups());
-            }
             var sb = new StringBuilder();
-            sb.AppendLine("工具组(未列出的工具为核心工具,始终可用):");
+            sb.AppendLine("工具组配置（实际可调用工具以本轮工具列表为准）");
             foreach (var g in ToolGate.AllGroups())
             {
                 bool on = enabled.Contains(g);
                 sb.Append("  ").Append(on ? "[✓]" : "[✗]").Append(' ').Append(g);
-                sb.AppendLine("  (启用后加 " + Count(g) + " 个工具)");
+                sb.AppendLine("  " + string.Join(", ", ToolGate.GroupTools(g)));
             }
             sb.AppendLine();
-            sb.Append("当前启用: " + (ToolGate.EnabledGroups().Count == 0 ? "(无)" : string.Join(", ", enabled)));
+            sb.Append("当前启用: " + (enabled.Count == 0 ? "(无)" : string.Join(", ", enabled)));
             sb.AppendLine();
-            sb.Append("用 set_tool_groups 调整,【新建对话后生效】。");
+            sb.Append("用 set_tool_groups 调整，下一轮核对工具列表。");
             return sb.ToString();
         }
 
-        private static int Count(string group)
-        {
-            // 简化:组内工具数无法从 ToolGate 公开 API 拿到,直接用工具名集合统计太绕,
-            // 这里返回模糊描述即可 —— 详细清单在 ToolGate 的组定义里。
-            var map = new System.Collections.Generic.Dictionary<string, int>(System.StringComparer.OrdinalIgnoreCase)
-            {
-                { "code", 8 }, { "cee", 10 }, { "doc", 5 }, { "view", 5 }, { "catia", 2 }, { "knowledge", 4 }
-            };
-            int n;
-            return map.TryGetValue(group, out n) ? n : 0;
-        }
+
     }
 
-    /// <summary>开/关工具组并持久化。变更,走审批;新建对话后生效。</summary>
+    /// <summary>开/关工具组并持久化。变更,走审批;下一轮核对工具列表。</summary>
     public sealed class SetToolGroupsTool : TxAgentToolBase
     {
         public override string Name { get { return "set_tool_groups"; } }
@@ -79,7 +62,7 @@ namespace TxTools.Agent.Core
                 return "开关工具组(如 code=改源码、cee=虚拟调试)。"
                      + "enable:要启用的组名数组;disable:要关闭的组名数组。"
                      + "不传则只列出当前状态。"
-                     + "【改动下次新建对话才生效】—— 当前会话的工具集不会变。"
+                     + "调整后下一轮核对工具列表。"
                      + "没列在组里的核心工具不受影响。";
             }
         }
@@ -101,39 +84,34 @@ namespace TxTools.Agent.Core
 
         public override string Execute(JObject input)
         {
-            var enabled = ToolGate.EnabledGroups();
+            foreach (var key in new[] { "enable", "disable" }) {
+                var values = input == null ? null : input[key];
+                if (values == null) continue;
+                if (!(values is JArray) || ((JArray)values).Any(t => t.Type != JTokenType.String || !ToolGate.AllGroups().Contains((string)t, StringComparer.OrdinalIgnoreCase))) return "Error: 工具组无效。可用: " + string.Join(", ", ToolGate.AllGroups());
+            }
+            var enable = input?["enable"]?.Values<string>().ToArray() ?? Array.Empty<string>();
+            var disable = input?["disable"]?.Values<string>().ToArray() ?? Array.Empty<string>();
+            if (enable.Intersect(disable, StringComparer.OrdinalIgnoreCase).Any())
+                return "Error: 同一工具组不能同时启用和关闭。";
             var changed = new System.Collections.Generic.List<string>();
-
-            var enArr = input != null ? input["enable"] as JArray : null;
-            if (enArr != null)
-                foreach (var t in enArr)
-                {
-                    var g = (string)t;
-                    if (string.IsNullOrWhiteSpace(g)) continue;
-                    if (ToolGate.SetEnabled(g.Trim(), true)) changed.Add("启用 " + g.Trim());
-                }
-
-            var disArr = input != null ? input["disable"] as JArray : null;
-            if (disArr != null)
-                foreach (var t in disArr)
-                {
-                    var g = (string)t;
-                    if (string.IsNullOrWhiteSpace(g)) continue;
-                    if (ToolGate.SetEnabled(g.Trim(), false)) changed.Add("关闭 " + g.Trim());
-                }
-
-            // 持久化,下次启动恢复
-            UserPrefsStore.UpdateToolGroups(ToolGate.SnapshotEnabled());
-
+            foreach (var group in ToolGate.AllGroups())
+            {
+                bool on = enable.Contains(group, StringComparer.OrdinalIgnoreCase);
+                if (!on && !disable.Contains(group, StringComparer.OrdinalIgnoreCase)) continue;
+                if (ToolGate.IsEnabled(group) != on && ToolGate.SetEnabled(group, on))
+                    changed.Add((on ? "启用 " : "关闭 ") + group);
+            }
+            if (changed.Count > 0) UserPrefsStore.UpdateToolGroups(ToolGate.SnapshotEnabled());
+            var enabled = ToolGate.EnabledGroups();
             var sb = new StringBuilder();
             if (changed.Count > 0)
                 sb.AppendLine("已" + string.Join("、", changed) + "。");
             else
                 sb.AppendLine("(未变更)");
 
-            sb.Append("当前启用: " + (enabled.Count == 0 ? "(无)" : string.Join(", ", ToolGate.EnabledGroups())));
+            sb.Append("当前启用: " + (enabled.Count == 0 ? "(无)" : string.Join(", ", enabled)));
             sb.AppendLine();
-            sb.Append("【新建对话后才生效】。未启用的能力见系统提示词底部的工具组说明。");
+            sb.Append("下一轮核对工具列表，组配置可用 list_tool_groups 查询。");
             return sb.ToString();
         }
     }

@@ -31,7 +31,7 @@ namespace TxTools.ProcessDesigner
         public override void Execute(object cmdParams)
         {
             ResourceImporterDrop.EnsureDesigner(OpenResources);
-            OpenResources(null);
+            OpenResources(cmdParams as string[]);
         }
 
         private static void OpenResources(string[] files) =>

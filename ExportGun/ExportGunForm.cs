@@ -136,7 +136,7 @@ namespace TxTools.ExportGun
         private TextBox _txtGunModel;
         private Button _btnBrowseGun;
         private TextBox _txtGunProductName;
-        private Button _btnExportGun;
+        private Button _btnExportGun, _btnGunXml;
         private Label _lblGunInfo;
         // TCP 选择
         private ComboBox _cmbTcp;                 // 多 TCP 下拉
@@ -1038,9 +1038,11 @@ namespace TxTools.ExportGun
             flow.Controls.Add(_chkExportTCP);
 
             _btnExportGun = MkFuncButton("导出插枪", Theme.BtnGun);
-            _btnExportGun.Margin = new Padding(0, 0, 0, 4);
             _btnExportGun.Click += new EventHandler(OnExportGun);
-            flow.Controls.Add(_btnExportGun);
+            _btnGunXml = MkFuncButton("导出3DXML", Theme.BtnGun);
+            _btnGunXml.Click += OnExportGunXml;
+            productTip.SetToolTip(_btnGunXml, "每个操作导出一个 3DXML，文件名包含操作名、时间和序号。");
+            flow.Controls.Add(BuildExportRow(_btnExportGun, _btnGunXml));
 
             card.Controls.Add(flow);
             return card;
@@ -2443,6 +2445,41 @@ namespace TxTools.ExportGun
         // ════════════════════════════════════════════════════════════
         //  导出插枪 — 拆分为 解析CGR + 构造参数 + 启动异步
         // ════════════════════════════════════════════════════════════
+        private void OnExportGunXml(object sender, EventArgs e)
+        {
+            if (!_chkPerOperationRef.Checked)
+            {
+                MessageBox.Show(this, "请先勾选“各操作使用自身坐标”，再导出插枪 3DXML。",
+                    "导出 3DXML", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                _chkPerOperationRef.Focus();
+                return;
+            }
+            if (!EnsureExportSelection(out _, out _)) return;
+            if ((_chkCustomGun.Checked || _chkExportTCP.Checked) &&
+                MessageBox.Show(this, "3DXML 使用各操作绑定的 PS 工具，不使用自定义模型，也不单独生成 TCP 坐标轴。继续导出？",
+                    "导出 3DXML", MessageBoxButtons.OKCancel, MessageBoxIcon.Information) != DialogResult.OK) return;
+
+            var ops = GetCheckedOpsClones();
+            if (!PrepareOperationReferences(ops)) return;
+            var p = BuildGunExportParams(ops, null);
+            using (var dialog = new FolderBrowserDialog
+            {
+                Description = "选择插枪 3DXML 输出目录（每个操作一个文件）"
+            })
+            {
+                if (dialog.ShowDialog(this) != DialogResult.OK) return;
+                p.OutputPath = dialog.SelectedPath;
+            }
+            SetBusy(true);
+            _svc.ExportGunXmlAsync(p, m => UI(() => Log(m)), pg => UI(() => SetProgress(pg)),
+                (ok, msg) => UI(() =>
+                {
+                    SetBusy(false);
+                    Log(msg, ok ? LogLevel.Ok : LogLevel.Error);
+                    ShowResult(ok, msg);
+                }));
+        }
+
         private void OnExportGun(object sender, EventArgs e)
         {
             HashSet<string> selKeys;
@@ -3022,7 +3059,7 @@ namespace TxTools.ExportGun
         // ════════════════════════════════════════════════════════════
         private void SetBusy(bool busy)
         {
-            _btnExportGun.Enabled = !busy;
+            _btnExportGun.Enabled = _btnGunXml.Enabled = !busy;
             _btnExportBall.Enabled = !busy;
             _btnPickFromSel.Enabled = !busy;
             _btnExportExcel.Enabled = !busy;
@@ -3115,11 +3152,12 @@ namespace TxTools.ExportGun
         private void ShowHelp()
         {
             MessageBox.Show(
-                "导出插枪 / 点云到 CATIA\n\n" +
+                "导出插枪 3DXML / 导出插枪与点云到 CATIA\n\n" +
                 "【参考坐标】使用PS原生坐标选择控件\n" +
                 "【拾取操作】方式1: 在上方原生列表内拾取，自动加入\n" +
                 "          方式2: 在PS选中后点击[拾取自PS]\n" +
-                "【导出】列表内的操作即为导出对象，点击底栏按钮",
+                "【导出3DXML】勾选“各操作使用自身坐标”，选择输出目录，每个操作单独输出一个文件（操作名_日期_时间_序号.3dxml）。\n" +
+                "未绑定参考坐标的操作使用世界坐标系。自定义模型和单独的 TCP 坐标轴仅用于 CATIA 导出。",
                 "帮助", MessageBoxButtons.OK, MessageBoxIcon.Information);
         }
 

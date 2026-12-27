@@ -14,7 +14,8 @@ namespace TxTools.FenceBuilder
             internal TxComponent Owner;
             internal TxVector Start, End;
             internal FenceParameters Style;
-            internal string Summary => $"净宽 {FencePanelEdit.Length(Start, End):F2} · 高 {Style.MeshHeight:F2} · 底边 Z {Start.Z:F2} mm";
+            internal (int Count, double Width) Split => SplitFill(FencePanelEdit.Length(Start, End), Style);
+            internal string Summary => $"{Split.Count} 片 × {Split.Width:F2} mm · 高 {Style.MeshHeight:F2} · 底边 Z {Start.Z:F2} mm";
         }
 
         internal static GapPlan PlanPostGap(TxSolid first, TxSolid second, FenceParameters defaults, Action<string> log)
@@ -48,6 +49,8 @@ namespace TxTools.FenceBuilder
                 .OrderByDescending(panel => Math.Abs(Dot(axis, Direction(panel.Hinge, panel.Latch)))).FirstOrDefault();
             var parameters = ResourceStyle(owner, defaults);
             var style = neighbour == null ? parameters.Copy() : ReadPanelStyle(neighbour, null, null, a.Z, parameters, log);
+            style.BaseplateMode = FindBaseplate(solids, a) == null ? BaseplateMode.None : BaseplateMode.WithBaseplate;
+            style.PostColor = PartColor(first, parameters.PostColor, log);
             var left = ReadPostEdge(first, axis);
             var right = ReadPostEdge(second, axis);
             double startInset = left.HalfSpan + style.PostGap, endInset = right.HalfSpan + style.PostGap;
@@ -67,6 +70,7 @@ namespace TxTools.FenceBuilder
             var unresolved = FencePanelEdit.UnresolvedPanelParts(solids, panels);
             if (unresolved.Any(part => BoundsCrossGap(part, start, end, style.MeshHeight)))
                 throw new InvalidOperationException("空段内有未识别的围栏部件，请先检查该区段。");
+            SplitFill(width, style);
             return new GapPlan { Owner = owner, Start = start, End = end, Style = style };
         }
 
@@ -87,13 +91,86 @@ namespace TxTools.FenceBuilder
             return Clip(start.X, end.X, low.X, high.X) && Clip(start.Y, end.Y, low.Y, high.Y);
         }
 
-        internal static FencePanelEdit FillPostGap(TxSolid first, TxSolid second, FenceParameters defaults,
+        internal static IEnumerable<(TxVector Start, TxVector End, TxVector NextPost)> FillSpans(
+            TxVector a, TxVector b, FenceParameters style)
+        {
+            var (count, width) = SplitFill(FencePanelEdit.Length(a, b), style);
+            var axis = Direction(a, b);
+            double gap = style.PostWidth + 2 * style.PostGap;
+            for (int i = 0; i < count; i++)
+            {
+                var start = FenceDoubleGate.Along(a, axis, i * (width + gap));
+                var end = FenceDoubleGate.Along(start, axis, width);
+                yield return (start, end, i + 1 == count ? null : FenceDoubleGate.Along(end, axis, gap / 2));
+            }
+        }
+
+        internal static void PreviewFill(TxVector a, TxVector b, FenceParameters style, FenceViewport.EditPreview preview)
+        {
+            var axis = Direction(a, b);
+            foreach (var section in FillSpans(a, b, style))
+            {
+                preview.Panel(section.Start, section.End, style, FenceViewport.EditPreview.Added);
+                var node = section.NextPost;
+                if (node != null) preview.Post(new TxVector(node.X, node.Y, node.Z - style.GroundClearance),
+                    axis, style, FenceViewport.EditPreview.Added);
+            }
+        }
+
+        internal static List<FencePanelEdit> BuildFill(TxComponent owner, TxVector a, TxVector b, FenceParameters style,
+            TxSolid first, TxSolid last, SceneCreationBatch batch, List<ITxObject> created, Action<string> log)
+        {
+            var result = new List<FencePanelEdit>();
+            var axis = Direction(a, b);
+            void Record(TxSolid part) { batch.Add(part); created.Add(part); }
+            TxGroup Group(string prefix, List<TxSolid> members)
+            {
+                var group = FenceGeometryBuilder.TryCreateGroup(owner, prefix + Guid.NewGuid().ToString("N"), members, log) as TxGroup;
+                if (group != null) { batch.AddNewContainer(group); created.Add(group); }
+                return group;
+            }
+            foreach (var section in FillSpans(a, b, style))
+            {
+                SceneUndoScope.EnsureActiveDocument();
+                var support = last;
+                if (section.NextPost != null)
+                {
+                    var posts = new BuildResult();
+                    double ground = a.Z - style.GroundClearance;
+                    try
+                    {
+                        FenceGeometryBuilder.BuildOnePost(owner, new PostPlacement { CenterXY = section.NextPost, DirAlong = axis },
+                            style, new FenceLayout { GroundZ = ground }, posts, log, true);
+                    }
+                    finally { foreach (var part in posts.CreatedSolids) Record(part); }
+                    if (posts.PostCount != 1 || posts.BaseplateCount != (style.BaseplateMode == BaseplateMode.WithBaseplate ? 1 : 0))
+                        throw new InvalidOperationException("补片中间立柱或底板未完整生成。");
+                    support = posts.CreatedSolids[0];
+                    FencePanelEdit.RegisterPost(support, ground);
+                    Group("Post_Edit_", posts.CreatedSolids);
+                }
+                var mesh = new BuildResult();
+                FenceGeometryBuilder.BuildPanelGeometry(owner, section.Start, axis, Left(axis),
+                    FencePanelEdit.Length(section.Start, section.End), style, mesh, log, true, registered: Record);
+                if (mesh.CreatedSolids.Count != 5) throw new InvalidOperationException("围栏补片未完整生成。");
+                var panel = FencePanelEdit.Register(owner, Group("Panel_Edit_", mesh.CreatedSolids), mesh.CreatedSolids,
+                    section.Start, section.End, new FencePanelData { Height = style.MeshHeight, StartSupportId = first.Id, EndSupportId = support.Id });
+                VerifyPanelEndpoints(panel, section.Start, section.End);
+                result.Add(panel);
+                first = support;
+            }
+            return result;
+        }
+
+        internal static List<FencePanelEdit> FillPostGap(TxSolid first, TxSolid second, FenceParameters defaults,
             Action<string> log, out List<ITxObject> created)
         {
             var plan = PlanPostGap(first, second, defaults, log);
             FencePanelEdit.SetEditingScope(plan.Owner);
-            return BuildEditedPanel(plan.Owner, plan.Start, plan.End, plan.Style, first.Id, second.Id,
-                Array.Empty<FencePanelEdit>(), true, log, out created);
+            var batch = new SceneCreationBatch();
+            created = new List<ITxObject>();
+            try { return BuildFill(plan.Owner, plan.Start, plan.End, plan.Style, first, second, batch, created, log); }
+            catch { batch.RemoveCreated(log); throw; }
         }
 
         private static (double HalfSpan, double Top) ReadPostEdge(TxSolid post, TxVector axis)
@@ -218,9 +295,9 @@ namespace TxTools.FenceBuilder
         }
 
         internal static FencePanelEdit RestoreGatePanel(FencePanelEdit gate, FenceParameters defaults,
-            Action<string> log, out List<ITxObject> created)
+            Action<string> log, out List<ITxObject> created, bool? singleHinge = null)
         {
-            if (!gate.Data.IsGate) throw new InvalidOperationException("请选择要恢复的单开门或双开门。");
+            if (!gate.Data.IsGate) throw new InvalidOperationException("请选择要恢复的安全门。");
             if (gate.Solids.Any(part => !part.IsValid() || !part.CanBeDeleted))
                 throw new InvalidOperationException("门含有锁定或失效的部件，无法恢复为网片。");
             var owner = gate.Owner;
@@ -235,7 +312,7 @@ namespace TxTools.FenceBuilder
             style.MeshColor = gate.Data.MeshArgb == 0 ? parameters.MeshColor : Color.FromArgb(gate.Data.MeshArgb);
             var support = ReadTopology(new[] { gate }, ReadPosts(FencePanelEdit.Owned<TxSolid>(owner))).Single();
             return BuildEditedPanel(owner, gate.Hinge, gate.Latch, style, Id(support.StartPost) ?? gate.Data.StartSupportId,
-                Id(support.EndPost) ?? gate.Data.EndSupportId, new[] { gate }, true, log, out created);
+                Id(support.EndPost) ?? gate.Data.EndSupportId, new[] { gate }, true, log, out created, singleHinge: singleHinge);
         }
 
         private static FenceParameters ResourceStyle(TxComponent owner, FenceParameters defaults) =>
@@ -243,7 +320,7 @@ namespace TxTools.FenceBuilder
 
         private static FencePanelEdit BuildEditedPanel(TxComponent owner, TxVector start, TxVector end, FenceParameters style,
             string startSupport, string endSupport, IReadOnlyList<FencePanelEdit> replaced, bool buildMesh,
-            Action<string> log, out List<ITxObject> created, TxSolid removePost = null)
+            Action<string> log, out List<ITxObject> created, TxSolid removePost = null, bool? singleHinge = null)
         {
             double width = FencePanelEdit.Length(start, end);
             if (width < FenceLayoutPlanner.MinimumDrawnPanelWidth(style) ||
@@ -269,6 +346,12 @@ namespace TxTools.FenceBuilder
                     new FencePanelData { Id = original?.Data.Id ?? Guid.Empty, Height = style.MeshHeight,
                         StartSupportId = startSupport, EndSupportId = endSupport, CornerNeighbourId = original?.Data.CornerNeighbourId });
                 VerifyPanelEndpoints(panel, start, end);
+                if (singleHinge.HasValue)
+                {
+                    var initial = new HashSet<string>(panel.Solids.Select(s => s.Id));
+                    panel.MakeGate(singleHinge.Value, log);
+                    foreach (var part in panel.Solids.Where(s => !initial.Contains(s.Id))) { batch.Add(part); parts.Add(part); }
+                }
                 if (replaced.Count != 0) FencePanelEdit.DeleteSelection(replaced, log, () => removed = true, requiredPost: removePost);
                 return panel;
             }

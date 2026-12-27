@@ -45,6 +45,27 @@ namespace TxTools.FenceBuilder
                             { Color = color, Pickable = false, AlwaysOnTop = true });
             }
 
+            internal void Line(TxVector from, TxVector to, TxColor color, bool arrow = false)
+            {
+                double length = FencePanelEdit.Length(from, to);
+                if (length < 0.01) return;
+                var identity = new TxTransformation();
+                void Segment(TxVector a, TxVector b) => _preview.AddElement(new TxManipulatorLineElementData(identity, a, b)
+                    { Color = color, Pickable = false, AlwaysOnTop = true });
+                Segment(from, to);
+                HasElements = true;
+                if (!arrow) return;
+                double x = (to.X - from.X) / length, y = (to.Y - from.Y) / length;
+                foreach (int side in new[] { -1, 1 })
+                    Segment(to, new TxVector(to.X - x * 60 - side * y * 25, to.Y - y * 60 + side * x * 25, to.Z));
+            }
+
+            internal void Bounds(ITxObject item, TxColor color)
+            {
+                var box = new TxBoundingBoxCalculator(new TxObjectList { item }) { Orientation = new TxTransformation() }.CalculateBoundingBox();
+                if (box != null && !box.IsEmpty) AddOutline(box.Lower, box.Higher, color, point => point);
+            }
+
             internal void Marker(TxVector point, TxColor color, double radius = 20)
             {
                 _preview.AddElement(new TxManipulatorSphereElementData(new TxTransformation { Translation = point }, radius)

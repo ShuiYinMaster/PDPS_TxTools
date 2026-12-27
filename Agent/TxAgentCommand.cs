@@ -340,6 +340,10 @@ namespace TxTools.Agent
 
             // 1) 原子工具 (能力的基本积木；越细，配方能组合出的解法越多)
             reg.Register(new PluginCatalogTool(reg));
+            var designer = new PreviewDesignerImportTool();
+            reg.Register(designer);
+            reg.Register(new ApplyDesignerImportTool(designer));
+            reg.Register(new DesignerImportResultTool(designer));
             var workflow = new PreviewWeldWorkflowTool();
             reg.Register(workflow);
             reg.Register(new ApplyWeldWorkflowTool(workflow));
@@ -431,7 +435,7 @@ namespace TxTools.Agent
             reg.Register(new CodeBuildTool());         // 读：编译工作区项目(只回错误诊断)
 
             // 4.7) 工具组开关 —— 工具按组暴露(ToolGate),code/cee 默认关;
-            //      开关持久化,新建对话后生效
+            //      开关持久化，Harness 每轮重建工具列表
             reg.Register(new ListToolGroupsTool());    // 读：列出工具组及启用状态
             reg.Register(new SetToolGroupsTool());     // 变更：开/关工具组(需审批)
 
