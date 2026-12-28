@@ -21,8 +21,8 @@ namespace TxTools.CatiaPartTree.Conversion
                 data[offset + 1] == 4 && data[offset + 2] == 4)
             {
                 byte slot = data[offset + 3], alpha = data[offset + 4];
-                // The unbound style has no RGB. ExportByColor's compact/line CGR
-                // stores opacity in slot 3, packed 3DRep uses slot 4 with flag 0x80.
+                // Native CGR and 3DRep use slot 4 with flag 0x80. Keep reading
+                // older exports that stored opacity in slot 3 without the flag.
                 if (slot == 0xfd && BitConverter.ToUInt32(data, offset + 4) == 0xff) return null;
                 if (slot == 0xff || ((style & 0x80) == 0 && alpha == 255))
                 {

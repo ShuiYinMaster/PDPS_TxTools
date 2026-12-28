@@ -239,7 +239,7 @@ namespace TxTools.ExportByColor
                 w.Write(FaceStyle(0x20, color));payload=ms.ToArray();
             }
             var bounds=Bounds(vs,order.ToArray());
-            leaves.Add(WriteCompactLeaf(payload,bounds,checked((uint)picks.Position)));
+            leaves.Add(WriteCompactLeaf(payload,bounds,checked((uint)picks.Position),color));
             using(var w=new BinaryWriter(picks,System.Text.Encoding.UTF8,true)) WriteCompactPick(w,bounds);
         }
     }

@@ -51,6 +51,12 @@ namespace TxTools.ExportByColor
         internal static int[] ConvertCancelable(string source, string directory, string decoder, string output,
             double[] placement, CgrBackend backend, bool reconstruct, Action<string> log, int timeoutMs,
             CancellationToken cancellation, bool localPrototype = false, byte opacity = 255)
+            => ConvertForCatia(source, directory, decoder, output, placement, backend, reconstruct, log, timeoutMs,
+                cancellation, localPrototype, opacity, out _);
+
+        internal static int[] ConvertForCatia(string source, string directory, string decoder, string output,
+            double[] placement, CgrBackend backend, bool reconstruct, Action<string> log, int timeoutMs,
+            CancellationToken cancellation, bool localPrototype, byte opacity, out byte? uniformOpacity)
         {
             cancellation.ThrowIfCancellationRequested();
             Directory.CreateDirectory(directory);
@@ -85,6 +91,11 @@ namespace TxTools.ExportByColor
                     if (r.ReadString() != "JT-CGR-DONE-1") throw new InvalidDataException("Invalid conversion receipt");
                     counts = new[] { r.ReadInt32(), r.ReadInt32() };
                     if (counts[0] < 0 || counts[1] < 0) throw new InvalidDataException("Invalid cylinder counts");
+                    // Older receipts end after the counts. Never flatten unknown materials.
+                    int alpha = r.BaseStream.Position == r.BaseStream.Length ? -1 : r.ReadInt32();
+                    if (alpha < -1 || alpha > 255 || r.BaseStream.Position != r.BaseStream.Length)
+                        throw new InvalidDataException("Invalid CGR opacity receipt");
+                    uniformOpacity = alpha < 0 ? (byte?)null : (byte)alpha;
                 }
                 if (!File.Exists(stagedOutput)) throw new FileNotFoundException("JT worker produced no CGR", stagedOutput);
                 // Publication happens only after a clean exit and receipt; never import

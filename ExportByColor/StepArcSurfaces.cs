@@ -54,6 +54,141 @@ namespace TxTools.ExportByColor
             return new RingSection { Center = origin, Axis = n, Radius = radius };
         }
 
+        // A fan of flat slivers may fill the space between two samplings
+        // of the same rim. Absorb it only if the two directed rims and all
+        // fan edges cancel, and every chord stays within the deviation budget.
+        private static List<int[]> RimFan(List<int> a, List<int> b, ShellData sheet, CircleSpec circle)
+        {
+            var nodes = new HashSet<int>(a);
+            nodes.UnionWith(b);
+            var boundary = new HashSet<long>(CylinderEdgeComparer.Instance);
+            bool Add(int x, int y)
+            {
+                return boundary.Remove(DirectedKey(y, x)) || boundary.Add(DirectedKey(x, y));
+            }
+            foreach (var ring in new[] { a, b })
+                for (int j = 0; j < ring.Count; j++)
+                    if (!Add(ring[j], ring[(j + 1) % ring.Count])) return null;
+            var fan = new List<int[]>();
+            foreach (var t in sheet.Triangles)
+            {
+                if (!nodes.Contains(t[0]) || !nodes.Contains(t[1]) || !nodes.Contains(t[2])) continue;
+                for (int j = 0; j < 3; j++)
+                {
+                    int x = t[j], y = t[(j + 1) % 3];
+                    if (!Add(x, y)) return null;
+                    var half = Scale(Sub(sheet.Coords[y], sheet.Coords[x]), 0.5);
+                    var mid = Sub(Sub(sheet.Coords[y], half), circle.Center);
+                    if (Length(mid) < circle.Radius - 0.18) return null;
+                }
+                fan.Add(t);
+            }
+            return fan.Count > 0 && boundary.Count == 0 ? fan : null;
+        }
+
+        private static void StitchRoundBands(StepText writer, ShellData sheet, RingSection seed,
+            Dictionary<long, List<int[]>> bands, HashSet<int[]> covered, List<int> ids,
+            StepLineFaceResult result, CancellationToken token)
+        {
+            if (bands.Count < 2) return;
+            var v = sheet.Coords;
+            var axis = seed.Axis;
+            var radial = Ortho(axis);
+            var local = new ShellData { Coords = new List<double[]>() };
+            var circles = new Dictionary<long, CircleSpec>(CylinderEdgeComparer.Instance);
+            var rims = new Dictionary<int, HashSet<long>>();
+            var outlines = new List<List<int>>();
+            var domains = new List<Domain>();
+            var used = new List<List<int[]>>();
+            var fans = new Dictionary<int, List<int[]>>();
+            var uses = new Dictionary<int, int>();
+            foreach (var band in bands.Values)
+            {
+                token.ThrowIfCancellationRequested();
+                var ends = OpenRings(band);
+                if (ends == null || ends.Count != 2 || ends[0].Count + ends[1].Count != band.Count) continue;
+                var a = RimIndex(ends[0]);
+                var b = RimIndex(ends[1]);
+                if (a < 0 || b < 0 || a == b) continue;
+                var ca = circles[UndirectedKey(a, a) | CircleKeyBit];
+                var cb = circles[UndirectedKey(b, b) | CircleKeyBit];
+                double h = Dot(Sub(cb.Center, ca.Center), axis);
+                double dr = cb.Radius - ca.Radius;
+                if (Math.Abs(h) < 0.02 || Math.Abs(dr) > Math.Abs(h) * 6) continue;
+                int sign = Dot(RingNormal(ends[0], v), axis) > 0 ? 1 : -1;
+                if (Dot(RingNormal(ends[1], v), axis) * sign >= 0) continue;
+                var d = new Domain { SameSense = h * sign > 0, RefDirection = radial };
+                if (Math.Abs(dr) < 1e-9)
+                {
+                    d.IsCylinder = true;
+                    d.Cylinder = new ResolvedCylinder { Axis = axis, Origin = h > 0 ? ca.Center : cb.Center,
+                        Height = Math.Abs(h), Radius = ca.Radius };
+                }
+                else
+                {
+                    d.IsCone = true;
+                    d.Cone = new ConeSpec { Origin = dr > 0 ? ca.Center : cb.Center, Radius = Math.Min(ca.Radius, cb.Radius),
+                        Axis = h * dr > 0 ? axis : Scale(axis, -1), Ref = radial, SameSense = d.SameSense,
+                        SemiAngle = Math.Atan2(Math.Abs(dr), Math.Abs(h)) };
+                }
+                var loop = new Loop { IsOuter = true };
+                loop.Edges.Add(new HalfEdge { A = a, B = a, CircleDir = sign });
+                loop.Edges.Add(new HalfEdge { A = a, B = b });
+                loop.Edges.Add(new HalfEdge { A = b, B = b, CircleDir = -sign });
+                loop.Edges.Add(new HalfEdge { A = b, B = a });
+                d.Loops.Add(loop);
+                domains.Add(d);
+                used.Add(band);
+                foreach (int id in new[] { a, b })
+                    uses[id] = uses.ContainsKey(id) ? uses[id] + 1 : 1;
+            }
+            if (domains.Count < 2 || uses.Count >= domains.Count * 2) return;
+            foreach (var pair in fans)
+                if (!uses.ContainsKey(pair.Key) || uses[pair.Key] != 2) return;
+            var precise = new StepLineFaceOptions { CoordinateDecimals = 10, DirectionDecimals = 12 };
+            int checkpoint = writer.Count;
+            try { WriteDomains(writer, null, precise, result, null, null, local, null, domains, circles, null, ids); }
+            catch (InvalidDataException) { writer.Rollback(checkpoint); return; }
+            foreach (var band in used) covered.UnionWith(band);
+            foreach (var fan in fans.Values) covered.UnionWith(fan);
+
+            int RimIndex(List<int> ring)
+            {
+                var section = FitSection(ring, v);
+                if (section == null) return -1;
+                var edges = new HashSet<long>(CylinderEdgeComparer.Instance);
+                for (int j = 0; j < ring.Count; j++) edges.Add(UndirectedKey(ring[j], ring[(j + 1) % ring.Count]));
+                foreach (var pair in rims) if (pair.Value.SetEquals(edges)) return pair.Key;
+                double z = Dot(Sub(section.Center, seed.Center), axis);
+                var center = Sub(seed.Center, Scale(axis, -z));
+                double radius = section.Radius;
+                foreach (var circle in circles.Values)
+                    if (Math.Abs(circle.Radius - radius) < 0.002) { radius = circle.Radius; break; }
+                foreach (int vertex in ring)
+                {
+                    var delta = Sub(v[vertex], center);
+                    if (Math.Abs(Dot(delta, axis)) > 0.005 || Math.Abs(Length(delta) - radius) > 0.005) return -1;
+                }
+                for (int k = 0; k < outlines.Count; k++)
+                {
+                    var other = circles[UndirectedKey(k, k) | CircleKeyBit];
+                    if (fans.ContainsKey(k) || Math.Abs(other.Radius - radius) > 0.002 ||
+                        Length(Sub(other.Center, center)) > 0.002) continue;
+                    var fan = RimFan(outlines[k], ring, sheet, other);
+                    if (fan == null) continue;
+                    fans.Add(k, fan);
+                    return k;
+                }
+                int id = local.Coords.Count;
+                outlines.Add(ring);
+                local.Coords.Add(Sub(center, Scale(radial, -radius)));
+                rims.Add(id, edges);
+                circles.Add(UndirectedKey(id, id) | CircleKeyBit, new CircleSpec { Center = center,
+                    Axis = axis, Radius = radius, Ref = radial, StartVertex = id, EndVertex = id });
+                return id;
+            }
+        }
+
         private static ShellData WriteRoundSheets(StepText writer, ShellData sheet, StepLineFaceOptions options,
             List<int> ids, StepLineFaceResult result, CancellationToken token)
         {
@@ -96,8 +231,10 @@ namespace TxTools.ExportByColor
                 list.Add(t);
             }
             var covered = new HashSet<int[]>();
+            StitchRoundBands(writer, sheet, seed, bands, covered, ids, result, token);
             foreach (var band in bands.Values)
             {
+                if (covered.Contains(band[0])) continue;
                 var ends = OpenRings(band);
                 if (ends == null || ends.Count != 2 || ends[0].Count + ends[1].Count != band.Count) continue;
                 var a = FitSection(ends[0], v);
@@ -372,6 +509,7 @@ namespace TxTools.ExportByColor
                 var run = band.Panels;
                 if (run.Exists(p => used.Contains(p.Wall) || (p.Lip != null && used.Contains(p.Lip.Wall)))) continue;
                 var first = run[0]; var last = run[run.Count - 1];
+                if (run.Exists(p => p.Wall.Rgba != first.Wall.Rgba || p.Lip?.Wall.Rgba != first.Lip?.Wall.Rgba)) continue;
                 if (!open && (planes[first.Lower].Consumed || planes[first.Upper].Consumed ||
                     planes[first.Lower].IsCylinder || planes[first.Upper].IsCylinder ||
                     planes[first.Lower].IsCone || planes[first.Upper].IsCone)) continue;

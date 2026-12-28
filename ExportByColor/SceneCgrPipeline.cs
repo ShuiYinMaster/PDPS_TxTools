@@ -134,6 +134,43 @@ namespace TxTools.ExportByColor
             return error ?? "未能写入产品编号：" + name;
         }
 
+        // CATIA can retain an opaque occurrence style after loading or pasting
+        // a CGR. Never force one opacity onto a multi-material transparency map.
+        private void ApplyCatiaOpacity(Product instance, byte? uniformOpacity, string name, Action<string> log)
+        {
+            if (uniformOpacity == 255) return;
+            if (!uniformOpacity.HasValue)
+            {
+                SafeLog(log, "[透明度] " + name + "：保留 CGR 逐面材质，未覆盖实例透明度");
+                return;
+            }
+            int expected = uniformOpacity.Value;
+            try
+            {
+                var selection = _productDoc.Selection;
+                selection.Clear();
+                try
+                {
+                    selection.Add(instance);
+                    if (selection.Count2 != 1)
+                        throw new InvalidOperationException("未能单独选中新插入的实例");
+                    var properties = selection.VisProperties;
+                    properties.SetRealOpacity(expected, 1);
+                    var status = properties.GetVisibleOpacity(out int actual);
+                    if (status != INFITF.CatVisPropertyStatus.catVisPropertyDefined || actual != expected)
+                        throw new InvalidOperationException("CATIA 可见不透明度读回 " + actual + "（" + status + "）");
+                    SafeLog(log, "[透明度] " + name + "：CATIA 可见不透明度 " + actual + "/255");
+                }
+                finally { selection.Clear(); }
+            }
+            catch (Exception ex)
+            {
+                // Keep a successfully placed CGR. Do not retry insertion or
+                // apply the override to the shared reference or its parent.
+                SafeLog(log, "[透明度警告] " + name + "：预期不透明度 " + expected + "/255，" + ex.Message);
+            }
+        }
+
         private static string ReadCatiaPartNumber(Product product)
         {
             if (product == null) return null;
@@ -201,7 +238,8 @@ namespace TxTools.ExportByColor
                 {
                     if (source.Failure != null) Native.Add(device);
                     else Ready.Add(new EncodedDevice { Device = device.Data, ExportName = device.ExportName,
-                        Instance = device.ManualJt == null ? device : null, Path = source.Cgr, CylinderCounts = source.CylinderCounts });
+                        Instance = device.ManualJt == null ? device : null, Path = source.Cgr, CylinderCounts = source.CylinderCounts,
+                        UniformOpacity = source.UniformOpacity });
                 }
                 if (Interlocked.Decrement(ref remaining) == 0) Native.CompleteAdding();
             }
@@ -308,7 +346,13 @@ namespace TxTools.ExportByColor
                     catch (Exception ex) when (!cancellation.IsCancellationRequested) { result.Error = ex; }
 
                     long triangles = 0;
-                    foreach (var group in device.Data.Colors) triangles += group.Tris.Count;
+                    foreach (var group in device.Data.Colors)
+                    {
+                        if (group.Tris.Count == 0) continue;
+                        if (triangles == 0) result.UniformOpacity = group.Opacity;
+                        else if (result.UniformOpacity != group.Opacity) result.UniformOpacity = null;
+                        triangles += group.Tris.Count;
+                    }
                     if (result.Error != null || triangles == 0)
                     {
                         if (result.Error == null && (device.Source != null || device.ManualJt != null))

@@ -15,6 +15,7 @@ Export weld guns and weld-point clouds from Process Simulate to CATIA, with TCP 
 - 支持自定义焊枪数模、机器人当前 TCP，以及以 TCP 作为焊枪原点。
 - 可选择参考 `Component` 或 `Frame`，并显示当前坐标系/TCP 信息。
 - 将焊枪及点云数据写出到 CATIA，并在界面日志中显示处理状态。
+- 导出插枪 3DXML 时若部分操作失败，在输出目录生成 HTML 失败报告（操作名称、点数、失败原因），完成弹窗可直接打开报告。
 
 ## 基本用法
 

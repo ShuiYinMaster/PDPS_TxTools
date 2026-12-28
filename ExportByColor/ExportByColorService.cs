@@ -258,6 +258,7 @@ namespace TxTools.ExportByColor
             public string Path;
             public string SourcePath;
             public int[] CylinderCounts;
+            public byte? UniformOpacity = 255;
             public ThreeDXmlWriter.PartTicket PackagePart;
             public Cfv3EncodingStats Cfv3Stats;
             public Exception Error;
@@ -722,13 +723,15 @@ namespace TxTools.ExportByColor
                     if (result.Instance != null)
                         InsertStaticCgr(parent, current, before, deviceName, result.Instance, onLog);
                     else current.AddComponentsFromFiles(new object[] { result.Path }, "All");
-                    progress.Trace("CATIA 插入已返回", result.Device.Name);
+                    progress.Trace("CATIA 插入已返回", result.Device.Name + "，CGR 不透明度=" +
+                        (result.UniformOpacity.HasValue ? result.UniformOpacity.Value + "/255" : "逐面或未知"));
                     if (current.Count != before + 1) throw new InvalidOperationException("CATIA 未添加预期的单个 CGR 组件");
                     claimedFolders.Add((ownerKey, before + 1)); // A CGR leaf cannot own a later folder's children.
                     var instance = current.Item(before + 1);
                     var prototype = result.Instance?.Prototype;
                     NameCatiaOccurrence(parent, instance, before + 1, result.Device.Name, deviceName,
                         prototype?.CatiaSource == null, onLog);
+                    ApplyCatiaOpacity(instance, result.UniformOpacity, deviceName, onLog);
                     if (prototype != null && prototype.CatiaSource == null) prototype.CatiaSource = instance;
                     created = null;
                 }
@@ -1781,6 +1784,8 @@ namespace TxTools.ExportByColor
 
                     try
                     {
+                        // Reload may replace dev and discard its display override.
+                        byte deviceOpacity = readFaceMaterials ? ObjectOpacity(dev) : (byte)255;
                         List<GeometryInstance> geoms = EnumDeviceGeometries(dev, onLog, appearanceScope, cancellation, structure);
                         scene.Ensure();
                         if (geoms == null || geoms.Count == 0)
@@ -1793,7 +1798,6 @@ namespace TxTools.ExportByColor
                         }
 
                         bool nativeMaterials = readFaceMaterials && PsFaceMaterials.SupportsRuntime();
-                        byte deviceOpacity = readFaceMaterials ? ObjectOpacity(dev) : (byte)255;
                         if (readFaceMaterials && !nativeMaterials)
                             SafeLog(onLog, "[逐面颜色] 当前 PS 原生库组合未适配，沿用 SDK 颜色");
                         var colorIndex = new Dictionary<(int Surface, uint Rgba), ColorGroup>();
@@ -1846,6 +1850,8 @@ namespace TxTools.ExportByColor
                                     }
                                 }
                                 byte displayOpacity = readFaceMaterials ? ObjectOpacity(instance.Appearance ?? g) : (byte)255;
+                                if (readFaceMaterials && instance.Appearance != null && displayOpacity == 255)
+                                    displayOpacity = ObjectOpacity(g);
                                 if (displayOpacity == 255) displayOpacity = deviceOpacity;
                                 byte geometryOpacity = 255;
                                 if (materials == null && !TryGeometryMaterial(g, onLog, ref r, ref gg2, ref bb2, out geometryOpacity))

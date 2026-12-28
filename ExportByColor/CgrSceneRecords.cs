@@ -8,11 +8,10 @@ namespace TxTools.ExportByColor
         private static byte[] FaceStyle(byte style, Face color)
         {
             byte opacity = color.Opacity ?? 255;
-            // FD FF 00 00 00 is reserved for inherited color. Use the explicit
-            // opacity layout for the one RGBA value that collides with it.
-            if (opacity == 0xfd && (color.R | color.G | color.B) == 0)
-                return new byte[] { (byte)(style | 0x80), 4, 4, 255, opacity, 0, 0, 0 };
-            return new byte[] { style, 4, 4, opacity, 255, color.B, color.G, color.R };
+            // Native CFV2 uses A0 (compact) or B0 (feature) for explicit
+            // opacity. FF selects direct BGR, followed by the opacity byte.
+            if (opacity != 255) style |= 0x80;
+            return new byte[] { style, 4, 4, 255, opacity, color.B, color.G, color.R };
         }
 
         public const string SceneRecordVersion = "CGRSCENE-20261016-R7-variable-attributes";
@@ -118,14 +117,17 @@ namespace TxTools.ExportByColor
                         0, center, 0, branch ? ushort.MaxValue : (ushort)1023, branch ? (ushort)0 : (ushort)1);
         }
 
-        private static byte[] WriteCompactLeaf(byte[] payload, double[] bounds, uint pickOffset)
+        private static byte[] WriteCompactLeaf(byte[] payload, double[] bounds, uint pickOffset, Face material)
         {
             using (var ms = new MemoryStream()) using (var w = new BinaryWriter(ms))
             {
                 long start = BeginSceneEnvelope(w, 0x95);
                 var center = new[] { Finite(bounds[0]), Finite(bounds[1]), Finite(bounds[2]) };
+                // A transparent face owns its complete style. Leave the 95 header
+                // unbound (FD) as in native CGR, without an extra color override.
+                bool opaque = (material.Opacity ?? 255) == 255;
                 WriteSceneCommon(w, 0x20, 4, 0, Finite(bounds[9] + Math.Max(.2, bounds[9] * 1e-6)),
-                                 0, center, 0, 0xffffff01U, 255);
+                    0, center, 0, opaque ? 0xffffff01U : 1U, opaque ? (byte)0xff : (byte)0xfd);
                 w.Write(payload); EndSceneEnvelope(w, start, 0x95); Compact(w, pickOffset);
                 return ms.ToArray();
             }

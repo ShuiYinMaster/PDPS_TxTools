@@ -89,6 +89,7 @@ namespace TxTools.ExportByColor
             internal string Cgr;
             internal double[] BakedPlacement;
             internal int[] CylinderCounts;
+            internal byte? UniformOpacity;
             internal long MemoryMiB;
             internal readonly TaskCompletionSource<bool> Conversion = new TaskCompletionSource<bool>();
             internal Exception Failure;
@@ -219,9 +220,9 @@ namespace TxTools.ExportByColor
                         var token = stop.Token;
                         if (package == null)
                         {
-                            var counts = JtCgrProcessBridge.ConvertCancelable(job.Source, directory, decoder, job.Cgr,
-                                job.BakedPlacement, backend, reconstruct, null, 0, token, localPrototype: job.BakedPlacement == null,
-                                opacity: job.Opacity);
+                            var counts = JtCgrProcessBridge.ConvertForCatia(job.Source, directory, decoder, job.Cgr,
+                                job.BakedPlacement, backend, reconstruct, null, 0, token, job.BakedPlacement == null,
+                                job.Opacity, out job.UniformOpacity);
                             if (reconstruct) job.CylinderCounts = counts;
                             continue;
                         }

@@ -51,22 +51,23 @@ namespace TxTools.CatiaPartTree.Conversion
             using (var reader = new BinaryReader(file))
             {
                 string header = Encoding.ASCII.GetString(reader.ReadBytes(8));
-                if (header != "TXSTPM01" && header != "TXSTPM02")
+                if (header != "TXSTPM01" && header != "TXSTPM02" && header != "TXSTPM03")
                     throw new InvalidDataException("STEP 网格文件头无效。");
+                int colorBytes = header == "TXSTPM03" ? 4 : 3;
                 int vertices;
                 while ((vertices = reader.ReadInt32()) != 0)
                 {
                     int faces = reader.ReadInt32();
-                    if (header == "TXSTPM02" && vertices >= -3 && vertices <= -1 && faces > 0)
+                    if ((header == "TXSTPM02" || header == "TXSTPM03") && vertices >= -3 && vertices <= -1 && faces > 0)
                     {
                         FinishBody();
                         bodyName = (vertices == -1 ? "Solid_" : vertices == -2 ? "Shell_" : "Face_") + faces.ToString("D4");
                         continue;
                     }
-                    if (vertices < 3 || faces < 1 || 3L + 48L * vertices + 12L * faces + 4 > file.Length - file.Position ||
+                    if (vertices < 3 || faces < 1 || colorBytes + 48L * vertices + 12L * faces + 4 > file.Length - file.Position ||
                         vertices > int.MaxValue - points.Count || faces > int.MaxValue - triangles.Count)
                         throw new InvalidDataException("STEP 面网格范围无效。");
-                    byte[] rgb = reader.ReadBytes(3);
+                    byte[] rgb = reader.ReadBytes(colorBytes);
                     int start = points.Count;
                     for (int i = 0; i < vertices; i++)
                     {

@@ -58,13 +58,15 @@ internal static class CgrWorker
         }
         int inner = 0, outer = 0;
         Console.WriteLine("[JT isolated worker] " + CgrWriter.Version + "; source=" + source);
-        var holes = localPrototype
-            ? JtDirectBridge.ConvertLocalToCgr(source, decoder, output, backend, reconstruct, Console.WriteLine, opacity)
-            : JtDirectBridge.ConvertToCgrCore(source, directory, decoder, output, placement, backend, Console.WriteLine, reconstruct, opacity);
+        var holes = JtDirectBridge.ConvertCgrJob(source, directory, decoder, output, placement, backend,
+            Console.WriteLine, reconstruct, opacity, localPrototype, out byte? uniformOpacity);
         if (holes != null)
             foreach (var hole in holes) { if (hole.ExternalCylinder) outer++; else inner++; }
         using (var w = new BinaryWriter(File.Create(request + ".done")))
-        { w.Write("JT-CGR-DONE-1"); w.Write(inner); w.Write(outer); }
+        {
+            w.Write("JT-CGR-DONE-1"); w.Write(inner); w.Write(outer);
+            w.Write(uniformOpacity.HasValue ? (int)uniformOpacity.Value : -1);
+        }
         return 0;
     }
 }

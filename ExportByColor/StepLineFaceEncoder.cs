@@ -22,6 +22,8 @@ namespace TxTools.ExportByColor
         public List<float[]> Vertices = new List<float[]>();
         public List<int[]> Triangles = new List<int[]>();
         public List<int> TriangleSurface = new List<int>();
+        // Low to high bytes: red, green, blue, opacity. No entry means unstyled.
+        public readonly Dictionary<int, uint> SurfaceRgba = new Dictionary<int, uint>();
         public Dictionary<int, StepLineFaceCylinder> Cylinders = new Dictionary<int, StepLineFaceCylinder>();
     }
 
@@ -85,6 +87,8 @@ namespace TxTools.ExportByColor
     {
         private sealed class FaceRec
         {
+            public uint? Rgba;
+            public bool Omit;
             public int A, B, C;
             public int Surface;
             public double[] Normal;
@@ -136,6 +140,7 @@ namespace TxTools.ExportByColor
 
         private sealed class Domain
         {
+            public uint? Rgba;
             public bool IsCylinder;
             public readonly List<int> Faces = new List<int>();
             public double[] Normal;
@@ -165,7 +170,8 @@ namespace TxTools.ExportByColor
         private sealed class ShellData
         {
             public int InferredLoops;
-            public bool UnsupportedCap;
+            public readonly List<int> CapStarts = new List<int>();
+            public readonly HashSet<int> UnsupportedCaps = new HashSet<int>();
             public ShellData Original;
             public readonly List<ShellData> JoinedWalls = new List<ShellData>();
             public readonly List<ResolvedCylinder> BoreSurfaces = new List<ResolvedCylinder>();
@@ -235,11 +241,48 @@ namespace TxTools.ExportByColor
                 internal int Offset;       // parent-local entity count before the block
             }
             internal readonly List<int> SurfaceModels = new List<int>();
+            private readonly List<KeyValuePair<int, uint>> _finishes = new List<KeyValuePair<int, uint>>();
+            internal uint? SheetRgba;
+            internal void Paint(int entity, uint? rgba)
+            {
+                if (rgba.HasValue) _finishes.Add(new KeyValuePair<int, uint>(entity, rgba.Value));
+            }
+            internal void WritePresentation(int context)
+            {
+                if (_finishes.Count == 0) return;
+                var styles = new Dictionary<uint, int>();
+                var items = new List<int>();
+                foreach (var entry in _finishes)
+                {
+                    uint color = entry.Value;
+                    int style;
+                    if (!styles.TryGetValue(color, out style))
+                    {
+                        int rgb = Add("COLOUR_RGB(''," + Number((color & 255) / 255.0, 8) + "," +
+                            Number(((color >> 8) & 255) / 255.0, 8) + "," + Number(((color >> 16) & 255) / 255.0, 8) + ")");
+                        int fill = Add("FILL_AREA_STYLE_COLOUR('',#" + rgb + ")");
+                        int area = Add("FILL_AREA_STYLE('',(#" + fill + "))");
+                        string side = "#" + Add("SURFACE_STYLE_FILL_AREA(#" + area + ")");
+                        uint alpha = color >> 24;
+                        if (alpha < 255)
+                        {
+                            int trans = Add("SURFACE_STYLE_TRANSPARENT(" + Number(1 - alpha / 255.0, 8) + ")");
+                            side += ",#" + Add("SURFACE_STYLE_RENDERING_WITH_PROPERTIES(.NORMAL_SHADING.,#" + rgb + ",(#" + trans + "))");
+                        }
+                        int surface = Add("SURFACE_SIDE_STYLE('',(" + side + "))");
+                        int usage = Add("SURFACE_STYLE_USAGE(.BOTH.,#" + surface + ")");
+                        styles.Add(color, style = Add("PRESENTATION_STYLE_ASSIGNMENT((#" + usage + "))"));
+                    }
+                    items.Add(Add("STYLED_ITEM('',(#" + style + "),#" + entry.Key + ")"));
+                }
+                Add("MECHANICAL_DESIGN_GEOMETRIC_PRESENTATION_REPRESENTATION('',(#" + string.Join(",#", items) + "),#" + context + ")");
+            }
             private readonly List<Entry> _entries = new List<Entry>();
             private int _count;
             internal int Count { get { return _count; } }
             internal void Rollback(int count)
             {
+                _finishes.RemoveAll(p => p.Key > count);
                 while (_count > count && _entries.Count > 0)
                 {
                     Entry last = _entries[_entries.Count - 1];
@@ -262,6 +305,7 @@ namespace TxTools.ExportByColor
                 int offset = _count;
                 _entries.Add(new Entry { Block = block, Offset = offset });
                 foreach (int id in block.SurfaceModels) SurfaceModels.Add(id + offset);
+                foreach (var entry in block._finishes) Paint(entry.Key + offset, entry.Value);
                 _count += block._count;
                 return offset;
             }
@@ -437,6 +481,7 @@ namespace TxTools.ExportByColor
                 else writer.Add("SHAPE_REPRESENTATION_RELATIONSHIP('','',#" + representation + ",#" + sheets + ")");
             }
             writer.Add("SHAPE_DEFINITION_REPRESENTATION(#" + definitionShape + ",#" + representation + ")");
+            writer.WritePresentation(context);
 
             Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(path)));
             writer.Write(path, title);
@@ -475,7 +520,7 @@ namespace TxTools.ExportByColor
                     }
                 }
             }
-            RecoverOpenShells(partition, options, log, cancellation);
+            RecoverOpenShells(partition, part, options, log, cancellation);
             List<ShellData> shells = partition.Shells;
             if (filledHoles > 0 && log != null)
                 log("[STP 线面] " + (part.Name ?? "?") + "：闭合微小缺面 " + filledHoles + " 处");
@@ -551,19 +596,19 @@ namespace TxTools.ExportByColor
                 AddShellCounts(result, outcome.Result);
                 if (shells[i].InferredLoops > 0)
                 {
-                    result.RepairedSolids += outcome.BrepIds.Count;
+                    if (shells[i].CapStarts.Count > 0) result.RepairedSolids += outcome.BrepIds.Count;
                     foreach (var wall in shells[i].JoinedWalls) joined.Add(wall.Coords);
                 }
             }
             if (joined.Count > 0)
             {
                 partition.Sheets.RemoveAll(sheet => joined.Contains(sheet.Coords));
-                if (log != null) log("[STP 修复] 已按独立孔壁恢复凹孔 " + joined.Count + " 处");
+                if (log != null) log("[STP 修复] 已连接独立孔壁 " + joined.Count + " 处");
             }
             if (partition.Sheets.Count > 0)
             {
                 int start = result.SurfaceFaces;
-                AppendSheets(writer, part.Name, partition.Sheets, options, result, cancellation);
+                AppendSheets(writer, part, partition.Sheets, options, result, cancellation);
                 if (log != null) log("[STP 线面] " + part.Name + "：以开放曲面保留 " +
                     (result.SurfaceFaces - start) + " 个面，修复前开放边 " + partition.OpenEdges +
                     "，非流形边 " + partition.NonManifoldEdges + "。这些曲面不计入实体体积。");
@@ -628,12 +673,38 @@ namespace TxTools.ExportByColor
         }
 
         // Independent planar trims keep open and branching boundaries out of the solid topology.
-        private static void AppendSheets(StepText writer, string name, List<ShellData> sheets,
+        private static uint? Finish(StepLineFacePart part, int surface)
+        {
+            uint value;
+            return part.SurfaceRgba.TryGetValue(surface, out value) ? value : (uint?)null;
+        }
+
+        private static IEnumerable<ShellData> SheetMaterials(List<ShellData> sheets, StepLineFacePart part)
+        {
+            foreach (var sheet in sheets)
+            {
+                var byColor = new Dictionary<long, ShellData>();
+                for (int i = 0; i < sheet.Triangles.Count; i++)
+                {
+                    long color = (long?)Finish(part, sheet.Surfaces[i]) ?? -1;
+                    ShellData patch;
+                    if (!byColor.TryGetValue(color, out patch))
+                        byColor.Add(color, patch = new ShellData { Coords = sheet.Coords,
+                            Triangles = new List<int[]>(), Surfaces = new List<int>() });
+                    patch.Triangles.Add(sheet.Triangles[i]);
+                    patch.Surfaces.Add(sheet.Surfaces[i]);
+                }
+                foreach (var patch in byColor.Values) yield return patch;
+            }
+        }
+
+        private static void AppendSheets(StepText writer, StepLineFacePart part, List<ShellData> sheets,
             StepLineFaceOptions options, StepLineFaceResult result, CancellationToken cancellation)
         {
             var ids = new List<int>();
-            foreach (ShellData sheet in sheets)
+            foreach (ShellData sheet in SheetMaterials(sheets, part))
             {
+                writer.SheetRgba = Finish(part, sheet.Surfaces[0]);
                 if (sheet.Triangles.Count >= 6 && WritePerforatedSheet(writer, sheet.Triangles, sheet.Coords, options, ids, result)) continue;
                 var rest = WriteRoundSheets(writer, sheet, options, ids, result, cancellation);
                 var groups = SurfaceGroups(rest, cancellation);
@@ -672,12 +743,13 @@ namespace TxTools.ExportByColor
                     int placement = writer.Add("AXIS2_PLACEMENT_3D('',#" + first + ",#" + z + ",#" + x + ")");
                     int plane = writer.Add("PLANE('',#" + placement + ")");
                     int face = writer.Add("FACE_SURFACE('',(#" + bound + "),#" + plane + ",.T.)");
+                    writer.Paint(face, writer.SheetRgba);
                     ids.Add(writer.Add("OPEN_SHELL('',(#" + face + "))"));
                     result.SurfaceFaces++;
                 }
             }
             if (ids.Count == 0) return;
-            writer.SurfaceModels.Add(writer.Add("SHELL_BASED_SURFACE_MODEL(" + Text(name ?? "Surface") +
+            writer.SurfaceModels.Add(writer.Add("SHELL_BASED_SURFACE_MODEL(" + Text(part.Name ?? "Surface") +
                 ",(#" + string.Join(",#", ids) + "))"));
         }
 
@@ -731,11 +803,19 @@ namespace TxTools.ExportByColor
                     throw new InvalidDataException("STP 线面：" + error);
             }
             int faceCount = tri.Count;
+            uint? fallback = null;
+            foreach (int id in surfaces) if ((fallback = Finish(part, id)).HasValue) break;
             var faces = new List<FaceRec>(faceCount);
             double volume = 0;
             double[] volumeOrigin = coords.Count > 0 ? coords[0] : new double[3];
+            int patch = -1;
             for (int fi = 0; fi < faceCount; fi++)
             {
+                if (patch + 1 < shell.CapStarts.Count && shell.CapStarts[patch + 1] == fi) patch++;
+                int surface = fi < surfaces.Count ? surfaces[fi] : -1;
+                uint? finish = Finish(part, surface);
+                if (surface < int.MinValue + shell.JoinedWalls.Count)
+                    finish = Finish(part, shell.JoinedWalls[surface - int.MinValue].Surfaces[0]);
                 cancellation.ThrowIfCancellationRequested();
                 int[] t = tri[fi];
                 double[] p0 = coords[t[0]], p1 = coords[t[1]], p2 = coords[t[2]];
@@ -749,7 +829,9 @@ namespace TxTools.ExportByColor
                     A = t[0],
                     B = t[1],
                     C = t[2],
-                    Surface = fi < surfaces.Count ? surfaces[fi] : -1,
+                    Surface = surface,
+                    Rgba = finish ?? fallback,
+                    Omit = surface == InferredCap && (!options.KeepInferredCaps || shell.UnsupportedCaps.Contains(patch)),
                     Normal = new[] { cross[0] / length, cross[1] / length, cross[2] / length },
                     Area = area,
                     // Long thin slivers have unreliable normals; keep them eligible for
@@ -761,6 +843,29 @@ namespace TxTools.ExportByColor
             }
             if (!(volume > 0))
                 throw new InvalidDataException("STP 线面：三角网格不是外向绕序或体积为零");
+
+            // Colour a repair from the longest adjacent original edge, rather
+            // than whichever surface happened to be first in the part.
+            for (int cap = 0; cap < shell.CapStarts.Count; cap++)
+            {
+                int start = shell.CapStarts[cap];
+                int end = start;
+                int limit = cap + 1 < shell.CapStarts.Count ? shell.CapStarts[cap + 1] : faces.Count;
+                double longest = 0;
+                uint? color = fallback;
+                while (end < limit && faces[end].Surface == InferredCap)
+                {
+                    for (int k = 0; k < 3; k++)
+                    {
+                        var other = faces[opposite[end * 3 + k]];
+                        if (other.Surface == InferredCap) continue;
+                        double span = Length(Sub(coords[tri[end][k]], coords[tri[end][(k + 1) % 3]]));
+                        if (span > longest) { longest = span; color = other.Rgba; }
+                    }
+                    end++;
+                }
+                for (int j = start; j < end; j++) faces[j].Rgba = color;
+            }
 
             // Resolve cylinders: only untrimmed, fully closed walls with all vertices on
             // the analytic surface qualify. Anything else degrades to planar/facet faces.
@@ -885,7 +990,7 @@ namespace TxTools.ExportByColor
                         int g = opposite[f * 3 + k];
                         if (assigned[g]) continue;
                         FaceRec candidate = faces[g];
-                        if ((!options.KeepInferredCaps || shell.UnsupportedCap) && (candidate.Surface == InferredCap) != (face.Surface == InferredCap)) continue;
+                        if (candidate.Rgba != face.Rgba || candidate.Omit != face.Omit) continue;
                         // Sliver triangles have noisy normals; real creases (chamfer strips)
                         // keep the tight angle. Membership is bounded by the seed plane.
                         double requiredDot = candidate.Sliver || face.Sliver ? 0.5 : minNormalDot;
@@ -923,7 +1028,7 @@ namespace TxTools.ExportByColor
                                 int g = opposite[f * 3 + k];
                                 if (assigned[g] || !faces[g].Sliver) continue;
                                 FaceRec sliver = faces[g];
-                                if ((!options.KeepInferredCaps || shell.UnsupportedCap) && (sliver.Surface == InferredCap) != (faces[f].Surface == InferredCap)) continue;
+                                if (sliver.Rgba != faces[f].Rgba || sliver.Omit != faces[f].Omit) continue;
                                 if (Math.Abs(Dot(sliver.Normal, seedNormal)) < 0.5) continue;
                                 bool fits = true;
                                 foreach (int id in new[] { sliver.A, sliver.B, sliver.C })
@@ -1034,6 +1139,8 @@ namespace TxTools.ExportByColor
             // P2: promote complete circular cylinder rims to exact full-circle edges and
             // rewrite the adjacent planar loop so both faces share the same EDGE_CURVE.
             var circles = new Dictionary<long, CircleSpec>(CylinderEdgeComparer.Instance);
+            foreach (var domain in domains)
+                if (domain.Faces.Count > 0) domain.Rgba = faces[domain.Faces[0]].Rgba;
             PromoteCylinderRims(domains, coords, options, circles, log, part.Name, faces, opposite, faceDomain);
             int arcs = promoteBands ? PromoteArcBands(domains, coords, circles, cancellation, false) : 0;
             if (arcs > 0 && log != null) log("[STP] " + part.Name + nameSuffix + " 合并局部圆柱面 " + arcs);
@@ -1152,14 +1259,22 @@ namespace TxTools.ExportByColor
             // Keep temporary closure faces through rim matching and edge validation.
             // Suppress them only at serialization so the remaining rims stay analytic.
             var openRoots = new HashSet<int>();
-            if (surfaceShells == null && (!options.KeepInferredCaps || shell.UnsupportedCap) && shell.Original != null)
+            if (surfaceShells == null && (!options.KeepInferredCaps || shell.UnsupportedCaps.Count > 0) && shell.Original != null)
                 for (int di = 0; di < domains.Count; di++)
                 {
                     var d = domains[di];
-                    if (d.Consumed || d.Faces.Count == 0 || !d.Faces.TrueForAll(f => faces[f].Surface == InferredCap)) continue;
+                    if (d.Consumed || d.Faces.Count == 0 || !d.Faces.TrueForAll(f => faces[f].Omit)) continue;
                     d.Consumed = true;
                     openRoots.Add(FindRoot(parent, di));
                 }
+            // Use one style on a uniform solid, avoiding thousands of redundant
+            // STYLED_ITEMs on large dies. Open shells retain explicit face styles.
+            uint? solidColor = null;
+            if (surfaceShells == null && openRoots.Count == 0 && domains.Count > 0)
+            {
+                solidColor = domains[0].Rgba;
+                if (domains.Exists(d => !d.Consumed && d.Rgba != solidColor)) solidColor = null;
+            }
             // Emit faces.
             for (int di = 0; di < domains.Count; di++)
             {
@@ -1223,6 +1338,8 @@ namespace TxTools.ExportByColor
                     sameSense = domain.SameSense ? ".T." : ".F.";
                 }
                 domain.FaceEntityId = writer.Add("ADVANCED_FACE('',(" + boundText + "),#" + surfaceId + "," + sameSense + ")");
+                if (!solidColor.HasValue)
+                    writer.Paint(domain.FaceEntityId, surfaceShells == null ? domain.Rgba : writer.SheetRgba);
             }
 
             // Closed-shell grouping by shared edges.
@@ -1268,6 +1385,7 @@ namespace TxTools.ExportByColor
                 }
                 int shellEntity = writer.Add("CLOSED_SHELL('',(" + faceText + "))");
                 brepIds.Add(writer.Add("MANIFOLD_SOLID_BREP(" + Text(solidName) + ",#" + shellEntity + ")"));
+                writer.Paint(brepIds[brepIds.Count - 1], solidColor);
                 result.Solids++;
             }
             if (surfaceShells != null) return;
@@ -2406,6 +2524,8 @@ namespace TxTools.ExportByColor
             }
             bool sameSense = vote > 0;
 
+            uint? finish = domains[stripOrder[0]].Rgba;
+            if (stripOrder.Exists(index => domains[index].Rgba != finish)) return false;
             // Commit: synthetic outer seam vertex, circles, cone domain, consumed strips.
             int outerVertex = coords.Count;
             coords.Add(new[]
@@ -2458,6 +2578,7 @@ namespace TxTools.ExportByColor
 
             var coneDomain = new Domain
             {
+                Rgba = finish,
                 IsCone = true,
                 Cone = new ConeSpec
                 {

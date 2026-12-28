@@ -90,20 +90,22 @@ namespace TxTools.ResourceLibrary
             using (var reader = new BinaryReader(new BufferedStream(File.OpenRead(file))))
             {
                 string magic = Encoding.ASCII.GetString(reader.ReadBytes(8));
-                if (magic != "TXSTPM02" && magic != "TXSTPM01") throw new InvalidDataException("STEP 网格版本无效。");
+                if (magic != "TXSTPM01" && magic != "TXSTPM02" && magic != "TXSTPM03") throw new InvalidDataException("STEP 网格版本无效。");
+                bool rgba = magic == "TXSTPM03";
                 int vertices;
                 var points = new float[192];
                 while ((vertices = reader.ReadInt32()) != 0)
                 {
                     cancel.ThrowIfCancellationRequested();
                     int faces = reader.ReadInt32();
-                    if (magic == "TXSTPM02" && vertices >= -3 && vertices < 0 && faces > 0) continue;
+                    if ((rgba || magic == "TXSTPM02") && vertices >= -3 && vertices < 0 && faces > 0) continue;
                     if (vertices < 3 || vertices > 3000000 || faces < 1 ||
-                        48L * vertices + 12L * faces + 7 > reader.BaseStream.Length - reader.BaseStream.Position)
+                        (rgba ? 4L : 3L) + 48L * vertices + 12L * faces + 4 > reader.BaseStream.Length - reader.BaseStream.Position)
                         throw new InvalidDataException("STEP 面数据不完整。");
                     count = checked(count + faces);
                     CheckLimit(count);
                     byte r = reader.ReadByte(), g = reader.ReadByte(), b = reader.ReadByte();
+                    if (rgba) reader.ReadByte();
                     if (points.Length < vertices * 3) points = new float[vertices * 3];
                     for (int i = 0; i < vertices; i++)
                     {

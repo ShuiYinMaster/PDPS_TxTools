@@ -9,9 +9,13 @@ namespace TxTools.ExportByColor
     {
         // Only incomplete components enter this pass. Each trial owns its connectivity
         // and coordinates; an unsuccessful trial cannot modify the surface fallback.
-        private static void RecoverOpenShells(ShellPartition partition, StepLineFaceOptions options, Action<string> log, CancellationToken token)
+        private static void RecoverOpenShells(ShellPartition partition, StepLineFacePart part, StepLineFaceOptions options, Action<string> log, CancellationToken token)
         {
             var remaining = new List<ShellData>();
+            // Rebuilding a separate wall as one cylinder must not erase a
+            // material boundary. Mixed finishes remain as original sheets.
+            var walls = partition.Sheets.FindAll(w => w.Triangles.Count >= 16 && w.Triangles.Count <= 4096 &&
+                w.Surfaces.TrueForAll(id => Finish(part, id) == Finish(part, w.Surfaces[0])));
             foreach (var sheet in partition.Sheets)
             {
                 token.ThrowIfCancellationRequested();
@@ -23,12 +27,13 @@ namespace TxTools.ExportByColor
                     {
                         try
                         {
-                            recovered = TryCloseIsland(island, partition.Sheets, token);
-                            if (recovered != null && options.KeepInferredCaps && !options.AllowUnsupportedCaps &&
-                                !CapsSupported(recovered, partition, token))
+                            recovered = TryCloseIsland(island, walls, token);
+                            if (recovered != null && options.KeepInferredCaps && !options.AllowUnsupportedCaps)
                             {
-                                recovered.UnsupportedCap = true;
-                                if (log != null) log("[STP 修复] 补面缺少原网格支撑，保留解析开放壳");
+                                CheckCaps(recovered, partition, token);
+                                if (log != null && recovered.UnsupportedCaps.Count > 0)
+                                    log("[STP 修复] 缺少网格支撑，保留开口 " + recovered.UnsupportedCaps.Count +
+                                        "，保留已验证补面 " + (recovered.CapStarts.Count - recovered.UnsupportedCaps.Count));
                             }
                         }
                         catch (InvalidDataException ex)
@@ -196,12 +201,17 @@ namespace TxTools.ExportByColor
             }
             rings = OpenRings(s.Triangles);
             if (rings == null) throw new InvalidDataException("接缝不构成简单环");
+            // A separate sleeve can meet an opening on the far side of the
+            // body. Join both rims before attempting any blind-hole caps.
+            if (rings.Count > 1 && sheets.Count > 0) BridgeThroughBores(s, rings, sheets, token);
             foreach (var ring in rings)
             {
                 token.ThrowIfCancellationRequested();
                 if (new HashSet<int>(ring).Count != ring.Count || !PatchRing(s, ring, sheets))
                     throw new InvalidDataException("边界无法安全补面，环顶点 " + ring.Count + "，面积 " +
                         (Length(RingNormal(ring, s.Coords)) / 2).ToString("F2"));
+                // Wall bands precede the n-2 closing triangles. Tag only the cap.
+                s.CapStarts.Add(s.Triangles.Count - (ring.Count - 2));
             }
             int[] opposite;
             string error;
@@ -321,6 +331,65 @@ namespace TxTools.ExportByColor
         }
 
         private const int InferredCap = int.MaxValue;
+
+        private static void BridgeThroughBores(ShellData s, List<List<int>> rings, List<ShellData> walls,
+            CancellationToken token)
+        {
+            var paired = new HashSet<List<int>>();
+            var sections = new Dictionary<List<int>, RingSection>();
+            foreach (var ring in rings)
+            {
+                var section = FitSection(ring, s.Coords);
+                if (section != null) sections.Add(ring, section);
+            }
+            if (sections.Count < 2) return;
+            foreach (var rim in rings)
+            {
+                token.ThrowIfCancellationRequested();
+                RingSection near;
+                if (paired.Contains(rim) || !sections.TryGetValue(rim, out near)) continue;
+                foreach (var farRim in rings)
+                {
+                    if (farRim == rim || paired.Contains(farRim) || rim.Count != farRim.Count) continue;
+                    RingSection far;
+                    if (!sections.TryGetValue(farRim, out far) || Dot(near.Axis, far.Axis) > -0.99999 ||
+                        Math.Abs(near.Radius - far.Radius) > 0.005) continue;
+                    var span = Sub(far.Center, near.Center);
+                    double depth = Dot(span, near.Axis);
+                    if (depth < 0.05 || Length(Cross(span, near.Axis)) > 0.005) continue;
+                    int offset = farRim.FindIndex(id => Length(Sub(Sub(s.Coords[id], s.Coords[rim[0]]), span)) < 0.005);
+                    if (offset < 0) continue;
+                    int Opposite(int i) => farRim[(offset + rim.Count - i) % rim.Count];
+                    bool aligned = true;
+                    for (int j = 1; j < rim.Count; j++)
+                        if (Length(Sub(Sub(s.Coords[Opposite(j)], s.Coords[rim[j]]), span)) > 0.005) { aligned = false; break; }
+                    if (!aligned) continue;
+                    // Use the same full-wall checks as a blind bore, including
+                    // sampling at both ends. Never extrapolate across empty space.
+                    var match = walls.FindAll(w => !s.JoinedWalls.Contains(w) && w.Coords != s.Original.Coords &&
+                        w.Coords.TrueForAll(p =>
+                        {
+                            var d = Sub(p, near.Center);
+                            double z = Dot(d, near.Axis);
+                            return z >= -0.005 && z <= depth + 0.005 &&
+                                Math.Abs(Length(Cross(d, near.Axis)) - near.Radius) < 0.005;
+                        }) && w.Coords.Exists(p => Math.Abs(Dot(Sub(p, far.Center), near.Axis)) < 0.005));
+                    if (match.Count != 1) continue;
+                    int start = s.Triangles.Count;
+                    var floor = ExtendBore(s, rim, near.Axis, match);
+                    if (floor == rim) continue;
+                    int first = floor[0];
+                    for (int fi = start; fi < s.Triangles.Count; fi++)
+                        for (int j = 0; j < 3; j++)
+                            if (s.Triangles[fi][j] >= first) s.Triangles[fi][j] = Opposite(s.Triangles[fi][j] - first);
+                    s.Coords.RemoveRange(first, floor.Count);
+                    paired.Add(rim);
+                    paired.Add(farRim);
+                    break;
+                }
+            }
+            rings.RemoveAll(paired.Contains);
+        }
 
         private static void PatchTriangle(ShellData s, int a, int b, int c)
         {
@@ -559,8 +628,47 @@ namespace TxTools.ExportByColor
                 }
                 local.Coords[pair.Key] = p;
             }
+            // Four or more incident planes can overconstrain a shared point.
+            // Keep already fitted polygons fixed and refit short strips to their
+            // common edge. Triangles always follow their three final vertices.
+            var anchored = new HashSet<int>();
+            foreach (var d in domains)
+            {
+                var border = d.Loops[0].Edges;
+                if (border.Count > 3 && border.TrueForAll(e =>
+                    Math.Abs(Dot(d.Normal, Sub(local.Coords[e.A], d.Origin))) < 1e-9))
+                    foreach (var e in border) anchored.Add(e.A);
+            }
+            foreach (var d in domains)
+            {
+                var border = d.Loops[0].Edges;
+                if (border.Count != 4) continue;
+                int j = border.FindIndex(e => !anchored.Contains(e.A));
+                if (j < 0) continue;
+                var a = local.Coords[border[(j + 1) % 4].A];
+                var b = local.Coords[border[(j + 2) % 4].A];
+                var c = local.Coords[border[(j + 3) % 4].A];
+                var n = Cross(Sub(b, a), Sub(c, a));
+                if (Length(n) < 1e-9 || Math.Abs(Dot(n, d.Normal)) < 0.9998 * Length(n)) continue;
+                n = Scale(n, (Dot(n, d.Normal) > 0 ? 1 : -1) / Length(n));
+                int id = border[j].A;
+                var fit = Sub(v[id], Scale(n, Dot(n, Sub(v[id], a))));
+                if (Length(Sub(fit, v[id])) > 0.002) continue;
+                local.Coords[id] = fit;
+                d.Normal = n;
+                d.Origin = a;
+                foreach (var e in border) anchored.Add(e.A);
+            }
             domains.RemoveAll(d =>
             {
+                if (d.Loops[0].Edges.Count == 3 && groups[d.Faces[0]].Count == 1)
+                {
+                    var t0 = groups[d.Faces[0]][0];
+                    var n = TriangleNormal(local.Coords, t0);
+                    if (Length(n) < 1e-9 || Dot(n, d.Normal) < 0.9998 * Length(n)) return true;
+                    d.Normal = Scale(n, 1 / Length(n));
+                    d.Origin = local.Coords[t0[0]];
+                }
                 foreach (var e in d.Loops[0].Edges)
                 {
                     var p = local.Coords[e.A];
@@ -638,29 +746,31 @@ namespace TxTools.ExportByColor
 
         // Test the interior of inferred patches against the input only. Previously
         // repaired solids must never serve as evidence for a neighbouring bore.
-        private static bool CapsSupported(ShellData s, ShellPartition source, CancellationToken token)
+        private static void CheckCaps(ShellData s, ShellPartition source, CancellationToken token)
         {
             // Preserve the elementary triangular/quad gap repair. A circular
             // opening or a matched bore always takes the evidence path.
             int count = 0;
             foreach (int id in s.Surfaces) if (id == InferredCap && ++count > 2) break;
-            if (count <= 2 && s.JoinedWalls.Count == 0) return true;
+            if (count <= 2 && s.JoinedWalls.Count == 0) return;
             var samples = new List<double[]>();
             var edges = new HashSet<long>(CylinderEdgeComparer.Instance);
+            int patch = -1;
             for (int i = 0; i < s.Triangles.Count; i++)
             {
                 if (s.Surfaces[i] != InferredCap) continue;
                 token.ThrowIfCancellationRequested();
                 var t = s.Triangles[i];
                 var a = s.Coords[t[0]]; var b = s.Coords[t[1]]; var c = s.Coords[t[2]];
-                var p = new double[3];
+                if (patch + 1 < s.CapStarts.Count && s.CapStarts[patch + 1] == i) patch++;
+                var p = new double[] { 0, 0, 0, patch };
                 for (int k = 0; k < 3; k++) p[k] = (a[k] + b[k] + c[k]) / 3;
                 samples.Add(p);
                 for (int j = 0; j < 3; j++)
                 {
                     int x = t[j], y = t[(j + 1) % 3];
                     if (edges.Add(UndirectedKey(x, y))) continue;
-                    var mid = new double[3];
+                    var mid = new double[] { 0, 0, 0, patch };
                     for (int k = 0; k < 3; k++) mid[k] = (s.Coords[x][k] + s.Coords[y][k]) / 2;
                     samples.Add(mid);
                 }
@@ -668,8 +778,10 @@ namespace TxTools.ExportByColor
             samples.Sort((x, y) => x[0].CompareTo(y[0]));
             var matched = new bool[samples.Count];
             int remaining = samples.Count;
-            return MatchSamples(samples, matched, ref remaining, source.Sheets, token) ||
-                MatchSamples(samples, matched, ref remaining, source.Shells, token);
+            if (MatchSamples(samples, matched, ref remaining, source.Sheets, token) ||
+                MatchSamples(samples, matched, ref remaining, source.Shells, token)) return;
+            for (int i = 0; i < samples.Count; i++)
+                if (!matched[i]) s.UnsupportedCaps.Add((int)samples[i][3]);
         }
 
         // Visit source triangles once, restricting each test to samples within

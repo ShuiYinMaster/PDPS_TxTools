@@ -45,6 +45,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
+using System.Text;
 using System.Threading;
 using System.Windows.Forms;
 using Tecnomatix.Engineering;
@@ -2472,12 +2473,190 @@ namespace TxTools.ExportGun
             }
             SetBusy(true);
             _svc.ExportGunXmlAsync(p, m => UI(() => Log(m)), pg => UI(() => SetProgress(pg)),
-                (ok, msg) => UI(() =>
+                result => UI(() => OnGunXmlExportCompleted(result)));
+        }
+
+        private void OnGunXmlExportCompleted(GunXmlExportResult result)
+        {
+            SetBusy(false);
+            if (!result.Completed)
+            {
+                Log("✗ " + result.FatalError, LogLevel.Error);
+                ShowResult(false, result.FatalError);
+                return;
+            }
+            string summary = "已导出 " + result.Saved + " 个 3DXML 文件、" + result.Instances + " 个插枪实例。";
+            if (!result.HasFailures)
+            {
+                Log("✓ " + summary, LogLevel.Ok);
+                ShowResult(true, summary + "\n" + result.OutputDirectory);
+                return;
+            }
+            Log("✗ " + summary + "失败 " + result.Failed + " 个操作。" +
+                (string.IsNullOrEmpty(result.ReportPath) ? "" : "失败报告：" + result.ReportPath), LogLevel.Error);
+            ShowGunXmlFailureDialog(result, summary);
+        }
+
+        /// <summary>导出完成后的失败提示：引导用户直接打开 HTML 失败报告，而不是去翻运行日志。</summary>
+        private void ShowGunXmlFailureDialog(GunXmlExportResult result, string summary)
+        {
+            string report = result.ReportPath;
+            if (string.IsNullOrEmpty(report) || !File.Exists(report))
+            {
+                // 报告写不出时退化为弹窗列出失败操作，至少不让用户无处可查。
+                var fallback = new StringBuilder();
+                fallback.AppendLine(summary);
+                fallback.AppendLine("失败 " + result.Failed + " 个操作" +
+                    (string.IsNullOrEmpty(result.ReportError) ? "：" : "（失败报告生成失败：" + result.ReportError + "）："));
+                int shown = 0;
+                foreach (GunXmlExportItem item in result.Items)
                 {
-                    SetBusy(false);
-                    Log(msg, ok ? LogLevel.Ok : LogLevel.Error);
-                    ShowResult(ok, msg);
-                }));
+                    if (item.Succeeded) continue;
+                    if (++shown > 8) { fallback.AppendLine("……"); break; }
+                    fallback.AppendLine("· " + (string.IsNullOrEmpty(item.OperationName) ? "(未命名操作)" : item.OperationName)
+                        + "：" + item.FailureReason);
+                }
+                MessageBox.Show(this, fallback.ToString(), "导出完成（部分失败）",
+                    MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+
+            using (var dlg = new Form())
+            {
+                PluginUiPolicy.Attach(dlg);
+                dlg.Text = "插枪 3DXML 导出完成 — 部分失败";
+                dlg.StartPosition = FormStartPosition.CenterParent;
+                dlg.BackColor = FormUiKit.CardBack;
+                dlg.Font = FormUiKit.BaseFont;
+                dlg.MinimizeBox = false;
+                dlg.ShowInTaskbar = false;
+                dlg.Width = 620;
+                dlg.Height = 310;
+
+                var body = new TableLayoutPanel
+                {
+                    Dock = DockStyle.Fill,
+                    ColumnCount = 1,
+                    RowCount = 4,
+                    Padding = new Padding(16, 14, 16, 8)
+                };
+                body.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+                body.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+                body.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
+                body.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+                body.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+
+                var title = new Label
+                {
+                    Text = "导出完成，但有 " + result.Failed + " 个操作失败",
+                    AutoSize = true,
+                    Font = FormUiKit.TitleFont,
+                    ForeColor = Theme.StatusErr,
+                    Margin = new Padding(0, 0, 0, 6)
+                };
+                var detail = new Label
+                {
+                    Text = summary + "\r\n失败明细已汇总到 HTML 报告，写明每个失败操作的名称和原因。打开报告核对后，重新导出失败的操作即可；已成功的文件不受影响。",
+                    Dock = DockStyle.Fill,
+                    AutoSize = false,
+                    TextAlign = ContentAlignment.TopLeft,
+                    Font = FormUiKit.BaseFont,
+                    Margin = new Padding(0, 0, 0, 8)
+                };
+
+                var reportRow = new TableLayoutPanel
+                {
+                    Dock = DockStyle.Fill,
+                    ColumnCount = 2,
+                    RowCount = 1,
+                    AutoSize = true,
+                    Margin = new Padding(0, 0, 0, 6)
+                };
+                reportRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+                reportRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+                var reportCaption = new Label
+                {
+                    Text = "报告文件：",
+                    AutoSize = true,
+                    Anchor = AnchorStyles.Left,
+                    Font = FormUiKit.BaseFont,
+                    Margin = new Padding(0, 0, 4, 0)
+                };
+                var reportBox = new TextBox
+                {
+                    Text = report,
+                    ReadOnly = true,
+                    Dock = DockStyle.Fill,
+                    BackColor = Color.White,
+                    Font = FormUiKit.MonoFont,
+                    Margin = Padding.Empty
+                };
+                reportRow.Controls.Add(reportCaption, 0, 0);
+                reportRow.Controls.Add(reportBox, 1, 0);
+
+                // 用 FlowLayoutPanel + RightToLeft 让按钮靠右，主操作在最右侧
+                var pnlBtn = new FlowLayoutPanel
+                {
+                    Dock = DockStyle.Bottom,
+                    Height = 44,
+                    FlowDirection = FlowDirection.RightToLeft,
+                    Padding = new Padding(0, 8, 0, 6)
+                };
+                var btnOpenReport = MkFuncButton("打开失败报告", Theme.TxAccent.Color);
+                var btnOpenDir = MkFuncButton("打开输出目录", Theme.BtnMuted);
+                var btnClose = MkFuncButton("关闭", Theme.BtnDanger);
+                btnOpenReport.Click += delegate
+                {
+                    if (OpenReportFile(report)) dlg.Close();
+                };
+                btnOpenDir.Click += delegate { OpenOutputDirectory(result.OutputDirectory); };
+                btnClose.Click += delegate { dlg.Close(); };
+                pnlBtn.Controls.Add(btnOpenReport);
+                pnlBtn.Controls.Add(btnOpenDir);
+                pnlBtn.Controls.Add(btnClose);
+                dlg.AcceptButton = btnOpenReport;
+                dlg.CancelButton = btnClose;
+
+                body.Controls.Add(title, 0, 0);
+                body.Controls.Add(detail, 0, 1);
+                body.Controls.Add(reportRow, 0, 2);
+                body.Controls.Add(pnlBtn, 0, 3);
+                dlg.Controls.Add(body);
+
+                dlg.ShowDialog(this);
+            }
+        }
+
+        private bool OpenReportFile(string path)
+        {
+            try
+            {
+                Process.Start(new ProcessStartInfo(path) { UseShellExecute = true });
+                Log("[系统] 已打开失败报告：" + path, LogLevel.Info);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show(this, "无法打开报告：\n" + path + "\n\n" + ex.Message,
+                    "打开失败", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return false;
+            }
+        }
+
+        private void OpenOutputDirectory(string dir)
+        {
+            if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir))
+            {
+                MessageBox.Show(this, "输出目录不存在：\n" + (dir ?? "(空)"), "无法打开",
+                    MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+            try { Process.Start("explorer.exe", "\"" + dir + "\""); }
+            catch (Exception ex)
+            {
+                MessageBox.Show(this, "打开输出目录失败：" + ex.Message, "错误",
+                    MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
         }
 
         private void OnExportGun(object sender, EventArgs e)

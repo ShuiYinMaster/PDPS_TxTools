@@ -104,7 +104,7 @@ namespace TxTools.ExportGun
         }
 
         internal void ExportGunXmlAsync(GunExportParams p, Action<string> onLog,
-            Action<ExportProgress> onProgress, Action<bool, string> onComplete)
+            Action<ExportProgress> onProgress, Action<GunXmlExportResult> onComplete)
         {
             RunCatiaExport(() =>
             {
@@ -126,10 +126,12 @@ namespace TxTools.ExportGun
                     var geometry = new Dictionary<string, string>(StringComparer.Ordinal);
                     var batchTime = DateTime.Now;
                     int sequence = 0, saved = 0, instances = 0;
-                    var failures = new List<string>();
+                    var items = new List<GunXmlExportItem>();
                     foreach (var op in p.Operations)
                     {
                         if (op.Points.Count == 0) continue;
+                        var item = new GunXmlExportItem { OperationName = op.Name, PointCount = op.Points.Count };
+                        items.Add(item);
                         try
                         {
                             string output = GunExportNaming.NextXmlPath(p.OutputPath, op.Name, batchTime, ref sequence);
@@ -157,22 +159,52 @@ namespace TxTools.ExportGun
                                 new ExportProgress { Total = total, Current = current + count, CurrentItem = name }));
                             saved++;
                             instances += op.Points.Count;
+                            item.OutputPath = output;
                             log($"[3DXML] {op.Name}，{op.Points.Count} 个点 → {output}");
                         }
                         catch (Exception ex)
                         {
-                            failures.Add(op.Name + "：" + ex.Message);
-                            log("[3DXML] 导出失败：" + failures[failures.Count - 1]);
+                            item.FailureReason = DescribeFailure(ex);
+                            item.FailureDetail = ex.ToString();
+                            log("[3DXML] 导出失败：" + op.Name + "：" + item.FailureReason);
                         }
                         current += op.Points.Count;
                     }
-                    string result = $"已导出 {saved} 个 3DXML 文件、{instances} 个插枪实例。\n{p.OutputPath}";
-                    if (failures.Count > 0)
-                        result += $"\n失败 {failures.Count} 个操作，详见日志。\n" + failures[0];
-                    SafeComplete(onComplete, failures.Count == 0, result);
+
+                    var result = new GunXmlExportResult
+                    {
+                        Completed = true,
+                        OutputDirectory = p.OutputPath,
+                        Saved = saved,
+                        Instances = instances,
+                        Items = items
+                    };
+                    if (result.HasFailures)
+                    {
+                        try
+                        {
+                            result.ReportPath = GunXmlExportReport.Write(result, DateTime.Now);
+                            log("[3DXML] 失败报告：" + result.ReportPath);
+                        }
+                        catch (Exception ex)
+                        {
+                            result.ReportError = ex.Message;
+                            log("[3DXML] 失败报告生成失败：" + ex.Message);
+                        }
+                    }
+                    SafeComplete(onComplete, result);
                 }
                 catch (Exception ex)
-                { ReportFailure(new InvalidOperationException(stage + "：" + ex.Message, ex), onLog, onComplete); }
+                {
+                    string message = DescribeFatal(stage, ex);
+                    SafeLog(onLog, "[错误] " + ex);
+                    SafeComplete(onComplete, new GunXmlExportResult
+                    {
+                        Completed = false,
+                        FatalError = message,
+                        OutputDirectory = p.OutputPath
+                    });
+                }
                 finally
                 {
                     if (work != null)
@@ -180,6 +212,28 @@ namespace TxTools.ExportGun
                         catch (Exception ex) { log("[临时目录] " + ex.Message); }
                 }
             });
+        }
+
+        /// <summary>把异常链整理成用户可读的失败原因（只取消息，不堆栈）。</summary>
+        internal static string DescribeFailure(Exception ex)
+        {
+            if (ex == null) return "未知错误";
+            var parts = new List<string>();
+            for (Exception e = ex; e != null; e = e.InnerException)
+            {
+                string msg = (e.Message ?? "").Trim();
+                if (msg.Length == 0 || parts.Contains(msg)) continue;
+                parts.Add(msg);
+            }
+            return parts.Count == 0 ? ex.GetType().Name : string.Join(" → ", parts);
+        }
+
+        private static string DescribeFatal(string stage, Exception ex)
+        {
+            Exception cause = ex;
+            while (cause.InnerException != null) cause = cause.InnerException;
+            return stage + "：" + ex.Message + (cause != ex ? "\n" + cause.Message : "")
+                + "\nHRESULT=0x" + cause.HResult.ToString("X8");
         }
 
         internal static void WriteGunXml(GunExportParams p, OperationInfo op, string cgr, string output,
@@ -429,6 +483,8 @@ namespace TxTools.ExportGun
         { if (cb != null) try { cb(p); } catch { } }
         private static void SafeComplete(Action<bool, string> cb, bool ok, string msg)
         { if (cb != null) try { cb(ok, msg); } catch { } }
+        private static void SafeComplete(Action<GunXmlExportResult> cb, GunXmlExportResult result)
+        { if (cb != null) try { cb(result); } catch { } }
         private static void Nop(string s) { }
 
         public void Dispose()

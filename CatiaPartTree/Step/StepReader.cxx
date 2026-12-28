@@ -6,12 +6,18 @@
 #include <Quantity_Color.hxx>
 #include <STEPCAFControl_Reader.hxx>
 #include <STEPConstruct_ExternRefs.hxx>
+#include <STEPConstruct_Styles.hxx>
+#include <StepVisual_StyledItem.hxx>
+#include <StepVisual_Colour.hxx>
+#include <StepRepr_RepresentationItem.hxx>
 #include <Standard_Failure.hxx>
 #include <StepBasic_Document.hxx>
 #include <StepBasic_ProductDefinitionWithAssociatedDocuments.hxx>
 #include <TCollection_HAsciiString.hxx>
 #include <TDF_Tool.hxx>
 #include <TDataStd_Name.hxx>
+#include <NCollection_DataMap.hxx>
+#include <TopTools_ShapeMapHasher.hxx>
 #include <TDocStd_Document.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopoDS.hxx>
@@ -107,7 +113,42 @@ bool HasOnlyCatiaSourceDocuments(const Handle(StepBasic_ProductDefinitionWithAss
     return found;
 }
 
-Handle(TDocStd_Document) ReadDocument(const fs::path& path, bool readVisibility)
+using FaceAlphaMap = NCollection_DataMap<TopoDS_Shape, Standard_Integer, TopTools_ShapeMapHasher>;
+
+// STEP stores face transparency on presentation styles. OCCT exposes it only
+// through STEPConstruct_Styles, so map each styled shape to its alpha byte.
+void LoadFaceAlphas(const Handle(XSControl_WorkSession)& session, FaceAlphaMap& alphas)
+{
+    STEPConstruct_Styles styles(session);
+    if (!styles.LoadStyles()) return;
+    const auto reader = session->TransferReader();
+    if (reader.IsNull() || reader->TransientProcess().IsNull()) return;
+    const auto process = reader->TransientProcess();
+    std::vector<std::pair<TopoDS_Shape, Standard_Integer>> exact, containers;
+    for (int index = 1; index <= styles.NbStyles(); ++index)
+    {
+        const auto style = styles.Style(index);
+        if (style.IsNull() || style->Item().IsNull()) continue;
+        Handle(StepVisual_Colour) surface, boundary, curve, render;
+        Standard_Real transparency = 0;
+        Standard_Boolean component = Standard_False;
+        styles.GetColors(style, surface, boundary, curve, render, transparency, component);
+        if (!(transparency > 0)) continue;
+        const auto shape = TransferBRep::ShapeResult(process, style->Item());
+        if (shape.IsNull()) continue;
+        const double clamped = std::max(0.0, std::min(1.0, static_cast<double>(transparency)));
+        const int alpha = static_cast<int>(std::lround(255.0 * (1.0 - clamped)));
+        if (alpha >= 255) continue;
+        (shape.ShapeType() == TopAbs_FACE ? exact : containers).emplace_back(shape, alpha);
+    }
+    for (const auto& item : exact) alphas.Bind(item.first, item.second);
+    // A style on a solid or shell applies to its faces unless a face style overrides it.
+    for (const auto& item : containers)
+        for (TopExp_Explorer face(item.first, TopAbs_FACE); face.More(); face.Next())
+            if (!alphas.IsBound(face.Current())) alphas.Bind(face.Current(), item.second);
+}
+
+Handle(TDocStd_Document) ReadDocument(const fs::path& path, bool readVisibility, FaceAlphaMap& alphas)
 {
     std::ifstream input(path, std::ios::binary);
     if (!input) throw std::runtime_error("Cannot open the STEP file.");
@@ -151,6 +192,7 @@ Handle(TDocStd_Document) ReadDocument(const fs::path& path, bool readVisibility)
             throw std::runtime_error(externalLinkError);
     }
     if (!transferred) throw std::runtime_error("STEP shape transfer failed.");
+    LoadFaceAlphas(session, alphas);
     return document;
 }
 
@@ -277,7 +319,7 @@ std::array<std::uint8_t, 3> ToRgb(const Quantity_Color& color)
              static_cast<std::uint8_t>(std::lround(255 * b)) };
 }
 
-bool WriteFace(std::ostream& output, const TopoDS_Face& face, const std::array<std::uint8_t, 3>& color)
+bool WriteFace(std::ostream& output, const TopoDS_Face& face, const std::array<std::uint8_t, 4>& color)
 {
     // Build the face record in memory first. A broken face must not leave a
     // partial group in the part mesh; the caller writes only complete records.
@@ -385,7 +427,7 @@ TopoDS_Shape VisibleGeometry(const TopoDS_Shape& shape, const TDF_Label& definit
 }
 
 MeshCoverage WriteMesh(const fs::path& file, const TDF_Label& definition, const Handle(XCAFDoc_ColorTool)& colors,
-                       const Visibility& visibility)
+                       const FaceAlphaMap& alphas, const Visibility& visibility)
 {
     const auto original = XCAFDoc_ShapeTool::GetShape(definition);
     TopTools_MapOfShape hiddenFaces;
@@ -403,7 +445,7 @@ MeshCoverage WriteMesh(const fs::path& file, const TDF_Label& definition, const 
         colors->GetColor(definition, XCAFDoc_ColorGen, base);
     std::ofstream output(file, std::ios::binary);
     output.exceptions(std::ios::badbit | std::ios::failbit);
-    output.write("TXSTPM02", 8);
+    output.write("TXSTPM03", 8);
     MeshCoverage coverage;
     // Filtering can flatten the meshing compound. Walk the original topology
     // with accumulated locations and orientations, keeping inner shells in their solid.
@@ -427,13 +469,16 @@ MeshCoverage WriteMesh(const fs::path& file, const TDF_Label& definition, const 
             if (!colors->GetColor(face, XCAFDoc_ColorSurf, color))
                 colors->GetColor(face, XCAFDoc_ColorGen, color);
             const auto rgb = ToRgb(color);
-            if (!WriteFace(output, face, rgb))
+            const auto bound = alphas.IsBound(face);
+            const std::array<std::uint8_t, 4> rgba{ rgb[0], rgb[1], rgb[2],
+                bound ? static_cast<std::uint8_t>(alphas.Find(face)) : static_cast<std::uint8_t>(255) };
+            if (!WriteFace(output, face, rgba))
             {
                 try { BRepMesh_IncrementalMesh mesher(face, 0.05, false, 0.20, true); }
                 catch (const Standard_Failure&) {}
                 catch (const std::exception&) {}
                 catch (...) {}
-                if (!WriteFace(output, face, rgb))
+                if (!WriteFace(output, face, rgba))
                 {
                     ++coverage.missing;
                     continue;
@@ -450,7 +495,8 @@ MeshCoverage WriteMesh(const fs::path& file, const TDF_Label& definition, const 
 }
 
 void WriteMeshes(const Handle(TDocStd_Document)& document, ProductTree& tree,
-                 const fs::path& selection, const fs::path& folder, const Visibility& visibility)
+                 const fs::path& selection, const fs::path& folder, const FaceAlphaMap& alphas,
+                 const Visibility& visibility)
 {
     const auto definitions = tree.Write(nullptr);
     const auto colors = XCAFDoc_DocumentTool::ColorTool(document->Main());
@@ -464,7 +510,7 @@ void WriteMeshes(const Handle(TDocStd_Document)& document, ProductTree& tree,
         std::string error;
         try
         {
-            const auto coverage = WriteMesh(pending, item->second, colors, visibility);
+            const auto coverage = WriteMesh(pending, item->second, colors, alphas, visibility);
             if (coverage.missing != 0)
             {
                 std::ofstream warning(folder / (id + ".warning"), std::ios::binary);
@@ -498,7 +544,8 @@ int wmain(int argc, wchar_t* argv[])
         if (!(readTree && argc == 4) && !(readMeshes && argc == 5))
             throw std::runtime_error("Expected [visible-]tree <STEP> <XML> or [visible-]mesh <STEP> <selection> <folder>.");
         const bool readVisibility = command == L"visible-tree" || command == L"visible-mesh";
-        const auto document = ReadDocument(argv[2], readVisibility);
+        FaceAlphaMap faceAlphas;
+        const auto document = ReadDocument(argv[2], readVisibility, faceAlphas);
         const Visibility visibility(document, readVisibility);
         ProductTree tree(document, visibility);
         if (readTree)
@@ -508,7 +555,7 @@ int wmain(int argc, wchar_t* argv[])
             tree.Write(&output);
             output.close();
         }
-        else WriteMeshes(document, tree, argv[3], argv[4], visibility);
+        else WriteMeshes(document, tree, argv[3], argv[4], faceAlphas, visibility);
         return 0;
     }
     catch (const Standard_Failure& error)

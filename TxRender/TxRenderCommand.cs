@@ -24,7 +24,8 @@ namespace TxTools.TxRender
         public override string Category => "TxTools";
         public override string Bitmap => "image.Small.TxRender.bmp";
         public override string LargeBitmap => "image.TxRender.png";
-        public override string Tooltip => Summary;
+        public override string Tooltip => "多资源三维检视、干涉检查与渲染输出";
+        public override string Description => Summary;
         private static RenderForm window;
 
         public override void Execute(object cmdParams)

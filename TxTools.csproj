@@ -617,6 +617,7 @@
     <Compile Include="ExportGun\ExportService.cs" />
     <Compile Include="ExportGun\GunExportNaming.cs" />
     <Compile Include="ExportGun\CgrOutputPaths.cs" />
+    <Compile Include="ExportGun\GunXmlExportReport.cs" />
     <Compile Include="ExportByColor\ExportByColorCmd.cs" />
     <Compile Include="ExportByColor\ExportByColorForm.cs">
       <SubType>Form</SubType>
@@ -890,7 +891,9 @@
       <SubType>Form</SubType>
     </Compile>
     <Compile Include="ThemeTuner\ConversionCache.cs" />
-    <Compile Include="ThemeTuner\CacheCleanupDialog.cs" />
+    <Compile Include="ThemeTuner\CacheCleanupDialog.cs">
+      <SubType>Form</SubType>
+    </Compile>
     <Compile Include="ThemeTuner\ReleaseChecker.cs" />
     <EmbeddedResource Include="LICENSE">
       <LogicalName>TxTools.Licenses.TxTools</LogicalName>

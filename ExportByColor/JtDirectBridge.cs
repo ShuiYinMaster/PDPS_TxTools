@@ -50,13 +50,31 @@ namespace TxTools.ExportByColor
         public static List<RoundHoleReconstruction.Hole> ConvertToCgrCore(string source, string directory,
             string worker, string output, double[] placement, CgrBackend backend, Action<string> log, bool reconstruct,
             byte opacity = 255)
+            => ConvertCgrJob(source, directory, worker, output, placement, backend, log, reconstruct, opacity, false, out _);
+
+        // Report the effective material after applying the PS override, not
+        // the requested opacity. A single JT can contain many different alphas.
+        public static List<RoundHoleReconstruction.Hole> ConvertCgrJob(string source, string directory,
+            string worker, string output, double[] placement, CgrBackend backend, Action<string> log, bool reconstruct,
+            byte opacity, bool localPrototype, out byte? uniformOpacity)
         {
             if (backend != CgrBackend.Compact && backend != CgrBackend.LineFace && backend != CgrBackend.LineFacePlanar)
                 throw new ArgumentException("JT output requires an explicit compact or line/face backend", "backend");
-            var mesh = Convert(source, directory, worker, 300000);
-            Place(mesh, placement);
+            Mesh mesh;
+            if (localPrototype)
+            {
+                var assembly = JtThreeDXmlExport.Decode(source, worker, default);
+                mesh = assembly.Mesh;
+                if (assembly.MillimetersPerUnit != 1)
+                    Place(mesh, new double[] { 1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1 }, assembly.MillimetersPerUnit, default);
+            }
+            else
+            {
+                mesh = Convert(source, directory, worker, 300000);
+                Place(mesh, placement);
+            }
             ApplyDisplayOpacity(mesh, opacity);
-            return WriteCgr(mesh, output, backend, log, reconstruct);
+            return WriteCgr(mesh, output, backend, log, reconstruct, out uniformOpacity);
         }
 
         // The scene worker builds a local prototype. The assembly tree carries JT units,
@@ -67,13 +85,7 @@ namespace TxTools.ExportByColor
 
         public static List<RoundHoleReconstruction.Hole> ConvertLocalToCgr(string source, string decoder,
             string output, CgrBackend backend, bool reconstruct, Action<string> log, byte opacity)
-        {
-            var assembly = JtThreeDXmlExport.Decode(source, decoder, default);
-            if (assembly.MillimetersPerUnit != 1)
-                Place(assembly.Mesh, new double[] { 1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1 }, assembly.MillimetersPerUnit, default);
-            ApplyDisplayOpacity(assembly.Mesh, opacity);
-            return WriteCgr(assembly.Mesh, output, backend, log, reconstruct);
-        }
+            => ConvertCgrJob(source, null, decoder, output, null, backend, log, reconstruct, opacity, true, out _);
 
         // The PS display value fills opaque materials only. An explicit JT
         // translucency already present on a face must survive a round trip.
@@ -89,12 +101,16 @@ namespace TxTools.ExportByColor
         }
 
         private static List<RoundHoleReconstruction.Hole> WriteCgr(Mesh mesh, string output,
-            CgrBackend backend, Action<string> log, bool reconstruct)
+            CgrBackend backend, Action<string> log, bool reconstruct, out byte? uniformOpacity)
         {
             var faces = new List<CgrWriter.Face>(mesh.Faces.Count);
+            uniformOpacity = mesh.Faces.Count == 0 ? (byte)255 : mesh.Faces[0].Alpha;
             foreach (var face in mesh.Faces)
+            {
+                if (uniformOpacity.HasValue && uniformOpacity.Value != face.Alpha) uniformOpacity = null;
                 faces.Add(new CgrWriter.Face { Idx=face.Indices, R=face.R, G=face.G, B=face.B,
                     Surface=face.Surface, Opacity=face.Alpha, Nx=face.Normal[0], Ny=face.Normal[1], Nz=face.Normal[2] });
+            }
             // The CGR faces now own the index references. Release the decoder's face wrappers.
             mesh.Faces.Clear();
             mesh.Faces.TrimExcess();
